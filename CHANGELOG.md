@@ -456,11 +456,13 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   example `LLM request rejected (anthropic, HTTP 400): prompt is too long: 210000 tokens >
   200000 maximum`, so the parent can still act on it. Only the provider's `error.message`
   is kept (the OpenAI, OpenRouter, Anthropic and Gemini shapes, plus `{"error": "…"}` and
-  `{"message": "…"}`), on one line, with control and bidi characters replaced by spaces,
-  and capped at 300 characters. The rest of the response (OpenRouter's `user_id`,
-  `metadata`) is dropped. A proxy's message that echoes the upstream response (LiteLLM) is
-  cut at that echo, keeping the upstream message when it parses. A body with no
-  recognisable message gives the bare label. A 401/403 gives the parent the key hint above
+  `{"message": "…"}`), on one line, with control, bidi and invisible format characters
+  replaced by spaces, and capped at 300 characters. The rest of the response
+  (OpenRouter's `user_id`, `metadata`) is dropped. A proxy's message that echoes the
+  upstream response as JSON (LiteLLM) or as a Python dict is cut at that echo's `{`,
+  keeping the upstream message when it parses. An echo without braces (a Go `%v` map,
+  `key=value` pairs) is not recognised and passes through. A body with no recognisable
+  message gives the bare label. A 401/403 gives the parent the key hint above
   instead of the provider's message, which can carry a masked key. Before, the result
   carried `LLM error (openrouter 400): {…}` verbatim, account id included, into the tool
   block, the parent's context on every later turn, and whatever provider the parent runs

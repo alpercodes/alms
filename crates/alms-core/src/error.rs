@@ -466,11 +466,13 @@ const MAX_EMBEDDED_ENVELOPES: usize = 3;
 /// of the shapes above, its message is used instead (up to
 /// [`MAX_EMBEDDED_ENVELOPES`] deep); otherwise only the text before the
 /// `{` is kept, with `…` marking the cut. That also covers a Python-repr
-/// body (`{'error': …}`), which is not JSON.
+/// body (`{'error': …}`), which is not JSON. An echo without braces (a Go
+/// `%v` map such as `map[user_id:…]`, `key=value` pairs) is not recognised
+/// and stays in the message.
 ///
-/// Only that one string is kept. Control characters (CR/LF and tabs
-/// included), the Unicode line/paragraph separators and the bidi
-/// embedding / override / isolate characters become spaces, surrounding
+/// Only that one string is kept. The characters [`is_unsafe_in_message`]
+/// rejects (controls, line/paragraph separators, bidi and invisible format
+/// characters) become spaces, surrounding
 /// whitespace is trimmed, and the length is capped at
 /// [`MAX_PROVIDER_MESSAGE_CHARS`] (a trailing `…` marks the cut). An
 /// empty message counts as none.
@@ -530,13 +532,24 @@ fn envelope_message(value: &serde_json::Value) -> Option<&str> {
 
 /// Characters a decoded provider message may not carry into a tool
 /// result: control characters (which the escaped body kept as text before
-/// decoding), U+2028/U+2029, and the bidi embeddings, overrides and
-/// isolates that can make the text read differently from what it is.
+/// decoding), U+2028/U+2029, the bidi embeddings, overrides, isolates and
+/// marks that can make the text read differently from what it is, and the
+/// invisible format characters that can hide text from a reader while a
+/// model still sees it: tag characters (U+E0000–E007F), zero-width and
+/// joiner characters (U+200B–200D, U+2060–2064, U+FEFF), the Arabic
+/// letter mark (U+061C) and the soft hyphen (U+00AD).
 fn is_unsafe_in_message(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -955,6 +968,20 @@ mod tests {
         assert_eq!(
             tool_result_error_string(&err),
             "LLM request rejected (p, HTTP 400): a [31mb c d e f g h i"
+        );
+
+        // Invisible format characters, including tag characters that can
+        // smuggle hidden text to a model (Tim's final re-review).
+        let message = "a\u{E0041}\u{E007F}b\u{200B}c\u{200D}d\u{200E}e\u{200F}f\u{061C}g\
+                       \u{FEFF}h\u{2060}i\u{2064}j\u{00AD}k";
+        let err = AlmsError::llm_api_error(
+            "p",
+            400,
+            serde_json::json!({"error": {"message": message}}).to_string(),
+        );
+        assert_eq!(
+            tool_result_error_string(&err),
+            "LLM request rejected (p, HTTP 400): a  b c d e f g h i j k"
         );
     }
 
