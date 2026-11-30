@@ -222,6 +222,21 @@ Each item below changes behaviour for a deployment that has not set the knob exp
 
 ### Multi-agent and DM
 
+- A DM conversation no longer starts an episodic summary call on every bounce. Each
+  participant's summary of the DM is written once its side has been quiet for 15 seconds,
+  or 60 seconds after its oldest pending turn if it keeps going. The summarizer sees the
+  turns since the last summary in order, each message with its reply. A batch too long for
+  its prompt keeps its first turn and its newest ones and says how many it left out of the
+  middle. The summary's model and API key are resolved when it is sent, so a key removed
+  after the last bounce is not used for it. Deleting an agent drops its pending DM
+  summaries. Gateway shutdown writes a pending summary straight away. A crash loses the
+  turns still waiting (up to 60 seconds' worth) from episodic memory for good, where
+  before it lost at most the one call in flight. Before, a fast DM paid one summary LLM
+  call per message, and bounces that overlapped fought over the same row (`Conflict
+  detected during session summary upsert` in the log), each regenerating its summary on
+  retry. `read_session`, `list_my_sessions` and the `summary_status` event now see a DM's
+  summary 15-60 seconds after the runs it covers. Chat, Telegram and job sessions still
+  summarise every run.
 - Two spellings of one subagent name now resolve to a single subagent, and agent names may
   contain capital letters (resolved case-insensitively).
 - An interrupted DM end is recorded rather than left invisible to the agent, and the turn

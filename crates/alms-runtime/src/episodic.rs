@@ -92,6 +92,19 @@ pub struct SummaryParams {
     /// Maximum output tokens for the LLM summarizer call.
     /// The gateway always provides this from [`alms_core::config::ContextConfig::summary_max_tokens`].
     pub summary_max_tokens: u32,
+    /// Earlier turns covered by this summary, oldest first, when several
+    /// runs were folded into one request ([`coalesce_summary_requests`]).
+    /// Empty for an ordinary run. `run_input` / `run_output` are always the
+    /// newest turn.
+    pub prior_turns: Vec<SummaryTurn>,
+}
+
+/// One message and the reply to it, from an earlier run folded into a
+/// summary request. `output` has had its reasoning trace stripped already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryTurn {
+    pub input: String,
+    pub output: String,
 }
 
 /// Strip the agent's extended-thinking trace from `run_output` before it is
@@ -272,6 +285,53 @@ pub struct PersistSummaryRequest {
     /// Maximum output tokens for the LLM summarizer call.
     /// The gateway always provides this from [`alms_core::config::ContextConfig::summary_max_tokens`].
     pub summary_max_tokens: u32,
+    /// Earlier turns, oldest first; see [`SummaryParams::prior_turns`].
+    pub prior_turns: Vec<SummaryTurn>,
+}
+
+/// How many turns' worth of [`LLM_CONTEXT_BYTES`] a multi-turn summary
+/// prompt may hold. A bigger batch keeps its first and newest turns and says
+/// how many it left out of the middle (see `render_turns`).
+const MAX_BUDGETED_TURNS: usize = 8;
+
+/// Fold several runs' summary requests for ONE session into a single request,
+/// so a burst of runs costs one summary call instead of one each.
+///
+/// The gateway uses this for DM sessions, where every bounce is a run and
+/// bounces can arrive faster than a summary call returns. `requests` must be
+/// in run order and share one `(agent_id, session_id)`; the result keeps the
+/// newest request's identity and settings (`run_id`, mode, model, token cap),
+/// so the persisted `last_run_id` names the newest run it covers.
+///
+/// The turns stay separate and in order, each message with the reply to it:
+/// the newest request's own input and output (and reasoning, stripped
+/// downstream as for any run), and every earlier one in `prior_turns`, its
+/// reply already stripped of its own reasoning trace (#1098), empty replies
+/// included so no message is paired with the wrong reply. How much of a long
+/// batch reaches the summarizer is decided when the prompt is built
+/// ([`MAX_BUDGETED_TURNS`]): the first and the newest turns are kept.
+///
+/// Returns the request unchanged when there is only one, and `None` for an
+/// empty list.
+pub fn coalesce_summary_requests(
+    requests: Vec<PersistSummaryRequest>,
+) -> Option<PersistSummaryRequest> {
+    let mut requests = requests;
+    let mut newest = requests.pop()?;
+    let mut prior_turns = Vec::new();
+    for request in requests {
+        prior_turns.extend(request.prior_turns);
+        prior_turns.push(SummaryTurn {
+            output: strip_reasoning_from_output(
+                &request.run_output,
+                request.run_reasoning.as_deref(),
+            ),
+            input: request.run_input,
+        });
+    }
+    prior_turns.append(&mut newest.prior_turns);
+    newest.prior_turns = prior_turns;
+    Some(newest)
 }
 
 /// Fire-and-forget summary generation + persistence.
@@ -318,6 +378,7 @@ pub async fn generate_and_persist_summary(
     let req_summary_model = req.summary_model;
     let req_agent_name = req.agent_name;
     let req_summary_max_tokens = req.summary_max_tokens;
+    let req_prior_turns = req.prior_turns;
 
     // Check if the session type should be summarised.
     let source = match derive_source_label(&req_context_id, &req_agent_name) {
@@ -374,6 +435,7 @@ pub async fn generate_and_persist_summary(
                 summary_model: req_summary_model.clone(),
                 agent_name: req_agent_name.clone(),
                 summary_max_tokens: req_summary_max_tokens,
+                prior_turns: req_prior_turns.clone(),
             };
 
             let generated = generate_summary(llm, &params).await;
@@ -492,7 +554,7 @@ pub async fn generate_and_persist_summary(
 /// The total is trimmed line-by-line (oldest first) to stay under
 /// [`HEURISTIC_MAX_TOTAL_BYTES`].
 fn generate_heuristic(params: &SummaryParams) -> Option<String> {
-    if params.run_input.is_empty() {
+    if params.run_input.is_empty() && params.prior_turns.iter().all(|t| t.input.is_empty()) {
         return None;
     }
 
@@ -506,26 +568,20 @@ fn generate_heuristic(params: &SummaryParams) -> Option<String> {
     let sanitized_output =
         strip_reasoning_from_output(&params.run_output, params.run_reasoning.as_deref());
 
-    // Build the new entry line.
-    let in_snippet = truncate_to_char_boundary(&params.run_input, HEURISTIC_INPUT_BYTES);
-    let in_ellipsis = if params.run_input.len() > in_snippet.len() {
-        "..."
-    } else {
-        ""
-    };
-
-    // Include the agent's response when available (#434, Bug 2).
-    let entry = if !sanitized_output.is_empty() {
-        let out_snippet = truncate_to_char_boundary(&sanitized_output, HEURISTIC_OUTPUT_BYTES);
-        let out_ellipsis = if sanitized_output.len() > out_snippet.len() {
-            "..."
-        } else {
-            ""
-        };
-        format!("\"{in_snippet}{in_ellipsis}\" -> \"{out_snippet}{out_ellipsis}\"")
-    } else {
-        format!("\"{in_snippet}{in_ellipsis}\"")
-    };
+    // One entry line per turn, oldest first, so a batch of turns records
+    // each of them and `trim_oldest_lines` drops whole turns.
+    let entry = params
+        .prior_turns
+        .iter()
+        .map(|t| (t.input.as_str(), t.output.as_str()))
+        .chain(std::iter::once((
+            params.run_input.as_str(),
+            sanitized_output.as_str(),
+        )))
+        .filter(|(input, _)| !input.is_empty())
+        .map(|(input, output)| heuristic_entry(input, output))
+        .collect::<Vec<_>>()
+        .join("\n");
 
     // Append to existing summary (if any).
     let combined = match &params.existing_summary {
@@ -537,6 +593,27 @@ fn generate_heuristic(params: &SummaryParams) -> Option<String> {
 
     // Trim oldest lines to keep total under the cap.
     Some(trim_oldest_lines(&combined, HEURISTIC_MAX_TOTAL_BYTES))
+}
+
+/// One heuristic entry: the start of `input`, and of `output` when there is
+/// one (#434, Bug 2).
+fn heuristic_entry(input: &str, output: &str) -> String {
+    let in_snippet = truncate_to_char_boundary(input, HEURISTIC_INPUT_BYTES);
+    let in_ellipsis = if input.len() > in_snippet.len() {
+        "..."
+    } else {
+        ""
+    };
+    if output.is_empty() {
+        return format!("\"{in_snippet}{in_ellipsis}\"");
+    }
+    let out_snippet = truncate_to_char_boundary(output, HEURISTIC_OUTPUT_BYTES);
+    let out_ellipsis = if output.len() > out_snippet.len() {
+        "..."
+    } else {
+        ""
+    };
+    format!("\"{in_snippet}{in_ellipsis}\" -> \"{out_snippet}{out_ellipsis}\"")
 }
 
 /// Trim a multi-line string by removing the oldest (first) lines until total
@@ -691,7 +768,13 @@ async fn generate_llm(
     let sanitized_output =
         strip_reasoning_from_output(&params.run_output, params.run_reasoning.as_deref());
 
-    if params.run_input.is_empty() && sanitized_output.is_empty() {
+    if params.run_input.is_empty()
+        && sanitized_output.is_empty()
+        && params
+            .prior_turns
+            .iter()
+            .all(|t| t.input.is_empty() && t.output.is_empty())
+    {
         return Ok(None);
     }
 
@@ -719,38 +802,33 @@ async fn generate_llm(
     {
         user_content.push_str("Existing session summary:\n");
         user_content.push_str(existing);
-        user_content.push_str("\n\n---\n\nNew interaction to incorporate:\n\n");
+        if params.prior_turns.is_empty() {
+            user_content.push_str("\n\n---\n\nNew interaction to incorporate:\n\n");
+        } else {
+            user_content.push_str("\n\n---\n\nNew interactions to incorporate:\n\n");
+        }
     }
 
-    // Truncated run input.
-    // For DM sessions, label with the peer's name instead of "User".
-    let input_snippet = truncate_to_char_boundary(&params.run_input, LLM_CONTEXT_BYTES);
+    // The turns to summarise: earlier ones folded into this request, then
+    // this run's own. Each is rendered as the message and the reply to it.
     let input_label = match &dm_peer {
         Some(peer) => format!("{peer}'s message"),
         None => "User input".to_string(),
     };
-    user_content.push_str(&format!("{input_label}:\n"));
-    user_content.push_str(input_snippet);
-    if params.run_input.len() > input_snippet.len() {
-        user_content.push_str("\n[...truncated]");
-    }
-
-    // Truncated run output.
-    // For DM sessions, label with this agent's name instead of "Agent".
-    // #1098: use the sanitized output (with reasoning stripped) so the
-    // summarizer LLM never quotes thinking traces.
-    if !sanitized_output.is_empty() {
-        let output_snippet = truncate_to_char_boundary(&sanitized_output, LLM_CONTEXT_BYTES);
-        let output_label = match &dm_peer {
-            Some(_) => format!("{}'s response", params.agent_name),
-            None => "Agent response".to_string(),
-        };
-        user_content.push_str(&format!("\n\n{output_label}:\n"));
-        user_content.push_str(output_snippet);
-        if sanitized_output.len() > output_snippet.len() {
-            user_content.push_str("\n[...truncated]");
-        }
-    }
+    let output_label = match &dm_peer {
+        Some(_) => format!("{}'s response", params.agent_name),
+        None => "Agent response".to_string(),
+    };
+    let turns: Vec<(&str, &str)> = params
+        .prior_turns
+        .iter()
+        .map(|t| (t.input.as_str(), t.output.as_str()))
+        .chain(std::iter::once((
+            params.run_input.as_str(),
+            sanitized_output.as_str(),
+        )))
+        .collect();
+    user_content.push_str(&render_turns(&turns, &input_label, &output_label));
 
     let model = params
         .summary_model
@@ -826,6 +904,73 @@ async fn generate_llm(
             Err(SummaryFailure::from_error(&e, llm, model))
         }
     }
+}
+
+/// Render `turns` (oldest first) for the summarizer prompt: each as
+/// `{input_label}:` and `{output_label}:` blocks, each side cut to
+/// [`LLM_CONTEXT_BYTES`] with `[...truncated]`.
+///
+/// One turn renders exactly as a single run always has. Several share a
+/// budget of `LLM_CONTEXT_BYTES` per turn up to [`MAX_BUDGETED_TURNS`]
+/// turns, separated by a blank line (each turn starts with its own label).
+/// When they overflow it, turns are left out whole from the middle, with an
+/// `[N turns omitted]` line in their place. The newest turn is always kept,
+/// then the first (in a DM's first batch, the opening message: the topic),
+/// then as many of the newest others as fit. An omitted turn never reaches
+/// episodic memory later, so the ends are what count.
+fn render_turns(turns: &[(&str, &str)], input_label: &str, output_label: &str) -> String {
+    let side = |label: &str, text: &str| {
+        let snippet = truncate_to_char_boundary(text, LLM_CONTEXT_BYTES);
+        let mut out = format!("{label}:\n{snippet}");
+        if text.len() > snippet.len() {
+            out.push_str("\n[...truncated]");
+        }
+        out
+    };
+    let rendered: Vec<String> = turns
+        .iter()
+        .map(|(input, output)| {
+            let mut turn = side(input_label, input);
+            if !output.is_empty() {
+                turn.push_str("\n\n");
+                turn.push_str(&side(output_label, output));
+            }
+            turn
+        })
+        .collect();
+    if rendered.len() <= 1 {
+        return rendered.into_iter().next().unwrap_or_default();
+    }
+
+    let budget = LLM_CONTEXT_BYTES * rendered.len().min(MAX_BUDGETED_TURNS);
+    let last = rendered.len() - 1;
+    let mut used = rendered[last].len();
+    let keep_first = used + rendered[0].len() <= budget;
+    if keep_first {
+        used += rendered[0].len();
+    }
+    // The newest of the turns between the first and the last that fit.
+    let mut tail_start = last;
+    for i in (1..last).rev() {
+        if used + rendered[i].len() > budget {
+            break;
+        }
+        used += rendered[i].len();
+        tail_start = i;
+    }
+
+    let head_end = usize::from(keep_first);
+    let omitted = tail_start - head_end;
+    let mut parts: Vec<String> = Vec::new();
+    if keep_first {
+        parts.push(rendered[0].clone());
+    }
+    if omitted > 0 {
+        let noun = if omitted == 1 { "turn" } else { "turns" };
+        parts.push(format!("[{omitted} {noun} omitted]"));
+    }
+    parts.extend(rendered[tail_start..].iter().cloned());
+    parts.join("\n\n")
 }
 
 // ---------------------------------------------------------------------------
@@ -976,6 +1121,7 @@ mod tests {
             summary_model: None,
             agent_name: agent_name.to_string(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         }
     }
 
@@ -1287,6 +1433,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         // The mock LLM echoes back the user_content sent to it. After the
         // strip the user_content should not contain the reasoning trace
@@ -1336,6 +1483,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         let summary = generate_session_summary(&llm, &params)
             .await
@@ -1414,6 +1562,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         assert!(generate_session_summary(&llm, &params).await.is_none());
     }
@@ -1438,6 +1587,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         let result = generate_session_summary(&llm, &params).await.unwrap();
         assert!(result.contains("How do I set up CORS?"));
@@ -1467,6 +1617,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         // Mock LLM returns a canned response -- we just verify it doesn't panic
         // and returns Some.
@@ -1494,6 +1645,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         // Should not panic, should return Some
         let result = generate_session_summary(&llm, &params).await;
@@ -1523,6 +1675,7 @@ mod tests {
                 summary_model: None,
                 agent_name: "myagent".into(),
                 summary_max_tokens: 1000,
+                prior_turns: Vec::new(),
             };
             assert!(
                 generate_session_summary(&llm, &params).await.is_none(),
@@ -1551,6 +1704,7 @@ mod tests {
             summary_model: None,
             agent_name: "alice".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         let result = generate_session_summary(&llm, &params).await;
         assert!(result.is_some(), "DM sessions should now produce summaries");
@@ -1581,6 +1735,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         // Simulate the LLM path having errored out (returns None, mirroring
         // the `error!("LLM summarizer call failed: {e}")` branch).
@@ -1611,6 +1766,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         // Simulate the LLM path having returned empty content (returns None,
         // mirroring the `warn!("LLM summarizer returned empty response")`
@@ -1641,6 +1797,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         let llm_text = "LLM-generated summary text".to_string();
         let result = apply_llm_fallback(Some(llm_text.clone()), &params);
@@ -1668,6 +1825,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         assert!(apply_llm_fallback(None, &params).is_none());
     }
@@ -1698,6 +1856,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
         // Simulate LLM failure (provider call errored or empty content).
         let result = apply_llm_fallback(None, &params);
@@ -1782,6 +1941,7 @@ mod tests {
             summary_model: None,
             agent_name: "canary".into(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         }
     }
 
@@ -1897,6 +2057,7 @@ mod tests {
             summary_model: None,
             agent_name: params.agent_name,
             summary_max_tokens: params.summary_max_tokens,
+            prior_turns: Vec::new(),
         }
     }
 
@@ -2635,6 +2796,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".to_string(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
 
         let req_b = PersistSummaryRequest {
@@ -2649,6 +2811,7 @@ mod tests {
             summary_model: None,
             agent_name: "myagent".to_string(),
             summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
         };
 
         let handle_a = tokio::spawn({
@@ -2676,6 +2839,208 @@ mod tests {
             final_summary.summary.contains("Input A") && final_summary.summary.contains("Input B"),
             "Race condition lost one of the summaries! got: {}",
             final_summary.summary
+        );
+    }
+
+    // -- coalescing a burst of runs (DM bounces) ---------------------------
+
+    fn dm_turn(input: &str, output: &str, reasoning: Option<&str>) -> PersistSummaryRequest {
+        PersistSummaryRequest {
+            mode: RunSummaryMode::Llm,
+            agent_id: AgentId(uuid::Uuid::nil()),
+            session_id: SessionId(uuid::Uuid::nil()),
+            run_id: RunId::new(),
+            run_input: input.into(),
+            run_output: output.into(),
+            run_reasoning: reasoning.map(str::to_string),
+            context_id: "dm:buddy:tester".into(),
+            summary_model: None,
+            agent_name: "tester".into(),
+            summary_max_tokens: 1000,
+            prior_turns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn coalescing_nothing_or_one_request_changes_nothing() {
+        assert!(coalesce_summary_requests(Vec::new()).is_none());
+        let only = dm_turn("hi", "thinking... hello", Some("thinking..."));
+        let run_id = only.run_id;
+        let merged = coalesce_summary_requests(vec![only]).unwrap();
+        assert_eq!(merged.run_id, run_id);
+        assert_eq!(merged.run_output, "thinking... hello");
+        assert_eq!(
+            merged.run_reasoning.as_deref(),
+            Some("thinking..."),
+            "a single request still strips its own reasoning downstream"
+        );
+    }
+
+    #[test]
+    fn coalescing_keeps_every_turn_in_order_under_the_newest_run() {
+        let first = dm_turn("three hearts", "and nine brains", None);
+        let second = dm_turn("correction: one brain", "trace", Some("trace"));
+        let third = dm_turn("distributed control", "agreed", None);
+        let newest = third.run_id;
+
+        let merged = coalesce_summary_requests(vec![first, second, third]).unwrap();
+
+        assert_eq!(
+            merged.run_id, newest,
+            "last_run_id must name the newest run"
+        );
+        assert_eq!(merged.run_input, "distributed control", "the newest turn");
+        assert_eq!(merged.run_output, "agreed");
+        assert_eq!(
+            merged.prior_turns,
+            vec![
+                SummaryTurn {
+                    input: "three hearts".into(),
+                    output: "and nine brains".into(),
+                },
+                SummaryTurn {
+                    input: "correction: one brain".into(),
+                    output: String::new(),
+                },
+            ],
+            "each message keeps its own reply, a reasoning-only one as empty"
+        );
+        assert_eq!(merged.context_id, "dm:buddy:tester");
+    }
+
+    fn turns_params(turns: &[(String, String)]) -> SummaryParams {
+        let (last_in, last_out) = turns.last().unwrap().clone();
+        SummaryParams {
+            prior_turns: turns[..turns.len() - 1]
+                .iter()
+                .map(|(input, output)| SummaryTurn {
+                    input: input.clone(),
+                    output: output.clone(),
+                })
+                .collect(),
+            run_input: last_in,
+            run_output: last_out,
+            context_id: "dm:buddy:tester".into(),
+            agent_name: "tester".into(),
+            ..llm_params(None)
+        }
+    }
+
+    /// Tim's B1 on #217: a batch must not share one 2000-byte cut that keeps
+    /// its oldest bytes. The newest turn reaches the summarizer, each
+    /// message next to its reply, and dropped turns are counted.
+    #[tokio::test]
+    async fn a_long_batch_reaches_the_summarizer_newest_first_and_paired() {
+        let llm = ScriptedLlm::always(Canned::json(
+            200,
+            completion_body(Some("They traded facts."), None, "stop"),
+        ))
+        .await;
+        let turns: Vec<(String, String)> = (0..12)
+            .map(|i| {
+                (
+                    format!("MSG{i:02} {}", "m".repeat(1800)),
+                    format!("REPLY{i:02} {}", "r".repeat(1800)),
+                )
+            })
+            .collect();
+        let total: usize = turns.iter().map(|(a, b)| a.len() + b.len()).sum();
+        assert!(
+            total > 2000 * MAX_BUDGETED_TURNS,
+            "the batch overflows the whole budget"
+        );
+
+        let summary = generate_session_summary(&scripted_client(&llm), &turns_params(&turns)).await;
+        assert_eq!(summary.as_deref(), Some("They traded facts."));
+
+        let body: serde_json::Value = serde_json::from_str(&llm.request_bodies().await[0]).unwrap();
+        let prompt = body["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            prompt.contains("MSG11") && prompt.contains("REPLY11"),
+            "newest turn kept"
+        );
+        assert!(
+            prompt.contains("MSG00") && prompt.contains("REPLY00"),
+            "the opening turn kept too"
+        );
+        assert!(prompt.contains("MSG10"), "then the newest others");
+        assert!(!prompt.contains("MSG05"), "the middle is what goes");
+        assert!(prompt.contains("turns omitted]"), "{prompt:.200}");
+        let marker = prompt.find("turns omitted]").unwrap();
+        let (m0, m10, r10, m11) = (
+            prompt.find("MSG00").unwrap(),
+            prompt.find("MSG10").unwrap(),
+            prompt.find("REPLY10").unwrap(),
+            prompt.find("MSG11").unwrap(),
+        );
+        assert!(
+            m0 < marker && marker < m10,
+            "the gap sits where the turns were"
+        );
+        assert!(m10 < r10 && r10 < m11, "each reply right after its message");
+        assert!(
+            !prompt.contains("\n---\n"),
+            "turns are separated lightly, not as sections: {prompt:.300}"
+        );
+        assert!(prompt.contains("buddy's message:") && prompt.contains("tester's response:"));
+    }
+
+    /// One omitted turn is "1 turn".
+    #[test]
+    fn a_single_omitted_turn_is_singular() {
+        let turns: Vec<(String, String)> = (0..3)
+            .map(|i| {
+                (
+                    format!("M{i} {}", "m".repeat(1150)),
+                    format!("R{i} {}", "r".repeat(1150)),
+                )
+            })
+            .collect();
+        let pairs: Vec<(&str, &str)> = turns
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let rendered = render_turns(&pairs, "in", "out");
+        assert!(rendered.contains("[1 turn omitted]"), "{rendered:.300}");
+        assert!(rendered.contains("M0 ") && rendered.contains("M2 ") && !rendered.contains("M1 "));
+    }
+
+    /// A batch says "interactions"; a single run keeps "interaction".
+    #[tokio::test]
+    async fn a_batch_is_introduced_as_interactions() {
+        let llm = ScriptedLlm::always(Canned::json(
+            200,
+            completion_body(Some("ok summary"), None, "stop"),
+        ))
+        .await;
+        let turns: Vec<(String, String)> =
+            (0..2).map(|i| (format!("m{i}"), format!("r{i}"))).collect();
+        let params = SummaryParams {
+            existing_summary: Some("Earlier they met.".into()),
+            ..turns_params(&turns)
+        };
+        generate_session_summary(&scripted_client(&llm), &params).await;
+        let body: serde_json::Value = serde_json::from_str(&llm.request_bodies().await[0]).unwrap();
+        let prompt = body["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            prompt.contains("New interactions to incorporate:"),
+            "{prompt}"
+        );
+    }
+
+    /// The heuristic records every turn of a batch, one line each.
+    #[test]
+    fn a_batch_writes_one_heuristic_line_per_turn() {
+        let turns: Vec<(String, String)> = (0..3)
+            .map(|i| (format!("msg {i}"), format!("reply {i}")))
+            .collect();
+        let params = SummaryParams {
+            mode: RunSummaryMode::Heuristic,
+            ..turns_params(&turns)
+        };
+        assert_eq!(
+            generate_heuristic(&params).unwrap(),
+            "\"msg 0\" -> \"reply 0\"\n\"msg 1\" -> \"reply 1\"\n\"msg 2\" -> \"reply 2\""
         );
     }
 }

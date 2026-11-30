@@ -1347,6 +1347,9 @@ pub async fn delete_agent(
     if cancelled > 0 {
         tracing::info!(agent_id = %agent.id, cancelled, "Cancelled the deleted agent's runs");
     }
+    // Its DM summary rows went with the record (#992). A pending DM batch
+    // firing later would pay for a call and write one back.
+    state.dm_summaries.forget_agent(agent.id);
 
     let archive_path = archived_workspace
         .as_deref()
