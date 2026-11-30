@@ -444,12 +444,23 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   the reloaded bubble: `LLM request rejected`, `LLM rate limit exceeded`, `LLM server
   error`, the 401/403 key hint above, or the new `LLM request timed out` for a 408 or 504.
   (For auth, rate-limit and timeout errors the chat still shows its own friendlier copy
-  live, as before.) A failed subagent's run record, its own session's `run_error`, and a
-  background subagent's completion notification are redacted the same way. The DM-ended
-  reason a peer and the banner see is now that label too, where a provider error used to
-  read `Runtime error`. The parent's `invoke_agent` tool result still carries the full
-  error, so the parent agent can act on it, as before (#920). The body is still logged by
-  the gateway at `error` level; read the log to see why a provider rejected a request.
+  live, as before.) A failed subagent's run record and its own session's `run_error` are
+  redacted the same way. The DM-ended reason a peer and the banner see is now that label too, where a provider error used to
+  read `Runtime error`. The body is still logged by the gateway at `error` level; read the
+  log to see why a provider rejected a request.
+
+  **A subagent's provider error now reaches the parent agent without the raw body
+  (#920 revisited).** A foreground `invoke_agent` result and a background subagent's
+  completion notification both read `<label> (HTTP <status>): <provider message>`, for
+  example `LLM request rejected (HTTP 400): prompt is too long: 210000 tokens > 200000
+  maximum`, so the parent can still act on it. Only the provider's `error.message` is kept
+  (the OpenAI, OpenRouter, Anthropic and Gemini shapes, plus `{"error": "…"}` and
+  `{"message": "…"}`), on one line and capped at 300 characters. The rest of the response
+  (OpenRouter's `user_id`, `metadata`) is dropped, and a body with no recognisable message
+  gives the bare label. Before, the result carried `LLM error (openrouter 400): {…}`
+  verbatim, account id included, into the tool block, the parent's context on every later
+  turn, and whatever provider the parent runs on. The tool block shows the same string live
+  and after a reload.
 
   The `run_error` `code` now follows the status rather than words in the body: 408/504
   are `TIMEOUT`, and any other 5xx is `INTERNAL` even when its body mentioned a timeout.
@@ -458,8 +469,8 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   **Still open:** a 2xx response whose body fails to parse (an error envelope sent with
   HTTP 200, an HTML proxy page, a changed schema) still puts up to 512 bytes of that body
   (`body_prefix=`) into the live `run_error` and the run record. **After upgrading**, run
-  records, `run_error` events in the event log, and job completion cards written before
-  this release keep the body they were stored with; they are not rewritten.
+  records, `run_error` events in the event log, job completion cards, and subagent tool
+  results written before this release keep the body they were stored with; they are not rewritten.
 
 ### CLI
 

@@ -264,7 +264,8 @@ impl ToolRegistry {
             // sandbox boundary by `invoke_agent` — unwrap the box
             // and propagate the inner variant verbatim so the
             // parent agent's `tool_result` reads as one tractable
-            // line (e.g. `LLM error (anthropic 400): ...`)
+            // line (`tool_result_error_string`, e.g. `LLM request
+            // rejected (HTTP 400): prompt is too long: ...`, #214)
             // instead of the legacy 4-prefix
             // `Tool execution failed: IO error: Subagent error:
             // Runtime error: Runtime error: ...` wrap. Issue #920.
@@ -358,12 +359,13 @@ mod tests {
         }
 
         // The error message the parent agent's `tool_result` will
-        // render via `format!("Error: {}", e)` — must be one
-        // human-readable line with no nested layer prefixes.
-        let parent_visible = format!("Error: {}", err);
+        // render via `format!("Error: {}", tool_result_error_string(&e))`
+        // — one human-readable line with no nested layer prefixes, the
+        // provider's message kept and its envelope dropped (#214).
+        let parent_visible = format!("Error: {}", alms_core::tool_result_error_string(&err));
         assert_eq!(
             parent_visible,
-            r#"Error: LLM error (anthropic 400): {"error":{"message":"prompt is too long: 270000 tokens > 262144 maximum"}}"#,
+            "Error: LLM request rejected (HTTP 400): prompt is too long: 270000 tokens > 262144 maximum",
             "parent's tool_result message must be a single tractable line"
         );
         for forbidden in [
