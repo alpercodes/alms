@@ -196,7 +196,7 @@ ALMS originally hardcoded `take(50)` messages in the agent loop. No compression,
 **Where it plugs in:**
 - Context assembly lives in `agent/context.rs` (uses `ContextBuilder::build()`)
 - ContextBuilder is configured from `[context]` in `alms.toml`
-- Summary updates happen after each run completes (background task, not blocking)
+- Summary updates happen after each run completes (background task, not blocking). DM sessions are summarised once per burst of bounces instead (`runs/summary_debounce.rs` in the gateway)
 
 **Available strategies** (selectable via `[context] strategy` in `alms.toml`):
 - `truncate` (default): pure token-budget walk — keep the most recent messages that fit `max_input_tokens` (no summarization, just drops old ones)
@@ -356,7 +356,7 @@ Agents have no awareness of what happened in previous sessions. Each new session
 | System | Table | Scope | Purpose |
 |--------|-------|-------|---------|
 | **Context summaries** | `context_summaries` | Within a single session | Compress old messages so the current session fits in the context window. Used by the `compact` strategy (renamed from `sliding-summary` in #869). |
-| **Session summaries** | `session_summaries` | Cross-session | One summary per session, updated after each run. Injected into *other* sessions to provide cross-session awareness. |
+| **Session summaries** | `session_summaries` | Cross-session | One summary per (agent, session), updated after each run; a DM session's is updated once per burst of bounces instead (`runs/summary_debounce.rs` in the gateway). Injected into *other* sessions to provide cross-session awareness. |
 
 **How session summaries are generated:**
 

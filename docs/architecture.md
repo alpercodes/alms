@@ -118,10 +118,12 @@ Summary generation modes (controlled by `run_summary_mode`):
 
 The episodic token budget (`run_summary_budget`, default: 2000) is hard-capped at 15% of `max_input_tokens` and subtracted from the total context budget so episodic content never starves the current conversation.
 
+A DM session is the exception to "one summary per run". Every DM bounce is a run, so the gateway's `DmSummaryDebouncer` (`crates/alms-gateway/src/runs/summary_debounce.rs`) collects a DM's runs for each participant's summary row and summarises them in one call after 15s of quiet (60s at most). The turns reach the summarizer in order, each message with its reply; a batch too long for the prompt budget keeps its first turn (in a DM's first batch, the opening message) and its newest ones, and says how many it left out of the middle. The summary settings and key are resolved when the call is made. Each row has one worker, so its upserts never race each other. Pending turns survive a graceful shutdown (it writes them at once) but not a crash.
+
 ```
 [Run completes successfully]
         │
-        ▼
+        ▼  (DM session: coalesced per burst first, see above)
 [generate_and_persist_summary()] (fire-and-forget tokio::spawn)
         │
         ├── derive_source_label(context_id) → skip subagent/episodic sessions
@@ -172,7 +174,7 @@ named-agent overrides applied where supported. `SubagentRequest` has no
 per-invocation capability-grant field today; adding one requires a separate
 security design rather than an implied bearer capability.
 
-**Typed errors across the sandbox boundary (#920):** Tools that wrap a typed `AlmsError` (notably the `invoke_agent` subagent path) propagate it through `SandboxError::Subagent(Box<AlmsError>)` instead of stringifying into `SandboxError::Io`. `ToolRegistry::execute`'s catch-all unwraps the `Subagent` arm back to the inner `AlmsError` so the structured variant (e.g. `AlmsError::LlmApiError { provider, status, body }`) survives every boundary verbatim and reaches the parent agent's `tool_result` as a single tractable line. The coordinator carries typed values through a parallel `error_tx`/`error_rx` oneshot alongside the JSON `TaskResult` for the `invoke_agent` path. New tools with structured errors worth preserving should rely on the `From<AlmsError> for SandboxError` impl rather than reaching for `Io`/`Internal`.
+**Typed errors across the sandbox boundary (#920):** Tools that wrap a typed `AlmsError` (notably the `invoke_agent` subagent path) propagate it through `SandboxError::Subagent(Box<AlmsError>)` instead of stringifying into `SandboxError::Io`. `ToolRegistry::execute`'s catch-all unwraps the `Subagent` arm back to the inner `AlmsError` so the structured variant (e.g. `AlmsError::LlmApiError { provider, status, body }`) survives every boundary verbatim and reaches the parent agent's `tool_result` as a single tractable line. Since #214 that line is `alms_core::tool_result_error_string`: `<status-class label> (<provider>, HTTP <status>): <provider error.message>`, with the rest of the provider's response envelope (OpenRouter's `user_id`, `metadata`, …) dropped, an envelope echoed inside the message as JSON or a Python dict cut at its `{` (a brace-less echo — a Go `%v` map, `key=value` pairs — is not recognised), control, bidi and invisible format characters replaced, the message capped at 300 characters, and the bare label when no message parses. A 401/403 gives the session's auth hint (provider and where its key is set) instead of the provider's message. A background subagent's completion notification carries the same string; the subagent's own run record and `run_error` carry the bare label. The coordinator carries typed values through a parallel `error_tx`/`error_rx` oneshot alongside the JSON `TaskResult` for the `invoke_agent` path. New tools with structured errors worth preserving should rely on the `From<AlmsError> for SandboxError` impl rather than reaching for `Io`/`Internal`.
 
 ### LLM Client (`alms-runtime`)
 

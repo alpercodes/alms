@@ -261,6 +261,21 @@ Each item below changes behaviour for a deployment that has not set the knob exp
 
 ### Multi-agent and DM
 
+- A DM conversation no longer starts an episodic summary call on every bounce. Each
+  participant's summary of the DM is written once its side has been quiet for 15 seconds,
+  or 60 seconds after its oldest pending turn if it keeps going. The summarizer sees the
+  turns since the last summary in order, each message with its reply. A batch too long for
+  its prompt keeps its first turn and its newest ones and says how many it left out of the
+  middle. The summary's model and API key are resolved when it is sent, so a key removed
+  after the last bounce is not used for it. Deleting an agent drops its pending DM
+  summaries. Gateway shutdown writes a pending summary straight away. A crash loses the
+  turns still waiting (up to 60 seconds' worth) from episodic memory for good, where
+  before it lost at most the one call in flight. Before, a fast DM paid one summary LLM
+  call per message, and bounces that overlapped fought over the same row (`Conflict
+  detected during session summary upsert` in the log), each regenerating its summary on
+  retry. `read_session`, `list_my_sessions` and the `summary_status` event now see a DM's
+  summary 15-60 seconds after the runs it covers. Chat, Telegram and job sessions still
+  summarise every run.
 - Two spellings of one subagent name now resolve to a single subagent, and agent names may
   contain capital letters (resolved case-insensitively).
 - An interrupted DM end is recorded rather than left invisible to the agent, and the turn
@@ -310,6 +325,21 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   is open in #177.
 
 ### Persistence and durability
+
+- **Stopping a run while the answer streams now keeps the partial answer.** Live, the
+  half-written text stayed on screen above "(run cancelled)". After a reload, only
+  `[Run cancelled by user]` was left, because the streamed text was never saved. The text
+  streamed before the Stop is now stored as an assistant message just before the cancel
+  marker, with the reasoning shown live as its thinking panel, so a reload shows what you
+  saw. The agent's next turn sees the truncated answer followed by `[Run cancelled by
+  user]` and can pick up from it. The same holds when gateway shutdown stops a streaming
+  run (`[Run interrupted by gateway shutdown]`), and when the stream itself fails
+  mid-answer (a stall, or a fault the buffered retry doesn't recover): the partial is kept
+  just before `[Run failed: …]`, where before only the marker survived a reload. In a DM
+  session the partial is stored as the agent's reasoning, like any mid-run text, and is
+  not delivered to the peer. Tool calls that were still streaming are not stored, since
+  they never ran. A Stop or failure before any text arrived records the marker alone, as
+  before. Runs cancelled or failed before this release are not backfilled.
 
 - **A whitespace-only model name is no longer stored.** `PATCH /settings` accepted
   `{"model": "  "}`, made it the live server default and wrote it to `settings.json`, so it
@@ -458,21 +488,66 @@ Each item below changes behaviour for a deployment that has not set the knob exp
 ### LLM errors
 
 - A failed LLM call is labelled with the provider you configured and no longer claims a
-  subagent was involved. The run record's `error` and the live `run_error` SSE message now
-  read `LLM error (openrouter 401): …` where they read `Subagent LLM error (openai 401): …`
-  before: `Subagent` was wrong on every top-level run (the same error is raised for every
-  LLM call), and `openai` was the wire-protocol family — wrong for OpenRouter and every
-  other OpenAI-compatible entry. The persisted session marker keeps its status-class labels
-  minus that prefix (`LLM request rejected`, `LLM rate limit exceeded`, `LLM server
-  error`), and a 401/403 now says which key and where — "LLM authentication error:
-  openrouter rejected the API key (HTTP 401). Check the openrouter key in the dashboard
-  Settings." A custom `[llm.providers.<name>]` entry is pointed at its own `api_key_env` /
-  `api_key` instead, since Settings does not accept its name. The audit log is unchanged in
-  shape — it has carried the redacted status-class label since #997, which for a 401/403 is
-  now the hint above — and only sees this at all when the failing call was a subagent's,
-  since audit rows are tool-scoped. The provider's response body is still never persisted.
-  Grep queries on `Subagent LLM` need updating; the `AlmsError` variant is renamed
-  `SubagentLlmError` → `LlmApiError`.
+  subagent was involved. The gateway log now reads `LLM error (openrouter 401): …` where it
+  read `Subagent LLM error (openai 401): …` before: `Subagent` was wrong on every top-level
+  run (the same error is raised for every LLM call), and `openai` was the wire-protocol
+  family — wrong for OpenRouter and every other OpenAI-compatible entry. (The run record's
+  `error` and the live `run_error` no longer carry that form at all; they carry the label
+  or the 401/403 hint below, see the next entry.) The persisted session marker keeps its
+  status-class labels minus that prefix (`LLM request rejected`, `LLM rate limit exceeded`,
+  `LLM server error`), and a 401/403 now says which key and where — "LLM authentication
+  error: openrouter rejected the API key (HTTP 401). Check the openrouter key in the
+  dashboard Settings." A custom `[llm.providers.<name>]` entry is pointed at its own
+  `api_key_env` / `api_key` instead, since Settings does not accept its name. The audit log
+  is unchanged in shape — it has carried the redacted status-class label since #997, which
+  for a 401/403 is now the hint above — and only sees this at all when the failing call was
+  a subagent's, since audit rows are tool-scoped. The provider's response body is still
+  never persisted. Grep queries on `Subagent LLM` need updating; the `AlmsError` variant is
+  renamed `SubagentLlmError` → `LlmApiError`.
+
+- **A provider's error response (HTTP 4xx/5xx) no longer shows its raw body live.** The
+  live `run_error` SSE message and the run record's `error` (`GET /runs/{id}`, job
+  completion cards) carried `LLM error (openrouter 400): {…}`, the provider's JSON
+  verbatim. OpenRouter includes your account's `user_id` in it, and other providers can
+  echo prompt fragments. A reload already showed the redacted `[Run failed: LLM request
+  rejected]`. The live `run_error` message and the run record now carry the same label as
+  the reloaded bubble: `LLM request rejected`, `LLM rate limit exceeded`, `LLM server
+  error`, the 401/403 key hint above, or the new `LLM request timed out` for a 408 or 504.
+  (For auth, rate-limit and timeout errors the chat still shows its own friendlier copy
+  live, as before.) A failed subagent's run record and its own session's `run_error` are
+  redacted the same way. The DM-ended reason a peer and the banner see is now that label
+  too, where a provider error used to read `Runtime error`. The body is still logged by
+  the gateway at `error` level; read the log to see why a provider rejected a request.
+
+  **A subagent's provider error now reaches the parent agent without the raw body (#920
+  revisited).** A foreground `invoke_agent` result and a background subagent's completion
+  notification both read `<label> (<provider>, HTTP <status>): <provider message>`, for
+  example `LLM request rejected (anthropic, HTTP 400): prompt is too long: 210000 tokens >
+  200000 maximum`, so the parent can still act on it. Only the provider's `error.message`
+  is kept (the OpenAI, OpenRouter, Anthropic and Gemini shapes, plus `{"error": "…"}` and
+  `{"message": "…"}`), on one line, with control, bidi and invisible format characters
+  replaced by spaces, and capped at 300 characters. The rest of the response
+  (OpenRouter's `user_id`, `metadata`) is dropped. A proxy's message that echoes the
+  upstream response as JSON (LiteLLM) or as a Python dict is cut at that echo's `{`,
+  keeping the upstream message when it parses. An echo without braces (a Go `%v` map,
+  `key=value` pairs) is not recognised and passes through. A body with no recognisable
+  message gives the bare label. A 401/403 gives the parent the key hint above
+  instead of the provider's message, which can carry a masked key. Before, the result
+  carried `LLM error (openrouter 400): {…}` verbatim, account id included, into the tool
+  block, the parent's context on every later turn, and whatever provider the parent runs
+  on. The tool block shows the same string live and after a reload.
+
+  The `run_error` `code` now follows the status rather than words in the body: 408/504
+  are `TIMEOUT`, and any other 5xx is `INTERNAL` even when its body mentioned a timeout.
+  Grep or alert rules that matched provider text in a run's `error` need updating.
+
+  **Still open:** a 2xx response whose body fails to parse (an error envelope sent with
+  HTTP 200, an HTML proxy page, a changed schema) still puts up to 512 bytes of that body
+  (`body_prefix=`) into the live `run_error`, the run record, and a parent agent's
+  `invoke_agent` result and background notification. **After upgrading**, run records,
+  `run_error` events in the event log, job completion cards, and subagent tool results
+  written before this release keep the body they were stored with; they are not
+  rewritten.
 
 ### CLI
 
@@ -612,6 +687,12 @@ one.
   are the deprecation above (no ALMS call site, so no new warning) and an `mpsc` receiver
   that now drops its waker on drop. No operator action. Lockfile-only: only these three
   packages' versions and checksums change.
+- `url` 2.5.8 -> 2.5.9 (with `form_urlencoded` 1.2.2 -> 1.2.3) to clear RUSTSEC-2026-0592,
+  a stack overflow in `Url::origin()` on nested `blob:` URLs. v0.2.3 carries 2.5.8, in
+  range. The affected code is not reached: no ALMS crate calls `Url::origin()`, and neither
+  does `reqwest` 0.12.28, the only non-test crate that depends on `url` (the other,
+  `wiremock`, is reached only through the test-only `alms-test-support`). No operator
+  action. Lockfile-only.
 - `dompurify` 3.4.16 -> 3.4.17 to clear GHSA-cg2g-xh64-v4q7 (critical),
   GHSA-mrv2-3pqr-j5jr (high) and GHSA-c6gr-qvv4-5v3f (low). Each needs non-default
   configuration: `SAFE_FOR_TEMPLATES` with a DOM-returning mode, `IN_PLACE` with a hook

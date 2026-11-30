@@ -62,11 +62,13 @@ pub enum AlmsError {
     /// impl renders as `LLM error ({provider} {status}): {body}`, a
     /// single human-readable line — *not* `Runtime error: Runtime error:
     /// ...`. The triple is preserved verbatim through the
-    /// SubagentDispatcher boundary, the coordinator's `TaskResult`, the
-    /// `invoke_agent` tool, and `ToolRegistry::execute`'s catch-all, so
-    /// when the failing call *was* a subagent's, the parent agent's
-    /// `tool_result` for `invoke_agent` still reads as one tractable line
-    /// — the tool-result envelope is what frames it as the subagent's.
+    /// SubagentDispatcher boundary, the `invoke_agent` tool, and
+    /// `ToolRegistry::execute`'s catch-all, so when the failing call *was*
+    /// a subagent's, the parent agent's `tool_result` is built from the
+    /// typed value. Since #214 it renders through
+    /// [`tool_result_error_string`] (label, status and the provider's
+    /// `error.message`, envelope dropped), not this `Display`, which now
+    /// reaches only the gateway log.
     #[error("LLM error ({provider} {status}): {body}")]
     LlmApiError {
         provider: String,
@@ -174,8 +176,9 @@ const MAX_PROVIDER_LABEL_CHARS: usize = 64;
 /// Bring a configured provider name into label shape (#162; Tim's #167
 /// review).
 ///
-/// The name lands in `Display` (run record, SSE `run_error`, the parent's
-/// `tool_result`) and — on the 401/403 arm — in
+/// The name lands in `Display` (the parent's `invoke_agent` `tool_result`
+/// and the gateway log; the run record and SSE `run_error` carry the
+/// [`audit_error_string`] label instead) and — on the 401/403 arm — in
 /// [`sanitize_error_for_session`]'s output, the one surface designed to be
 /// fixed-shape. `body` has been newline-normalised since #995 for exactly
 /// that reason; `provider` was a `&'static str` from a closed set of three
@@ -212,9 +215,9 @@ fn normalise_provider_label(raw: String) -> String {
 /// debuggability and do not echo provider response bodies.
 ///
 /// The exception is [`AlmsError::LlmApiError`], whose `Display`
-/// embeds the raw provider response `body` (preserved deliberately for
-/// in-context rendering of subagent failures back to the parent agent's
-/// tool result, per issue #920). That body can contain prompt fragments,
+/// embeds the raw provider response `body` (kept on the variant so
+/// [`tool_result_error_string`] can extract the provider's message for a
+/// parent agent, #920 / #214). That body can contain prompt fragments,
 /// snippets of model output, API-key-shaped tokens echoed back by buggy
 /// providers, or other potentially sensitive content. Persisting it
 /// verbatim into the audit log is the leak class Tim flagged on PR #995
@@ -237,6 +240,15 @@ fn normalise_provider_label(raw: String) -> String {
 /// that previously matched the raw provider body for `LlmApiError`
 /// audit rows now match the category label instead.
 ///
+/// The gateway uses it for the same reason on the surfaces a client reads
+/// live: a failed run's `run_error` SSE event and run record, and a
+/// subagent's task-result error (its run record, its own session's
+/// `run_error`, the background completion notification). Those then match
+/// the persisted `[Run failed: …]` bubble instead of showing the raw body
+/// until a reload. The parent agent's `invoke_agent` tool result, and the
+/// background completion notification, use [`tool_result_error_string`]
+/// instead, which keeps the provider's message (#214).
+///
 /// If a future variant grows a sensitive-payload field (e.g. a hypothetical
 /// `ProviderRateLimitError { body }`), add it to the dispatch here and to
 /// [`sanitize_error_for_session`] in lockstep so both the audit and
@@ -252,14 +264,14 @@ pub fn audit_error_string(err: &AlmsError) -> String {
         AlmsError::LlmApiError { .. } => sanitize_error_for_session(err),
         // `FailedWithToolCalls` wraps another `AlmsError` and its `Display`
         // delegates to `{source}`. Recurse so an `LlmApiError` source
-        // is still redacted if a future audit emission stringifies a
-        // wrapped error. Today no audit site reaches this arm — the
-        // variant is constructed at `agent::mod.rs:1114` *after* the
-        // run-loop's audit rows are already written — but pinning the
-        // recursive contract means an accidental future emission of
-        // `audit_error_string(&FailedWithToolCalls { source: LlmApiError })`
-        // can't silently leak the body through the catch-all arm. Tim's
-        // PR #1006 review.
+        // is still redacted when a wrapped error is stringified. This arm
+        // is live: `AgentRuntime::finish_run` wraps every non-cancel
+        // failure in this variant, and the coordinator passes that
+        // straight in for a subagent's task-result error (#214; pinned by
+        // `test_subagent_provider_rejection_redacts_task_result_error`).
+        // No audit-log row reaches it — the variant is built after the
+        // run loop's audit rows are written — but removing it would leak
+        // the body through the catch-all arm. Tim's PR #1006 review.
         AlmsError::FailedWithToolCalls { source, .. } => audit_error_string(source),
         // Every other variant is operator-authored (category labels, tool
         // names, classifier reasons) or already redacted at construction
@@ -347,10 +359,7 @@ pub fn sanitize_error_for_session(err: &AlmsError) -> String {
             provider, status, ..
         } => match *status {
             401 | 403 => llm_auth_error_hint(provider, *status),
-            429 => "LLM rate limit exceeded".to_string(),
-            400..=499 => "LLM request rejected".to_string(),
-            500..=599 => "LLM server error".to_string(),
-            _ => "LLM error".to_string(),
+            other => llm_status_class_label(other).to_string(),
         },
         // The classifier `reason` is public info — surface a distinct label
         // so operators grepping session history can tell policy denials
@@ -358,6 +367,197 @@ pub fn sanitize_error_for_session(err: &AlmsError) -> String {
         AlmsError::ToolBlocked { .. } => "Tool blocked by policy".to_string(),
         _ => "Internal error".to_string(),
     }
+}
+
+/// The status-class label for an LLM provider's HTTP error status.
+///
+/// Shared by [`sanitize_error_for_session`] (every arm but 401/403, which
+/// get the longer [`llm_auth_error_hint`] there) and
+/// [`tool_result_error_string`].
+fn llm_status_class_label(status: u16) -> &'static str {
+    match status {
+        401 | 403 => "LLM authentication error",
+        429 => "LLM rate limit exceeded",
+        // 408 Request Timeout / 504 Gateway Timeout: the status itself says
+        // the provider (or a proxy in front of it) gave up waiting, so the
+        // label matches the `Runtime` arm's timeout label and the gateway's
+        // `classify_error` styles it as `TIMEOUT` live (#214).
+        408 | 504 => "LLM request timed out",
+        400..=499 => "LLM request rejected",
+        500..=599 => "LLM server error",
+        _ => "LLM error",
+    }
+}
+
+/// Upper bound, in characters, on the provider message
+/// [`tool_result_error_string`] keeps.
+const MAX_PROVIDER_MESSAGE_CHARS: usize = 300;
+
+/// The error text a failed tool call's result carries for the calling
+/// agent: the `tool_result` the model reads, the live `tool_end` payload
+/// and the persisted tool-result row, which the UI's tool block renders
+/// live and after a reload.
+///
+/// Only [`AlmsError::LlmApiError`] — which reaches a tool result when a
+/// subagent's LLM call failed under `invoke_agent` — is reshaped:
+///
+/// - 401/403 → the [`llm_auth_error_hint`] the session bubble uses, which
+///   names the provider and where its key is set. The provider's own
+///   message is not used: it can carry a masked key fragment, and the
+///   parent cannot act on it.
+/// - Any other status → `<status-class label> (<provider>, HTTP <status>):
+///   <provider message>`, where the message is the provider's own
+///   `error.message` (see [`provider_error_message`]), so the parent can
+///   act on "prompt is too long: 210000 > 200000". The rest of the
+///   response envelope (OpenRouter's account `user_id`, `metadata`,
+///   request ids) is dropped. If no message can be found the bare label is
+///   used, so an unrecognised body never passes through.
+///
+/// A background subagent's completion notification uses the same string.
+/// `provider` is the configured provider key, already in label shape
+/// ([`normalise_provider_label`]).
+///
+/// Before #214 the result carried the variant's `Display`, raw body
+/// included (#920). Every other variant keeps its `Display`, and
+/// `FailedWithToolCalls` is unwrapped as in [`audit_error_string`].
+pub fn tool_result_error_string(err: &AlmsError) -> String {
+    match err {
+        AlmsError::LlmApiError {
+            provider,
+            status: status @ (401 | 403),
+            ..
+        } => llm_auth_error_hint(provider, *status),
+        AlmsError::LlmApiError {
+            provider,
+            status,
+            body,
+        } => {
+            let label = llm_status_class_label(*status);
+            match provider_error_message(body) {
+                Some(message) => format!("{label} ({provider}, HTTP {status}): {message}"),
+                None => label.to_string(),
+            }
+        }
+        AlmsError::FailedWithToolCalls { source, .. } => tool_result_error_string(source),
+        _ => err.to_string(),
+    }
+}
+
+/// How many envelopes nested inside a message [`provider_error_message`]
+/// unwraps before giving up on the rest.
+const MAX_EMBEDDED_ENVELOPES: usize = 3;
+
+/// Pull the human-readable message out of an LLM provider's error body,
+/// or `None` when the body is not one of the shapes below.
+///
+/// Shapes accepted, in order:
+///
+/// - `{"error": {"message": "…"}}` — OpenAI, OpenRouter (which adds
+///   `code`, `metadata` and a top-level `user_id`), Anthropic (inside
+///   `{"type": "error", …}`), and Gemini (with `code` / `status` /
+///   `details`).
+/// - `[{"error": {"message": "…"}}]` — Gemini's array-wrapped variant.
+/// - `{"error": "…"}` — Ollama and some OpenAI-compatible proxies.
+/// - `{"message": "…"}` — Mistral and some proxies.
+///
+/// A proxy can echo the upstream response inside that message (LiteLLM:
+/// `OpenrouterException - {"error":{…},"user_id":"…"}`), so the message
+/// is cut at its first `{`: if a JSON value starting there is itself one
+/// of the shapes above, its message is used instead (up to
+/// [`MAX_EMBEDDED_ENVELOPES`] deep); otherwise only the text before the
+/// `{` is kept, with `…` marking the cut. That also covers a Python-repr
+/// body (`{'error': …}`), which is not JSON. An echo without braces (a Go
+/// `%v` map such as `map[user_id:…]`, `key=value` pairs) is not recognised
+/// and stays in the message.
+///
+/// Only that one string is kept. The characters [`is_unsafe_in_message`]
+/// rejects (controls, line/paragraph separators, bidi and invisible format
+/// characters) become spaces, surrounding whitespace is trimmed, and the
+/// length is capped at [`MAX_PROVIDER_MESSAGE_CHARS`] (a trailing `…`
+/// marks the cut). An empty message counts as none.
+fn provider_error_message(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    let mut message = envelope_message(&value)?.to_string();
+    for depth in 0..=MAX_EMBEDDED_ENVELOPES {
+        let Some(brace) = message.find('{') else {
+            break;
+        };
+        let embedded = serde_json::Deserializer::from_str(&message[brace..])
+            .into_iter::<serde_json::Value>()
+            .next()
+            .and_then(Result::ok);
+        match embedded.as_ref().and_then(envelope_message) {
+            Some(inner) if depth < MAX_EMBEDDED_ENVELOPES => message = inner.to_string(),
+            _ => {
+                let before = message[..brace].trim_end();
+                if before.is_empty() {
+                    return None;
+                }
+                message = format!("{before}…");
+                break;
+            }
+        }
+    }
+    let cleaned: String = message
+        .chars()
+        .map(|c| if is_unsafe_in_message(c) { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "…" {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let capped: String = chars.by_ref().take(MAX_PROVIDER_MESSAGE_CHARS).collect();
+    Some(if chars.next().is_some() {
+        format!("{capped}…")
+    } else {
+        capped
+    })
+}
+
+/// The message string of one of the envelope shapes
+/// [`provider_error_message`] accepts.
+fn envelope_message(value: &serde_json::Value) -> Option<&str> {
+    let value = match value {
+        serde_json::Value::Array(items) => items.first()?,
+        other => other,
+    };
+    match value.get("error") {
+        Some(serde_json::Value::Object(error)) => error.get("message")?.as_str(),
+        Some(serde_json::Value::String(message)) => Some(message.as_str()),
+        _ => value.get("message")?.as_str(),
+    }
+}
+
+/// Characters a decoded provider message may not carry into a tool
+/// result: control characters (which the escaped body kept as text before
+/// decoding), U+2028/U+2029, the bidi embeddings, overrides, isolates and
+/// marks that can make the text read differently from what it is, and the
+/// invisible format characters that can hide text from a reader while a
+/// model still sees it: tag characters (U+E0000–E007F), zero-width and
+/// joiner characters (U+200B–200D, U+2060–2064, U+FEFF), the Arabic
+/// letter mark (U+061C), the soft hyphen (U+00AD), and the remaining
+/// format characters (U+180E, U+206A–206F, U+FFF9–FFFB, U+1BCA0–1BCA3,
+/// U+1D173–1D17A). Variation selectors are kept: U+FE0F is part of
+/// ordinary emoji.
+fn is_unsafe_in_message(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
 }
 
 /// Session-history label for an LLM 401/403: names the provider whose key
@@ -578,6 +778,228 @@ mod tests {
         );
     }
 
+    /// #214 / #920 decision: the parent's tool result keeps the provider's
+    /// `error.message` and drops the rest of the envelope.
+    #[test]
+    fn tool_result_error_string_keeps_message_drops_envelope() {
+        // OpenRouter 400: the account `user_id` and `metadata` are dropped.
+        let openrouter = AlmsError::llm_api_error(
+            "openrouter",
+            400,
+            r#"{"error":{"message":"anthropic/claude-does-not-exist is not a valid model ID","code":400,"metadata":{"provider_name":null}},"user_id":"user_2dTsecretAccount"}"#,
+        );
+        let s = tool_result_error_string(&openrouter);
+        assert_eq!(
+            s,
+            "LLM request rejected (openrouter, HTTP 400): \
+             anthropic/claude-does-not-exist is not a valid model ID"
+        );
+        assert!(!s.contains("user_2dT") && !s.contains("metadata"), "{s}");
+
+        // Anthropic: the actionable message survives.
+        let anthropic = AlmsError::llm_api_error(
+            "anthropic",
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+        );
+        assert_eq!(
+            tool_result_error_string(&anthropic),
+            "LLM request rejected (anthropic, HTTP 400): \
+             prompt is too long: 210000 tokens > 200000 maximum"
+        );
+
+        // Wrapped the way `finish_run` returns it.
+        let wrapped = AlmsError::FailedWithToolCalls {
+            source: Box::new(anthropic),
+            tool_calls: Vec::new(),
+        };
+        assert!(tool_result_error_string(&wrapped).contains("prompt is too long"));
+    }
+
+    #[test]
+    fn tool_result_error_string_reads_each_provider_shape() {
+        let cases = [
+            // OpenAI
+            (
+                429,
+                r#"{"error":{"message":"Rate limit reached for gpt-4o","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#,
+                "LLM rate limit exceeded (p, HTTP 429): Rate limit reached for gpt-4o",
+            ),
+            // Gemini, multi-line JSON (the constructor collapses its newlines)
+            (
+                400,
+                "{\n  \"error\": {\n    \"code\": 400,\n    \"message\": \"API key not valid.\",\n    \"status\": \"INVALID_ARGUMENT\"\n  }\n}",
+                "LLM request rejected (p, HTTP 400): API key not valid.",
+            ),
+            // Gemini, array-wrapped
+            (
+                503,
+                r#"[{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}]"#,
+                "LLM server error (p, HTTP 503): The model is overloaded.",
+            ),
+            // Ollama / proxies
+            (
+                404,
+                r#"{"error":"model 'x' not found"}"#,
+                "LLM request rejected (p, HTTP 404): model 'x' not found",
+            ),
+            // Mistral / proxies
+            (
+                422,
+                r#"{"object":"error","message":"Invalid model: x","type":"invalid_model"}"#,
+                "LLM request rejected (p, HTTP 422): Invalid model: x",
+            ),
+            // A message with embedded line breaks is collapsed to one line.
+            (
+                400,
+                r#"{"error":{"message":"line one\nline two\r\nline three"}}"#,
+                "LLM request rejected (p, HTTP 400): line one line two  line three",
+            ),
+        ];
+        for (status, body, expected) in cases {
+            let err = AlmsError::llm_api_error("p", status, body);
+            assert_eq!(tool_result_error_string(&err), expected, "body: {body}");
+        }
+    }
+
+    /// Fail closed: a body that is not a recognised shape gives the bare
+    /// label, never the body.
+    #[test]
+    fn tool_result_error_string_falls_back_to_the_bare_label() {
+        for body in [
+            "<html><head><title>502 Bad Gateway</title></head><body>cloudflare user_2dT</body></html>",
+            r#"{"detail":"user_2dT something"}"#,
+            r#"{"error":{"code":400}}"#,
+            r#"{"error":{"message":"   "}}"#,
+            "",
+        ] {
+            let err = AlmsError::llm_api_error("openrouter", 502, body);
+            assert_eq!(
+                tool_result_error_string(&err),
+                "LLM server error",
+                "body: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_result_error_string_caps_a_long_message() {
+        let long = "x".repeat(MAX_PROVIDER_MESSAGE_CHARS + 50);
+        let err = AlmsError::llm_api_error(
+            "openai",
+            400,
+            format!(r#"{{"error":{{"message":"{long}"}}}}"#),
+        );
+        let s = tool_result_error_string(&err);
+        let prefix = "LLM request rejected (openai, HTTP 400): ";
+        let message = s.strip_prefix(prefix).expect("label prefix");
+        assert_eq!(message.chars().count(), MAX_PROVIDER_MESSAGE_CHARS + 1);
+        assert!(message.ends_with('…'), "{s}");
+    }
+
+    /// Tim's re-review, 1: a proxy that echoes the upstream envelope inside
+    /// its own message (LiteLLM) must not carry the envelope through.
+    #[test]
+    fn tool_result_error_string_cuts_an_envelope_echoed_in_the_message() {
+        // Embedded JSON in a known shape: its message is used.
+        let litellm = AlmsError::llm_api_error(
+            "litellm",
+            400,
+            r#"{"error":{"message":"litellm.BadRequestError: OpenrouterException - {\"error\":{\"message\":\"x is not a valid model ID\",\"code\":400},\"user_id\":\"user_2dTsecretAccount\"}","type":null,"code":"400"}}"#,
+        );
+        let s = tool_result_error_string(&litellm);
+        assert_eq!(
+            s,
+            "LLM request rejected (litellm, HTTP 400): x is not a valid model ID"
+        );
+        assert!(!s.contains("user_2dT"), "{s}");
+
+        // Not JSON (a Python repr): only the text before the `{` is kept.
+        let repr = AlmsError::llm_api_error(
+            "litellm",
+            400,
+            r#"{"error":{"message":"OpenrouterException - {'error': {'message': 'bad'}, 'user_id': 'user_2dTsecretAccount'}"}}"#,
+        );
+        let s = tool_result_error_string(&repr);
+        assert_eq!(
+            s,
+            "LLM request rejected (litellm, HTTP 400): OpenrouterException -…"
+        );
+        assert!(!s.contains("user_2dT"), "{s}");
+
+        // JSON in an unknown shape is cut the same way.
+        let unknown = AlmsError::llm_api_error(
+            "litellm",
+            400,
+            r#"{"error":{"message":"upstream said {\"detail\":\"x\",\"user_id\":\"user_2dT\"}"}}"#,
+        );
+        assert_eq!(
+            tool_result_error_string(&unknown),
+            "LLM request rejected (litellm, HTTP 400): upstream said…"
+        );
+
+        // Nothing before the `{`: the bare label.
+        let bare = AlmsError::llm_api_error(
+            "litellm",
+            400,
+            r#"{"error":{"message":"{'user_id': 'user_2dT'}"}}"#,
+        );
+        assert_eq!(tool_result_error_string(&bare), "LLM request rejected");
+    }
+
+    /// Tim's re-review, 2: a 401/403 gives the parent the auth hint, never
+    /// the provider's message (which can carry a masked key).
+    #[test]
+    fn tool_result_error_string_uses_the_auth_hint_for_401_and_403() {
+        for status in [401, 403] {
+            let err = AlmsError::llm_api_error(
+                "openai",
+                status,
+                r#"{"error":{"message":"Incorrect API key provided: sk-proj-****abcd.","code":"invalid_api_key"}}"#,
+            );
+            let s = tool_result_error_string(&err);
+            assert_eq!(s, llm_auth_error_hint("openai", status));
+            assert!(!s.contains("sk-proj"), "{s}");
+        }
+    }
+
+    /// Tim's re-review, 3: decoded control, line-separator and bidi
+    /// characters become spaces.
+    #[test]
+    fn tool_result_error_string_replaces_control_and_bidi_characters() {
+        let err = AlmsError::llm_api_error(
+            "p",
+            400,
+            r#"{"error":{"message":"a\u001b[31mb\u0000c\td\u2028e\u2029f\u202eg\u2066h\u0085i"}}"#,
+        );
+        assert_eq!(
+            tool_result_error_string(&err),
+            "LLM request rejected (p, HTTP 400): a [31mb c d e f g h i"
+        );
+
+        // Invisible format characters, including tag characters that can
+        // smuggle hidden text to a model (Tim's final re-review).
+        let message = "a\u{E0041}\u{E007F}b\u{200B}c\u{200D}d\u{200E}e\u{200F}f\u{061C}g\
+                       \u{FEFF}h\u{2060}i\u{2064}j\u{00AD}k\u{180E}l\u{206A}m\u{FFF9}n\
+                       \u{1BCA0}o\u{1D173}p\u{FE0F}q";
+        let err = AlmsError::llm_api_error(
+            "p",
+            400,
+            serde_json::json!({"error": {"message": message}}).to_string(),
+        );
+        assert_eq!(
+            tool_result_error_string(&err),
+            "LLM request rejected (p, HTTP 400): a  b c d e f g h i j k l m n o p\u{FE0F}q"
+        );
+    }
+
+    /// Every other variant keeps its `Display`.
+    #[test]
+    fn tool_result_error_string_passes_other_variants_through() {
+        let err = AlmsError::ToolExecution("Tool 'x' not allowed".to_string());
+        assert_eq!(tool_result_error_string(&err), err.to_string());
+    }
+
     /// #920: sanitiser must categorise the structured variant by HTTP
     /// status without persisting the raw provider response body, which
     /// can echo prompts or other sensitive content into session
@@ -591,6 +1013,8 @@ mod tests {
             (401, "LLM authentication error"),
             (403, "LLM authentication error"),
             (429, "LLM rate limit exceeded"),
+            (408, "LLM request timed out"),
+            (504, "LLM request timed out"),
             (500, "LLM server error"),
             (503, "LLM server error"),
         ];

@@ -120,6 +120,9 @@ pub struct AppState {
     /// or waiter drops, so deleted sessions and rejected requests do not leave
     /// a permanent registry entry.
     pub(crate) run_admission_gates: crate::runs::lifecycle::RunAdmissionGates,
+    /// Coalesces DM sessions' episodic summaries: one call per burst of
+    /// bounces, one writer per summary row.
+    pub(crate) dm_summaries: crate::runs::summary_debounce::DmSummaryDebouncer,
     /// Scheduler for firing jobs at the right time
     pub scheduler: Arc<Scheduler>,
     /// Coordinator for subagent lifecycle management
@@ -703,6 +706,7 @@ impl AppState {
             job_trigger_cancellation_gate: Arc::new(parking_lot::Mutex::new(())),
             job_completion_cancellation_gates: Arc::new(dashmap::DashMap::new()),
             run_admission_gates,
+            dm_summaries: crate::runs::summary_debounce::DmSummaryDebouncer::default(),
             scheduler,
             coordinator,
             shutdown_token: shutdown_token.clone(),

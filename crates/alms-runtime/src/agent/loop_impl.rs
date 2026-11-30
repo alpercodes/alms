@@ -2,7 +2,10 @@
 
 use crate::events::{PHASE_CALLING_LLM, PHASE_EXECUTING_TOOLS, RuntimeEvent, RuntimeEventSender};
 use crate::llm_types::*;
-use alms_core::{AlmsError, AlmsResult, AuditDecision, AuditEvent, TokenUsage, audit_error_string};
+use alms_core::{
+    AlmsError, AlmsResult, AuditDecision, AuditEvent, TokenUsage, audit_error_string,
+    tool_result_error_string,
+};
 use alms_session::{
     Content as SessionContent, Message as SessionMessage, Role as SessionRole, SessionManager,
 };
@@ -359,6 +362,23 @@ pub(crate) struct AgentLoopOutput {
     pub response: String,
     pub usage: TokenUsage,
     pub reasoning: Option<String>,
+}
+
+/// What an LLM call has streamed so far: the visible text and the reasoning
+/// trace, in the order the deltas went out to the UI.
+///
+/// `stream_llm_call` accumulates into it directly (it is the call's only
+/// text/reasoning buffer) and takes the contents when the stream finishes.
+/// The agent loop owns it, so when the call does NOT finish — a Stop drops
+/// the streaming future, or the stream faults and no buffered fallback
+/// replaces it — what the user already saw is still here, and the loop
+/// persists it ahead of the cancel or failure marker. Without that, a
+/// reload showed only the marker where the live chat had shown the
+/// half-written answer.
+#[derive(Default)]
+pub(crate) struct StreamedPartial {
+    content: String,
+    reasoning: String,
 }
 
 /// Output of a single LLM call (streaming or buffered fallback).
@@ -788,14 +808,30 @@ impl AgentRuntime {
                 .with_gemini_cache_ttl(self.config.gemini_cache_ttl_seconds)
                 .with_session_id(session_id);
 
+            let mut streamed = StreamedPartial::default();
             let StreamCallResult {
                 content,
                 reasoning,
                 tool_calls,
                 usage,
-            } = match self.call_llm_with_cancellation(request, &activity).await {
+            } = match self
+                .call_llm_with_cancellation(request, &activity, &mut streamed)
+                .await
+            {
                 Ok(result) => result,
-                Err(e) => return (tool_call_records, Err(e)),
+                Err(e) => {
+                    // A Stop mid-stream, or a stream that faulted mid-answer
+                    // with no buffered fallback to replace it: keep what the
+                    // user already saw. It is persisted in the shape a mid-run
+                    // turn's text takes, ahead of the marker `finish_run`
+                    // appends (`[Run cancelled by user]` / `[Run failed: …]`),
+                    // so a reload shows the partial answer above it and the
+                    // next turn's context reads the truncated answer followed
+                    // by the marker (the two merge into one assistant turn in
+                    // `normalize`).
+                    self.persist_interrupted_partial(session_manager, session_id, streamed, is_dm);
+                    return (tool_call_records, Err(e));
+                }
             };
 
             // Record progress for the phase-aware inactivity timer (#1150): an
@@ -1193,10 +1229,14 @@ impl AgentRuntime {
     /// `activity` is the run's [`ActivityClock`] (#1150): the streaming path
     /// bumps it on every visible delta so a long-but-productive stream keeps
     /// the phase-aware inactivity timer from tripping at the next checkpoint.
+    ///
+    /// `streamed` collects the deltas the streaming attempt emits, so the
+    /// caller can persist them when this returns an error.
     async fn call_llm_with_cancellation(
         &self,
         request: CompletionRequest,
         activity: &ActivityClock,
+        streamed: &mut StreamedPartial,
     ) -> AlmsResult<StreamCallResult> {
         self.emit_status(PHASE_CALLING_LLM, None);
 
@@ -1210,11 +1250,11 @@ impl AgentRuntime {
         // Try streaming first.
         let stream_result = if let Some(ref token) = self.cancel_token {
             tokio::select! {
-                result = self.stream_llm_call(request.clone(), &emitted, activity) => result,
+                result = self.stream_llm_call(request.clone(), &emitted, activity, streamed) => result,
                 _ = token.cancelled() => return Err(AlmsError::Cancelled),
             }
         } else {
-            self.stream_llm_call(request.clone(), &emitted, activity)
+            self.stream_llm_call(request.clone(), &emitted, activity, streamed)
                 .await
         };
 
@@ -1646,6 +1686,41 @@ impl AgentRuntime {
         Ok(results)
     }
 
+    /// Persist the text (and reasoning) an LLM call had streamed before it
+    /// was cancelled or failed.
+    ///
+    /// Written as the assistant text of a turn with no tool calls, through
+    /// [`Self::persist_assistant_tool_calls`], so it takes the same shape as
+    /// any mid-run text: `Role::Assistant` with `reasoning_blocks` metadata,
+    /// or the DM reasoning shape in a DM session. Tool-call deltas are not
+    /// persisted: those calls never ran, and a `tool_use` with no result
+    /// would be rebuilt as an interrupted call. Nothing is written when
+    /// nothing was streamed, which leaves a cancel or failure before the
+    /// first delta as it was.
+    fn persist_interrupted_partial(
+        &self,
+        session_manager: &SessionManager,
+        session_id: alms_core::SessionId,
+        streamed: StreamedPartial,
+        is_dm: bool,
+    ) {
+        let StreamedPartial { content, reasoning } = streamed;
+        let content = Some(content).filter(|t| !t.trim().is_empty());
+        let reasoning = Some(reasoning).filter(|t| !t.trim().is_empty());
+        if content.is_none() && reasoning.is_none() {
+            return;
+        }
+        self.persist_assistant_tool_calls(
+            session_manager,
+            session_id,
+            content.as_deref(),
+            reasoning.as_deref(),
+            &[],
+            &[],
+            is_dm,
+        );
+    }
+
     /// Persist assistant text content and tool call entries to session history.
     ///
     /// This is intentionally fire-and-forget: persistence failures are logged
@@ -1861,7 +1936,10 @@ impl AgentRuntime {
                 let ok = tool_result_ok(&value);
                 (value.to_string(), ok)
             }
-            Err(e) => (format!("Error: {}", e), false),
+            // `tool_result_error_string`: a subagent's `LlmApiError` is
+            // reduced to its label plus the provider's message, without the
+            // raw response envelope (#214). Same text as the live `tool_end`.
+            Err(e) => (format!("Error: {}", tool_result_error_string(&e)), false),
         };
 
         // Apply the shared in-loop truncation policy. When the policy
@@ -2110,18 +2188,22 @@ impl AgentRuntime {
     /// as progress and never trips mid-reply. A *stalled* stream (no chunk
     /// for `stream_chunk_timeout_secs`) is already faulted by the per-chunk
     /// guard above, so this timer does not need to police it.
+    ///
+    /// `streamed` is the call's text and reasoning buffer: every delta is
+    /// appended to it as it arrives, and its contents are taken on success.
+    /// A cancel that drops this future, or an error, leaves the caller what
+    /// was shown (see [`StreamedPartial`]).
     pub(crate) async fn stream_llm_call(
         &self,
         request: CompletionRequest,
         emitted: &std::sync::atomic::AtomicBool,
         activity: &ActivityClock,
+        streamed: &mut StreamedPartial,
     ) -> AlmsResult<StreamCallResult> {
         use futures::StreamExt;
 
         let mut stream = self.llm.complete_stream(request).await?;
 
-        let mut content = String::new();
-        let mut reasoning_content = String::new();
         let mut tool_call_acc: Vec<(String, String, String)> = Vec::new(); // (id, name, arguments)
         let mut usage: Option<Usage> = None;
 
@@ -2194,7 +2276,7 @@ impl AgentRuntime {
             if let Some(text) = choice.delta.content
                 && !text.is_empty()
             {
-                content.push_str(&text);
+                streamed.content.push_str(&text);
                 // Progress signal for the inactivity timer (#1150). Touched
                 // unconditionally — a streaming reply with no UI subscriber is
                 // still making forward progress and must reset the timer.
@@ -2221,7 +2303,7 @@ impl AgentRuntime {
             if let Some(text) = choice.delta.reasoning_content
                 && !text.is_empty()
             {
-                reasoning_content.push_str(&text);
+                streamed.reasoning.push_str(&text);
                 // Progress signal for the inactivity timer (#1150) — reasoning
                 // deltas count as activity too, so a long extended-thinking
                 // stretch keeps the timer reset. Touched unconditionally for
@@ -2279,8 +2361,11 @@ impl AgentRuntime {
         // `reasoning_content` onto the `StreamCallResult`. See
         // `finalize_content_and_reasoning` for the full rationale.
         let has_tool_calls = tool_calls.is_some();
-        let (content, reasoning_out) =
-            finalize_content_and_reasoning(content, reasoning_content, has_tool_calls);
+        let (content, reasoning_out) = finalize_content_and_reasoning(
+            std::mem::take(&mut streamed.content),
+            std::mem::take(&mut streamed.reasoning),
+            has_tool_calls,
+        );
 
         Ok(StreamCallResult {
             content,
@@ -2795,12 +2880,17 @@ impl AgentRuntime {
                     // Include the structured `target` field in the tool_end
                     // payload so the web UI can render it prominently next
                     // to the error message without string-parsing.
+                    //
+                    // The error text is `tool_result_error_string`, the same
+                    // as the persisted tool-result row, so the UI's tool
+                    // block reads the same live and after a reload (#214).
+                    let error_text = tool_result_error_string(e);
                     let result_json = match &blocked_target {
                         Some(t) => serde_json::json!({
-                            "error": e.to_string(),
+                            "error": error_text,
                             "target": t,
                         }),
-                        None => serde_json::json!({"error": e.to_string()}),
+                        None => serde_json::json!({"error": error_text}),
                     };
                     let _ = sender.send(RuntimeEvent::ToolEnd {
                         invocation_id,

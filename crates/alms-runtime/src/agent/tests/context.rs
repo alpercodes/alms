@@ -28,7 +28,12 @@ async fn test_stream_llm_call_emits_token_deltas() {
     let emitted = std::sync::atomic::AtomicBool::new(false);
     let activity = crate::agent::loop_impl::ActivityClock::new();
     let result = runtime
-        .stream_llm_call(request, &emitted, &activity)
+        .stream_llm_call(
+            request,
+            &emitted,
+            &activity,
+            &mut crate::agent::loop_impl::StreamedPartial::default(),
+        )
         .await
         .unwrap();
 
