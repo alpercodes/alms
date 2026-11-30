@@ -174,6 +174,7 @@ pub(crate) fn check_sandbox_path(path: &str, sandbox_root: &Path) -> SandboxResu
             path
         )));
     }
+    crate::protected::reject_protected(&canonical, path, &[])?;
 
     Ok(canonical)
 }
@@ -235,6 +236,7 @@ pub(crate) fn check_sandbox_path_with_extras(
         .map_err(|e| SandboxError::SandboxViolation(format!("Cannot resolve '{}': {}", path, e)))?;
 
     if canonical.starts_with(&canonical_root) {
+        crate::protected::reject_protected(&canonical, path, extra_read_roots)?;
         return Ok(canonical);
     }
 
@@ -245,6 +247,7 @@ pub(crate) fn check_sandbox_path_with_extras(
         if let Ok(canon_extra) = canonicalize_best_effort(extra)
             && canonical.starts_with(&canon_extra)
         {
+            crate::protected::reject_protected(&canonical, path, extra_read_roots)?;
             return Ok(canonical);
         }
     }
@@ -314,14 +317,21 @@ pub(crate) fn canonicalize_best_effort(path: &Path) -> std::io::Result<PathBuf> 
 /// Uses `canonicalize_best_effort` so that `./foo.txt` and `foo.txt` resolve to
 /// the same cache key. Falls back to `PathBuf::from(path)` if canonicalization
 /// fails (e.g. the drive root is inaccessible).
-pub(crate) async fn normalize_unsandboxed_path(path: &str) -> PathBuf {
+///
+/// Without a sandbox root ALMS's own state is still refused
+/// ([`crate::protected`]): `allow_full_os_access` opens the machine to the
+/// agent, not the gateway's secrets and database.
+pub(crate) async fn normalize_unsandboxed_path(path: &str) -> SandboxResult<PathBuf> {
     let path_owned = path.to_owned();
-    match tokio::task::spawn_blocking(move || canonicalize_best_effort(Path::new(&path_owned)))
-        .await
-    {
-        Ok(Ok(p)) => p,
-        _ => PathBuf::from(path),
-    }
+    let resolved =
+        match tokio::task::spawn_blocking(move || canonicalize_best_effort(Path::new(&path_owned)))
+            .await
+        {
+            Ok(Ok(p)) => p,
+            _ => PathBuf::from(path),
+        };
+    crate::protected::reject_protected(&resolved, path, &[])?;
+    Ok(resolved)
 }
 
 /// Truncate a string to at most `max_bytes` bytes, respecting UTF-8 char boundaries.
@@ -383,6 +393,8 @@ pub(crate) fn walk_filtered_files_with_extras(
         .iter()
         .filter_map(|r| canonicalize_best_effort(r).ok())
         .collect();
+    let canonical_search_root =
+        canonicalize_best_effort(search_root).unwrap_or_else(|_| search_root.to_path_buf());
 
     let walker = WalkDir::new(search_root)
         .max_depth(MAX_WALK_DEPTH)
@@ -406,6 +418,19 @@ pub(crate) fn walk_filtered_files_with_extras(
         }
 
         let path = entry.path();
+
+        // ALMS's own state never shows up in a walk, sandboxed or not.
+        // walkdir yields paths under the search root as given and does not
+        // follow links, so rebasing onto the canonical search root (resolved
+        // once, above) gives the canonical path the registry compares with,
+        // without a syscall per file.
+        let canonical_path = path
+            .strip_prefix(search_root)
+            .map(|rel| canonical_search_root.join(rel))
+            .unwrap_or_else(|_| path.to_path_buf());
+        if crate::protected::is_protected(&canonical_path, &canonical_extras) {
+            continue;
+        }
 
         // Enforce sandbox root on each discovered file.  When extras are
         // configured, the file may live inside any of them too (read-only).
@@ -750,8 +775,8 @@ mod tests {
     /// while it ran, including the `ShellTool`s that start from it.
     #[tokio::test]
     async fn test_normalize_unsandboxed_path_dot_prefix() {
-        let a = normalize_unsandboxed_path("./Cargo.toml").await;
-        let b = normalize_unsandboxed_path("Cargo.toml").await;
+        let a = normalize_unsandboxed_path("./Cargo.toml").await.unwrap();
+        let b = normalize_unsandboxed_path("Cargo.toml").await.unwrap();
         assert_eq!(
             a, b,
             "./Cargo.toml and Cargo.toml should normalize to the same path"
@@ -765,7 +790,9 @@ mod tests {
         let file = dir.path().join("abs.txt");
         std::fs::write(&file, b"data").unwrap();
 
-        let result = normalize_unsandboxed_path(file.to_str().unwrap()).await;
+        let result = normalize_unsandboxed_path(file.to_str().unwrap())
+            .await
+            .unwrap();
         assert!(result.is_absolute());
         assert!(
             result.ends_with("abs.txt"),
@@ -776,7 +803,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_normalize_unsandboxed_path_nonexistent_fallback() {
-        let result = normalize_unsandboxed_path("/unlikely/path/qwerty12345.txt").await;
+        let result = normalize_unsandboxed_path("/unlikely/path/qwerty12345.txt")
+            .await
+            .unwrap();
         assert!(
             result.to_str().unwrap().contains("qwerty12345.txt"),
             "expected filename preserved, got {}",

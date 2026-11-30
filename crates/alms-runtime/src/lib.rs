@@ -55,3 +55,8 @@ pub use alms_sandbox::shell::init_shell_resolution;
 // registry, and the gateway's log-asserting tests are what pin it, so it
 // travels the same no-direct-`alms-sandbox`-edge route as the two above.
 pub use alms_sandbox::TOOL_COLLISION_WARNING;
+
+// Re-export the registry of ALMS state the file tools refuse (v0.2.4), so
+// the gateway can register its data directory, database and secrets file
+// at boot without a direct `alms-sandbox` edge.
+pub use alms_sandbox::protected;

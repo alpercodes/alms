@@ -41,12 +41,13 @@ pub(crate) type AppStateWithChannels = (
 ///   `settings.json` from it at boot and `PATCH /settings` writes it there.
 ///   Without one it falls back to `./.alms`, so a test booted with whatever
 ///   the last PATCH test persisted.
-/// * `secrets_path`, when the database is in memory (`:memory:` or none):
-///   the default rule puts `secrets.json` beside the database, which for an
-///   in-memory one means `./secrets.json` or `./.alms/secrets.json`. A key
-///   one test stored there was loaded by the next (`sk-or-test` reached
-///   `key_revocation`'s scripted LLM that way). A file database keeps the
-///   production rule: its tests own the directory the database is in.
+/// * `secrets_path`, unless the test set one: the default is the per-user
+///   `~/.config/alms/secrets.json`, the developer's real one. Before v0.2.4
+///   the default sat beside the database, and an in-memory gateway's
+///   `./secrets.json` leaked keys between tests (`sk-or-test` reached
+///   `key_revocation`'s scripted LLM that way). Tests of the default
+///   resolution itself build their `GatewayConfig` without this and point
+///   `HOME` at a temporary directory.
 ///
 /// The directory is deleted when the last clone of the config is dropped,
 /// which is when the `AppState` built from it goes.
@@ -58,8 +59,7 @@ pub(crate) fn isolated(mut config: GatewayConfig) -> GatewayConfig {
     if config.data_dir.is_none() {
         config.data_dir = Some(dir.path().to_path_buf());
     }
-    let in_memory = config.db_path.as_deref().is_none_or(|p| p == ":memory:");
-    if config.secrets_path.is_none() && in_memory {
+    if config.secrets_path.is_none() {
         config.secrets_path = Some(dir.path().join("secrets.json"));
     }
     config.test_state_dir = Some(Arc::new(dir));
@@ -85,6 +85,13 @@ impl TestAppState {
     /// reopen the database to check restart-visible state.
     pub(crate) fn db_path(mut self, path: &str) -> Self {
         self.config.db_path = Some(path.to_string());
+        self
+    }
+
+    /// Read and write `secrets.json` at `path` instead of the per-test file
+    /// [`isolated`] picks.
+    pub(crate) fn secrets_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.config.secrets_path = Some(path.into());
         self
     }
 
@@ -199,6 +206,26 @@ mod tests {
             .unwrap();
         let d = TestAppState::new().build();
         assert_eq!(d.secrets.read().get_key("openrouter"), None);
+    }
+
+    /// Since v0.2.4 the default secrets file is the developer's own
+    /// `~/.config/alms/secrets.json`, whatever the database. A test state
+    /// with a file database must not get it.
+    #[tokio::test]
+    async fn a_file_database_test_state_keeps_its_secrets_in_its_own_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = TestAppState::new()
+            .db_path(dir.path().join("alms.db").to_str().unwrap())
+            .data_dir(dir.path())
+            .build();
+        let path = state.secrets.read().path().to_path_buf();
+        let tmp = std::env::temp_dir().canonicalize().unwrap();
+        let in_tmp = path.starts_with(std::env::temp_dir())
+            || path
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .is_some_and(|p| p.starts_with(&tmp));
+        assert!(in_tmp, "{} is not a temporary file", path.display());
     }
 
     /// The settings twin: `PATCH /settings` on one state persists

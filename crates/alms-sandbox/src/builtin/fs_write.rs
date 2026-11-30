@@ -95,7 +95,7 @@ impl Tool for FsWriteTool {
         let resolved: PathBuf = if let Some(ref root) = self.sandbox_root {
             check_sandbox_path_async(path, root).await?
         } else {
-            normalize_unsandboxed_path(path).await
+            normalize_unsandboxed_path(path).await?
         };
 
         // Also check the resolved path for device paths.

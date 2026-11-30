@@ -2,8 +2,9 @@
 
 //! Secure API key storage with optional encryption at rest.
 //!
-//! Keys are stored in a JSON file beside the database (`.alms/secrets.json`
-//! by default; see [`secrets_path_from_db`]). When the
+//! Keys are stored in a JSON file outside the project, per user
+//! (`~/.config/alms/secrets.json` by default; see [`resolve_secrets_location`]
+//! and [`default_secrets_path`]). When the
 //! `ALMS_MASTER_KEY` environment variable is set, the file is encrypted
 //! using AES-256-GCM with an HKDF-SHA256 derived key. Without the env var
 //! the file is stored as plain text (with a warning log).
@@ -44,119 +45,217 @@ const SECRETS_FILE: &str = "secrets.json";
 /// The SQLite path that opens an in-memory database.
 const IN_MEMORY_DB: &str = ":memory:";
 
-/// The secrets file for an instance whose SQLite database is at `db_path`:
-/// `secrets.json` in the database's directory. This is the one resolver,
-/// for every process: the CLI reaches it through
-/// [`ServerConfig::secrets_path`](crate::config::ServerConfig::secrets_path),
-/// and the gateway calls it with the same `db_path` (#170).
+/// Environment variable that names the secrets file outright. Overrides
+/// `[server].secrets_path` in `alms.toml`, which overrides the per-user
+/// default ([`default_secrets_path`]).
+pub const SECRETS_PATH_ENV: &str = "ALMS_SECRETS_PATH";
+
+/// The per-user default secrets file: `~/.config/alms/secrets.json`, in the
+/// directory `alms.toml` is also looked up in
+/// ([`crate::config::user_config_dir`]). `None` when neither `HOME` nor
+/// `USERPROFILE` is set.
 ///
-/// # Why beside the database, and not in `data_dir`
+/// # Why outside the project, and why one file per user
 ///
-/// By default the two are the same directory, since the database is
-/// `{data_dir}/alms.db`. They differ only when `ALMS_DB_PATH` points the
-/// database somewhere else. In that configuration, the gateway has always
-/// read and written this file, beside the database, so every key a gateway
-/// has actually used lives here: keys set in the web UI, over
-/// `PUT /auth/keys`, and, since #168, by `alms auth set` against a running
-/// gateway. Only the CLI's file writes went to `{data_dir}/secrets.json`,
-/// a file no gateway ever read (#170). Keying the path on `data_dir` would
-/// have moved every working key on upgrade. Keying it on the database moves
-/// none: the gateway reads the file it always read, and the CLI now reads
-/// it too.
+/// Until v0.2.4 the file sat beside the database, by default
+/// `./.alms/secrets.json`, inside the project root that every agent's file
+/// tools and `shell` work in. On Linux Landlock allows the whole project
+/// root, and on macOS and Windows nothing confines `shell`, so an agent
+/// could read the provider keys with one command. Landlock's allowed set is
+/// the project root, a fixed list of system paths and, for the `builtin`
+/// shell engine, the ALMS binary file itself
+/// (`alms_sandbox::shell::exec::apply_landlock_sandbox`). No directory under
+/// the home directory is in it, so a file in `~/.config/alms` is outside it
+/// unless the project root is the home directory or contains it. On macOS
+/// and Windows `shell` can still read it.
 ///
-/// A `{data_dir}/secrets.json` left over from those CLI writes is not read,
-/// moved or merged. [`unread_legacy_secrets`] finds it so that both the
-/// gateway and `alms auth` can name it.
+/// The file is per user, not per project: provider keys belong to the
+/// operator, not to a checkout. A file keyed by project path would lose its
+/// keys whenever the project moved or was renamed, and "where are my keys"
+/// would get an opaque answer. Projects that need separate keys set
+/// [`SECRETS_PATH_ENV`] or `[server].secrets_path`. Two gateways sharing the
+/// file do not overwrite each other's changes: [`SecretsStore::set_key`] and
+/// [`SecretsStore::remove_key`] re-read the file before writing it.
+pub fn default_secrets_path() -> Option<PathBuf> {
+    crate::config::user_config_dir().map(|dir| dir.join(SECRETS_FILE))
+}
+
+/// Where the secrets file was before v0.2.4: beside the database at
+/// `db_path`. `None` for an in-memory database (`:memory:` or none), which
+/// has no directory to sit beside.
 ///
 /// Relative paths are made absolute against the current directory, as the
 /// database path itself is, so logs and messages name one unambiguous file.
-/// With no `db_path` (an in-memory gateway) the fallback is
-/// `./.alms/secrets.json`. `ALMS_DB_PATH=:memory:` is a path whose parent
-/// is the working directory, so that gives `./secrets.json`, for the CLI
-/// and the gateway alike.
-pub fn secrets_path_from_db(db_path: Option<&str>) -> PathBuf {
-    let path = db_path
-        .and_then(|p| Path::new(p).parent().map(|d| d.join(SECRETS_FILE)))
-        .unwrap_or_else(|| Path::new("./.alms").join(SECRETS_FILE));
-    std::path::absolute(&path).unwrap_or(path)
+pub fn legacy_secrets_path(db_path: Option<&str>) -> Option<PathBuf> {
+    let db_path = db_path.filter(|p| *p != IN_MEMORY_DB)?;
+    let path = Path::new(db_path).parent()?.join(SECRETS_FILE);
+    Some(std::path::absolute(&path).unwrap_or(path))
 }
 
-/// A `{data_dir}/secrets.json` that exists but is not the file
-/// [`secrets_path_from_db`] resolved for `db_path`, or `None`.
+/// Something an operator should hear about the secrets file, from the
+/// gateway's boot log and from every `alms auth` command alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretsNotice {
+    /// `preferred` does not exist, so the file is still read from `legacy`,
+    /// where it was before v0.2.4.
+    ReadingLegacy { legacy: PathBuf, preferred: PathBuf },
+    /// `legacy` exists but is not read: `in_use` is.
+    LegacyIgnored { legacy: PathBuf, in_use: PathBuf },
+    /// Neither `HOME` nor `USERPROFILE` is set, so there is no per-user
+    /// default; `fallback` is used.
+    NoUserConfigDir { fallback: PathBuf },
+}
+
+impl SecretsNotice {
+    /// The text to log or print.
+    pub fn message(&self) -> String {
+        match self {
+            Self::ReadingLegacy { legacy, preferred } => {
+                let parent = preferred
+                    .parent()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                // `mv` is POSIX; cmd.exe calls it `move`. The paths are what
+                // the operator needs, whatever their shell.
+                format!(
+                    "Reading API keys from {legacy}, where secrets.json lived before v0.2.4. That \
+                     is inside the data directory, which is usually inside the project root that \
+                     agents' tools work in. The secrets file now belongs at {preferred}, outside \
+                     any project. ALMS does not move it for you. Stop the gateway, then run: \
+                     mkdir -p \"{parent}\" && mv \"{legacy}\" \"{preferred}\". Until then, key \
+                     changes keep going to {legacy}.",
+                    legacy = legacy.display(),
+                    preferred = preferred.display(),
+                )
+            }
+            Self::LegacyIgnored { legacy, in_use } => format!(
+                "{legacy} is not read: {in_use} is the secrets file in use, and the two are not \
+                 merged. Set any key you still need from {legacy} with `alms auth set \
+                 <provider>`, then delete {legacy}, which agents' tools may be able to reach.",
+                legacy = legacy.display(),
+                in_use = in_use.display(),
+            ),
+            Self::NoUserConfigDir { fallback } => format!(
+                "Neither HOME nor USERPROFILE is set, so the per-user secrets file \
+                 (~/.config/alms/secrets.json) cannot be located. Using {}. Set {} to choose \
+                 the file.",
+                fallback.display(),
+                SECRETS_PATH_ENV
+            ),
+        }
+    }
+}
+
+/// The secrets file to read and write, with what the operator should be
+/// told about it. See [`resolve_secrets_location`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretsLocation {
+    /// The file to load and save.
+    pub path: PathBuf,
+    /// In the order they were found.
+    pub notices: Vec<SecretsNotice>,
+}
+
+/// Whether `a` and `b` name one file: canonically when both exist (a data
+/// directory symlinked to the database's directory is one directory), by
+/// their absolute spelling otherwise.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Decide which secrets file an instance uses. The one resolver, for every
+/// process: the gateway calls it with its `GatewayConfig`'s paths and
+/// `alms auth` through
+/// [`ServerConfig::secrets_location`](crate::config::ServerConfig::secrets_location),
+/// from the same configuration, so they agree (#170).
 ///
-/// The gateway and `alms auth` both call this with the database path they
-/// resolved, so they report the same files.
+/// `configured` is the operator's explicit choice ([`SECRETS_PATH_ENV`] or
+/// `[server].secrets_path`); without one the file is
+/// [`default_secrets_path`]. That is the *preferred* file.
 ///
-/// Under an in-memory database (`db_path` is `:memory:`) nothing is
-/// reported. There is no database directory for the file to sit beside, so
-/// [`secrets_path_from_db`] lands on `./secrets.json` in the working
-/// directory, and telling the operator to move a normal `.alms/secrets.json`
-/// there would put their keys loose in the project root (Tim S1 on #188).
+/// A file from before v0.2.4 is still honoured, never moved or merged
+/// (project policy: warn, don't migrate):
 ///
-/// Before #170, `alms auth set` / `remove` with no gateway running wrote
-/// `{data_dir}/secrets.json` even when `ALMS_DB_PATH` put the database, and
-/// so the gateway's secrets file, elsewhere. Keys in such a file were never
-/// used by a gateway. They are deliberately not adopted now: a key the
-/// gateway has never used would take precedence over whatever it uses today
-/// (the secrets store wins over a provider's `api_key_env`), and when both
-/// files exist, merging could bring back a key revoked through the gateway.
-/// Only the operator can tell which one is right, so callers name the file
-/// and leave it where it is.
+/// - The preferred file exists: it is used. A legacy file is reported as
+///   ignored.
+/// - It does not, but the file beside the database
+///   ([`legacy_secrets_path`]) does: that one is used, reads and writes
+///   alike, so an upgraded gateway keeps its keys and no second file
+///   appears. The notice says how to move it.
+/// - Neither: the preferred file, created by the first key change.
 ///
-/// "Not the same file" is decided on canonical paths, so a data directory
-/// that is a symlink to the database's directory is not reported.
-pub fn unread_legacy_secrets(
-    data_dir: &Path,
+/// `{data_dir}/secrets.json` is also reported when it is not the file beside
+/// the database. That happens only under `ALMS_DB_PATH`, and it is never
+/// read: before #170 `alms auth` wrote it there while every gateway read the
+/// file beside the database, so its keys were never in use, and adopting
+/// them could override a working key or bring back a revoked one.
+pub fn resolve_secrets_location(
+    configured: Option<&Path>,
     db_path: Option<&str>,
-    secrets_path: &Path,
-) -> Option<PathBuf> {
-    if db_path == Some(IN_MEMORY_DB) {
-        return None;
-    }
-    let legacy = data_dir.join(SECRETS_FILE);
-    if !legacy.is_file() {
-        return None;
-    }
-    match (
-        std::fs::canonicalize(&legacy),
-        std::fs::canonicalize(secrets_path),
-    ) {
-        (Ok(a), Ok(b)) if a == b => None,
-        // Absolute, like `secrets_path`, so the notice names both files
-        // the same way under the default relative `./.alms`.
-        _ => Some(std::path::absolute(&legacy).unwrap_or(legacy)),
-    }
-}
+    data_dir: Option<&Path>,
+) -> SecretsLocation {
+    let beside_db = legacy_secrets_path(db_path);
+    let in_data_dir = data_dir
+        .filter(|_| db_path != Some(IN_MEMORY_DB))
+        .map(|dir| {
+            let path = dir.join(SECRETS_FILE);
+            std::path::absolute(&path).unwrap_or(path)
+        });
 
-/// What to tell an operator about a file [`unread_legacy_secrets`] found.
-/// The gateway logs it at boot and `alms auth` prints it, so both give the
-/// same instructions.
-pub fn unread_legacy_secrets_message(legacy: &Path, secrets_path: &Path) -> String {
-    let what_to_do = if secrets_path.exists() {
-        format!(
-            "Both files exist, and only {} is used; they are not merged. Set any key you still \
-             need from the other with `alms auth set <provider>`, then delete {}.",
-            secrets_path.display(),
-            legacy.display()
-        )
-    } else {
-        // `mv` is POSIX; cmd.exe calls it `move`. Fine for now: the paths
-        // are what the operator needs, whatever their shell.
-        format!(
-            "To use its keys, stop the gateway, then move it: mv \"{}\" \"{}\". A running \
-             gateway reads the file only at boot, and its next key change overwrites the file.",
-            legacy.display(),
-            secrets_path.display()
-        )
+    let preferred = configured
+        .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
+        .or_else(default_secrets_path);
+    let Some(preferred) = preferred else {
+        let fallback = beside_db
+            .or(in_data_dir)
+            .unwrap_or_else(|| Path::new("./.alms").join(SECRETS_FILE));
+        let fallback = std::path::absolute(&fallback).unwrap_or(fallback);
+        return SecretsLocation {
+            notices: vec![SecretsNotice::NoUserConfigDir {
+                fallback: fallback.clone(),
+            }],
+            path: fallback,
+        };
     };
-    format!(
-        "{} is not read: with ALMS_DB_PATH set, secrets.json lives beside the database, at {}. \
-         It is the file a configuration without ALMS_DB_PATH uses, and `alms auth` before \
-         v0.2.4 also wrote it under ALMS_DB_PATH; a gateway started with this configuration \
-         does not read it. {what_to_do}",
-        legacy.display(),
-        secrets_path.display()
-    )
+
+    // Legacy candidates that exist and are not the preferred file, each
+    // with whether it may be read in its place.
+    let mut legacy: Vec<(PathBuf, bool)> = Vec::new();
+    for (candidate, readable) in [(beside_db, true), (in_data_dir, false)] {
+        let Some(candidate) = candidate else { continue };
+        if !candidate.is_file()
+            || same_file(&candidate, &preferred)
+            || legacy.iter().any(|(seen, _)| same_file(seen, &candidate))
+        {
+            continue;
+        }
+        legacy.push((candidate, readable));
+    }
+
+    let mut notices = Vec::new();
+    let path = if preferred.exists() {
+        preferred
+    } else if let Some((old, _)) = legacy.iter().find(|(_, readable)| *readable) {
+        notices.push(SecretsNotice::ReadingLegacy {
+            legacy: old.clone(),
+            preferred,
+        });
+        old.clone()
+    } else {
+        preferred
+    };
+    for (old, _) in legacy {
+        if old != path {
+            notices.push(SecretsNotice::LegacyIgnored {
+                legacy: old,
+                in_use: path.clone(),
+            });
+        }
+    }
+    SecretsLocation { path, notices }
 }
 
 /// In-memory secrets store backed by an optionally-encrypted JSON file.
@@ -395,18 +494,72 @@ impl SecretsStore {
     }
 
     /// Set an API key for a provider and persist to disk.
+    ///
+    /// Re-reads the file first ([`Self::refresh_from_disk`]), so a key
+    /// another process saved since this store loaded is kept.
     pub fn set_key(&mut self, provider: &str, key: &str) -> AlmsResult<()> {
+        self.refresh_from_disk();
         self.keys.insert(provider.to_string(), key.to_string());
         self.save()
     }
 
     /// Remove an API key for a provider and persist to disk.
+    ///
+    /// Re-reads the file first, like [`Self::set_key`].
     pub fn remove_key(&mut self, provider: &str) -> AlmsResult<bool> {
+        self.refresh_from_disk();
         let existed = self.keys.remove(provider).is_some();
         if existed {
             self.save()?;
         }
         Ok(existed)
+    }
+
+    /// Replace the in-memory keys with the file's before a change is saved.
+    ///
+    /// The default secrets file is per user (v0.2.4), so gateways for
+    /// different projects, and `alms auth` beside them, can share it. Each
+    /// saves its whole map, so without this a gateway's next key change
+    /// would drop any key set elsewhere since it booted, and bring back any
+    /// key removed elsewhere. The file is the record; this process's map is
+    /// a cache of it.
+    ///
+    /// A file that is missing or can't be read leaves the map as it is, so
+    /// the save that follows still writes what this process knows.
+    fn refresh_from_disk(&mut self) {
+        if self.path.as_os_str().is_empty() || !self.path.exists() {
+            return;
+        }
+        match Self::read_keys(&self.path, self.master_key.as_deref()) {
+            Ok(keys) => self.keys = keys,
+            Err(e) => tracing::warn!(
+                path = %self.path.display(),
+                "Could not re-read the secrets file before saving; writing this process's keys: {e}"
+            ),
+        }
+    }
+
+    /// The keys in `path`, decrypted with `master_key` when the file is
+    /// encrypted. Logs nothing: [`Self::load_with_key`] owns the warnings.
+    fn read_keys(path: &Path, master_key: Option<&[u8]>) -> AlmsResult<HashMap<String, String>> {
+        let raw = std::fs::read(path)
+            .map_err(|e| crate::AlmsError::Runtime(format!("Failed to read secrets file: {e}")))?;
+        if raw.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let content = if is_plaintext_json(&raw) {
+            raw
+        } else {
+            let Some(mk) = master_key else {
+                return Err(crate::AlmsError::Runtime(format!(
+                    "Secrets file is encrypted but {MASTER_KEY_ENV} is not set"
+                )));
+            };
+            decrypt_data(&raw, mk)?
+        };
+        let file: SecretsFile = serde_json::from_slice(&content)
+            .map_err(|e| crate::AlmsError::Runtime(format!("Failed to parse secrets file: {e}")))?;
+        Ok(file.api_keys)
     }
 
     /// Mask a key for display: show first 4 and last 4 chars.
@@ -561,24 +714,168 @@ impl SecretsStore {
 mod tests {
     use super::*;
 
-    // -- secrets_path_from_db / unread_legacy_secrets (#170) ------------------
+    // -- resolve_secrets_location (v0.2.4: outside the project) -------------
+
+    use alms_test_support::process_env::{VarGuard, lock};
+
+    /// A home directory, a project with the pre-v0.2.4 `.alms/` inside it,
+    /// and `HOME` pointed at the former for as long as this lives.
+    struct Layout {
+        // Dropped in this order: HOME is put back before the lock goes.
+        _home_var: VarGuard,
+        _env: alms_test_support::process_env::EnvLock,
+        _scratch: tempfile::TempDir,
+        home: PathBuf,
+        data_dir: PathBuf,
+        db_path: String,
+    }
+
+    fn layout() -> Layout {
+        let env = lock();
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let data_dir = scratch.path().join("project").join(".alms");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        Layout {
+            _home_var: VarGuard::set("HOME", &home),
+            _env: env,
+            db_path: data_dir.join("alms.db").display().to_string(),
+            home,
+            data_dir,
+            _scratch: scratch,
+        }
+    }
+
+    impl Layout {
+        fn new_file(&self) -> PathBuf {
+            self.home.join(".config").join("alms").join("secrets.json")
+        }
+        fn old_file(&self) -> PathBuf {
+            self.data_dir.join("secrets.json")
+        }
+        fn resolve(&self, configured: Option<&Path>) -> SecretsLocation {
+            resolve_secrets_location(configured, Some(&self.db_path), Some(&self.data_dir))
+        }
+    }
+
+    fn write(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, r#"{"api_keys":{}}"#).unwrap();
+    }
 
     #[test]
-    fn secrets_file_sits_beside_the_database() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("elsewhere").join("alms.db");
+    fn a_fresh_install_keeps_its_secrets_in_the_users_config_dir() {
+        let l = layout();
+        let location = l.resolve(None);
+        assert_eq!(location.path, l.new_file());
+        assert!(
+            !location.path.starts_with(l.data_dir.parent().unwrap()),
+            "outside the project root"
+        );
+        assert!(location.notices.is_empty(), "{:?}", location.notices);
+    }
+
+    #[test]
+    fn an_upgraded_install_still_reads_its_old_file_and_is_told_to_move_it() {
+        let l = layout();
+        write(&l.old_file());
+        let location = l.resolve(None);
+        assert_eq!(location.path, l.old_file(), "keys keep working");
         assert_eq!(
-            secrets_path_from_db(Some(db.to_str().unwrap())),
-            dir.path().join("elsewhere").join("secrets.json")
+            location.notices,
+            vec![SecretsNotice::ReadingLegacy {
+                legacy: l.old_file(),
+                preferred: l.new_file(),
+            }]
+        );
+        let message = location.notices[0].message();
+        assert!(message.contains("mv \""), "{message}");
+        assert!(message.contains("Stop the gateway"), "{message}");
+        assert!(!l.new_file().exists(), "nothing was moved or copied");
+    }
+
+    #[test]
+    fn with_both_files_the_new_one_wins_and_the_old_one_is_reported() {
+        let l = layout();
+        write(&l.old_file());
+        write(&l.new_file());
+        let location = l.resolve(None);
+        assert_eq!(location.path, l.new_file());
+        assert_eq!(
+            location.notices,
+            vec![SecretsNotice::LegacyIgnored {
+                legacy: l.old_file(),
+                in_use: l.new_file(),
+            }]
+        );
+        let message = location.notices[0].message();
+        assert!(message.contains("not merged"), "{message}");
+        assert!(message.contains("delete"), "{message}");
+    }
+
+    #[test]
+    fn an_explicit_path_wins_over_the_default() {
+        let l = layout();
+        let chosen = l.home.join("keys").join("work.json");
+        let location = l.resolve(Some(&chosen));
+        assert_eq!(location.path, chosen);
+        // An old file still bridges the gap until the chosen one exists.
+        write(&l.old_file());
+        assert_eq!(l.resolve(Some(&chosen)).path, l.old_file());
+        write(&chosen);
+        assert_eq!(l.resolve(Some(&chosen)).path, chosen);
+    }
+
+    /// Before #170 `alms auth` wrote `{data_dir}/secrets.json` under
+    /// `ALMS_DB_PATH`, a file no gateway read; it is reported, never adopted.
+    #[test]
+    fn a_data_dir_file_beside_no_database_is_reported_and_never_read() {
+        let l = layout();
+        let db_dir = l.home.join("db");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        write(&l.old_file());
+        let location = resolve_secrets_location(
+            None,
+            Some(db_dir.join("alms.db").to_str().unwrap()),
+            Some(&l.data_dir),
+        );
+        assert_eq!(location.path, l.new_file());
+        assert_eq!(
+            location.notices,
+            vec![SecretsNotice::LegacyIgnored {
+                legacy: l.old_file(),
+                in_use: l.new_file(),
+            }]
         );
     }
 
     #[test]
-    fn a_relative_database_path_gives_an_absolute_secrets_path() {
-        // Reads the working directory twice; a config test may move it.
-        let _lock = alms_test_support::process_env::lock();
-        let path = secrets_path_from_db(Some("state/alms.db"));
-        assert!(path.is_absolute(), "{}", path.display());
+    fn an_in_memory_database_has_no_legacy_file() {
+        let l = layout();
+        write(&l.old_file());
+        let location = resolve_secrets_location(None, Some(":memory:"), Some(&l.data_dir));
+        assert_eq!(location.path, l.new_file());
+        assert!(location.notices.is_empty(), "{:?}", location.notices);
+    }
+
+    #[test]
+    fn without_a_home_the_old_location_is_used_and_said() {
+        let l = layout();
+        let _no_home = VarGuard::remove("HOME");
+        let _no_profile = VarGuard::remove("USERPROFILE");
+        let location = l.resolve(None);
+        assert_eq!(location.path, l.old_file());
+        assert!(matches!(
+            location.notices.as_slice(),
+            [SecretsNotice::NoUserConfigDir { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_relative_database_path_gives_an_absolute_legacy_path() {
+        let _lock = lock();
+        let path = legacy_secrets_path(Some("state/alms.db")).unwrap();
         assert_eq!(
             path,
             std::env::current_dir()
@@ -586,86 +883,49 @@ mod tests {
                 .join("state")
                 .join("secrets.json")
         );
-    }
-
-    #[test]
-    fn no_database_falls_back_to_the_default_data_dir() {
-        // Reads the working directory twice; a config test may move it.
-        let _lock = alms_test_support::process_env::lock();
-        assert_eq!(
-            secrets_path_from_db(None),
-            std::env::current_dir()
-                .unwrap()
-                .join(".alms")
-                .join("secrets.json")
-        );
-    }
-
-    #[test]
-    fn legacy_secrets_in_data_dir_are_reported_when_the_database_is_elsewhere() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let db_dir = tempfile::tempdir().unwrap();
-        let canonical = db_dir.path().join("secrets.json");
-        std::fs::write(data_dir.path().join("secrets.json"), "{}").unwrap();
-
-        // Reported whether or not the canonical file exists yet.
-        assert_eq!(
-            unread_legacy_secrets(data_dir.path(), None, &canonical),
-            Some(data_dir.path().join("secrets.json"))
-        );
-        std::fs::write(&canonical, "{}").unwrap();
-        assert_eq!(
-            unread_legacy_secrets(data_dir.path(), None, &canonical),
-            Some(data_dir.path().join("secrets.json"))
-        );
-    }
-
-    #[test]
-    fn the_canonical_file_itself_is_never_reported_as_legacy() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let canonical = data_dir.path().join("secrets.json");
-        // Absent, then present: the default layout, data_dir == db dir.
-        assert_eq!(
-            unread_legacy_secrets(data_dir.path(), None, &canonical),
-            None
-        );
-        std::fs::write(&canonical, "{}").unwrap();
-        assert_eq!(
-            unread_legacy_secrets(data_dir.path(), None, &canonical),
-            None
-        );
-    }
-
-    /// An in-memory database has no directory for secrets to sit beside, so
-    /// a data-dir file is not "left behind" and must not be sent to the cwd.
-    #[test]
-    fn nothing_is_reported_under_an_in_memory_database() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        std::fs::write(data_dir.path().join("secrets.json"), "{}").unwrap();
-        let canonical = cwd.path().join("secrets.json");
-
-        assert_eq!(
-            unread_legacy_secrets(data_dir.path(), Some(":memory:"), &canonical),
-            None
-        );
-        // The same layout with a file database is reported.
-        assert!(unread_legacy_secrets(data_dir.path(), Some("x/alms.db"), &canonical).is_some());
+        assert_eq!(legacy_secrets_path(Some(":memory:")), None);
+        assert_eq!(legacy_secrets_path(None), None);
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_data_dir_symlinked_to_the_database_dir_is_not_reported() {
-        let real = tempfile::tempdir().unwrap();
-        let links = tempfile::tempdir().unwrap();
-        let alias = links.path().join("alias");
-        std::os::unix::fs::symlink(real.path(), &alias).unwrap();
-        std::fs::write(real.path().join("secrets.json"), "{}").unwrap();
+    fn a_data_dir_symlinked_to_the_database_dir_is_one_legacy_file() {
+        let l = layout();
+        let alias = l.home.join("alias");
+        std::os::unix::fs::symlink(&l.data_dir, &alias).unwrap();
+        write(&l.old_file());
+        let location = resolve_secrets_location(None, Some(&l.db_path), Some(&alias));
+        assert_eq!(location.path, l.old_file());
+        assert_eq!(location.notices.len(), 1, "{:?}", location.notices);
+    }
 
-        assert_eq!(
-            unread_legacy_secrets(&alias, None, &real.path().join("secrets.json")),
-            None
-        );
+    // -- two gateways, one per-user file ------------------------------------
+
+    /// The per-user default means projects share one file, so a store must
+    /// not overwrite a key another process saved since it loaded.
+    #[test]
+    fn a_save_keeps_keys_another_process_wrote_since_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let mut first = SecretsStore::load_with_key(&path, None).unwrap();
+        let mut second = SecretsStore::load_with_key(&path, None).unwrap();
+
+        first.set_key("openrouter", "sk-or-from-project-a").unwrap();
+        second
+            .set_key("anthropic", "sk-ant-from-project-b")
+            .unwrap();
+
+        let on_disk = SecretsStore::load_with_key(&path, None).unwrap();
+        assert_eq!(on_disk.get_key("openrouter"), Some("sk-or-from-project-a"));
+        assert_eq!(on_disk.get_key("anthropic"), Some("sk-ant-from-project-b"));
+
+        // A removal elsewhere is not undone by a later save here.
+        second.remove_key("anthropic").unwrap();
+        first.set_key("gemini", "gm-from-project-a").unwrap();
+        let on_disk = SecretsStore::load_with_key(&path, None).unwrap();
+        assert_eq!(on_disk.get_key("anthropic"), None);
+        assert_eq!(on_disk.get_key("gemini"), Some("gm-from-project-a"));
+        assert_eq!(on_disk.get_key("openrouter"), Some("sk-or-from-project-a"));
     }
 
     #[test]

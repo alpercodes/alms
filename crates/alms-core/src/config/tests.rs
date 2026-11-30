@@ -3032,3 +3032,45 @@ fn a_test_that_panics_holding_the_env_lock_fails_alone() {
     let _cwd = CurrentDirGuard::set(std::env::temp_dir());
     panic!("deliberate panic while holding the env lock");
 }
+
+// -- secrets file location (v0.2.4) -------------------------------------------
+
+/// `[server].secrets_path` names the secrets file, and `ALMS_SECRETS_PATH`
+/// overrides it. Without either it is the per-user file under `HOME`, outside
+/// the project and its data directory.
+#[test]
+fn secrets_path_comes_from_the_env_then_alms_toml_then_home() {
+    let _lock = env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _home = SingleEnvGuard::set("HOME", home.path());
+    let _env = SingleEnvGuard::remove(crate::secrets::SECRETS_PATH_ENV);
+    let _db = SingleEnvGuard::remove("ALMS_DB_PATH");
+    let data = home.path().join("project").join(".alms");
+
+    let mut config: AlmsConfig = toml::from_str(&format!(
+        "[server]\ndata_dir = {:?}\n",
+        data.display().to_string()
+    ))
+    .unwrap();
+    assert_eq!(
+        config.server.secrets_path(),
+        home.path()
+            .join(".config")
+            .join("alms")
+            .join("secrets.json")
+    );
+
+    let chosen = home.path().join("from-toml.json");
+    let config_from_toml: AlmsConfig = toml::from_str(&format!(
+        "[server]\ndata_dir = {:?}\nsecrets_path = {:?}\n",
+        data.display().to_string(),
+        chosen.display().to_string()
+    ))
+    .unwrap();
+    assert_eq!(config_from_toml.server.secrets_path(), chosen);
+
+    let from_env = home.path().join("from-env.json");
+    let _set = SingleEnvGuard::set(crate::secrets::SECRETS_PATH_ENV, &from_env);
+    config.apply_env_overrides();
+    assert_eq!(config.server.secrets_path(), from_env);
+}

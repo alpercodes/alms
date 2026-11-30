@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     check_sandbox_path_async, check_sandbox_path_with_extras_async, is_blocked_device_path,
-    reject_unc_path, relativize, walk_filtered_files_with_extras,
+    normalize_unsandboxed_path, reject_unc_path, relativize, walk_filtered_files_with_extras,
 };
 
 /// Maximum number of files returned by `fs_glob`.
@@ -126,6 +126,7 @@ impl Tool for FsGlobTool {
                     check_sandbox_path_with_extras_async(path, root, &self.extra_read_roots).await?
                 }
             } else {
+                normalize_unsandboxed_path(path).await?;
                 PathBuf::from(path)
             }
         } else if let Some(ref root) = self.sandbox_root {

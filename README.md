@@ -111,8 +111,12 @@ decisions, and you should know them before deploying:
 
 - **Single-operator trust model.** No multi-user support, no privilege separation between
   agents and the operator. Do not expose the gateway to untrusted users.
-- **Agents can read the secrets store.** The sandbox root is the project root, and
-  `.alms/` lives inside it — so `.alms/secrets.json` is reachable via `fs_read`. Set
+- **Agents may be able to read the secrets store.** Since v0.2.4 it lives outside the
+  project, at `~/.config/alms/secrets.json`, and the `fs_*` tools refuse it and the rest
+  of ALMS's own state under `.alms/`. On Linux, Landlock keeps `shell` out of the home
+  directory too. On macOS and Windows `shell` can read the file, and an upgraded install
+  still using the old `.alms/secrets.json` keeps it inside the project until you move it
+  (see `docs/config.md`). Set
   `ALMS_MASTER_KEY` to encrypt that file at rest (AES-256-GCM); shell children do not
   inherit that variable, so an agent that reads the file gets ciphertext. Where `shell` has
   no filesystem boundary (the next two items), an agent can still read the key with the

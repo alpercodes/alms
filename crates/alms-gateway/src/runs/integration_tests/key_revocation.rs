@@ -76,7 +76,7 @@ impl Harness {
     async fn boot_with_summaries(entry_key: Option<&str>) -> Self {
         let llm = ScriptedLlm::always(Canned::sse(text_turn("ok"))).await;
         let dir = tempfile::tempdir().unwrap();
-        // `secrets_path_from_db` puts the store next to the database.
+        // Named explicitly below with `.secrets_path`.
         SecretsStore::load(dir.path().join("secrets.json"))
             .unwrap()
             .set_key("openrouter", STORE_KEY)
@@ -104,6 +104,7 @@ impl Harness {
             crate::test_support::TestAppState::new()
                 .db_path(db_path.to_str().unwrap())
                 .data_dir(dir.path())
+                .secrets_path(dir.path().join("secrets.json"))
                 .llm_config(alms_runtime::LlmConfig {
                     provider: "openrouter".to_string(),
                     base_url: llm.base_url(),

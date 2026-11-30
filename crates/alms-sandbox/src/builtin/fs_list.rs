@@ -5,7 +5,10 @@ use crate::{SandboxError, Tool};
 use serde_json::Value;
 use std::path::PathBuf;
 
-use super::{check_sandbox_path_async, check_sandbox_path_with_extras_async, reject_unc_path};
+use super::{
+    check_sandbox_path_async, check_sandbox_path_with_extras_async, normalize_unsandboxed_path,
+    reject_unc_path,
+};
 
 /// List directory contents.
 #[derive(Debug, Clone, Default)]
@@ -75,6 +78,7 @@ impl Tool for FsListTool {
                 check_sandbox_path_with_extras_async(path, root, &self.extra_read_roots).await?
             }
         } else {
+            normalize_unsandboxed_path(path).await?;
             PathBuf::from(path)
         };
 

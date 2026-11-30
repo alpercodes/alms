@@ -277,8 +277,8 @@ impl AlmsConfig {
         }
 
         // 2. Home config directory
-        if let Some(home) = dirs_path() {
-            let home_config = home.join(".config").join("alms").join("config.toml");
+        if let Some(dir) = user_config_dir() {
+            let home_config = dir.join("config.toml");
             if present(&home_config) {
                 return Some(home_config);
             }
@@ -343,6 +343,11 @@ impl AlmsConfig {
         }
         if let Ok(data_dir) = std::env::var("ALMS_DATA_DIR") {
             self.server.data_dir = data_dir;
+        }
+        if let Ok(path) = std::env::var(crate::secrets::SECRETS_PATH_ENV)
+            && !path.trim().is_empty()
+        {
+            self.server.secrets_path = path;
         }
         // Project root (#945) — the workspace v2 sandbox boundary.
         // Stored as the raw string here; the gateway resolves it to an
@@ -751,6 +756,14 @@ impl AlmsConfig {
              with `alms auth set <provider> <key>` (encrypted with ALMS_MASTER_KEY)."
         );
     }
+}
+
+/// The per-user ALMS config directory, `~/.config/alms`, on every platform:
+/// `alms.toml`'s home fallback (`config.toml`) and, since v0.2.4, the
+/// default secrets file live here. `None` when neither `HOME` nor
+/// `USERPROFILE` is set.
+pub fn user_config_dir() -> Option<PathBuf> {
+    dirs_path().map(|home| home.join(".config").join("alms"))
 }
 
 /// Get home directory path (cross-platform)

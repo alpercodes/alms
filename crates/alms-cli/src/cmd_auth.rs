@@ -15,8 +15,8 @@
 //!
 //! # Where a key change lands (#145)
 //!
-//! A gateway loads its secrets file (beside the database,
-//! `.alms/secrets.json` by default) **once, at boot** and every key
+//! A gateway loads its secrets file (per user,
+//! `~/.config/alms/secrets.json` by default) **once, at boot** and every key
 //! lookup afterwards reads that in-memory store. So a `set` that only
 //! writes the file leaves an already-running daemon unaware of a key the
 //! operator can plainly see on disk, and the next run still fails to
@@ -39,14 +39,18 @@
 //! # Which file (#170)
 //!
 //! The file these commands read and write is [`secrets_file`], the same one
-//! a gateway started with the same configuration loads: beside the
-//! database, so it follows `ALMS_DB_PATH`. Before #170 this module used
-//! `{data_dir}/secrets.json` while the gateway used the database's
-//! directory, and `ALMS_DB_PATH` split them.
+//! a gateway started with the same configuration loads: both resolve it
+//! with `alms_core::secrets::resolve_secrets_location` from the same
+//! inputs. Before #170 this module used `{data_dir}/secrets.json` while the
+//! gateway used the database's directory, and `ALMS_DB_PATH` split them.
+//! Since v0.2.4 the default is per user, outside the project
+//! (`ALMS_SECRETS_PATH` or `[server].secrets_path` choose another), and a
+//! pre-v0.2.4 file beside the database is still used while it is the only
+//! one; every command then says how to move it.
 
 use crate::helpers::{GatewayProbe, api_delete_json, api_put, probe_gateway};
 use alms_core::AlmsConfig;
-use alms_core::secrets::{self, SecretsStore, VALID_PROVIDERS};
+use alms_core::secrets::{SecretsStore, VALID_PROVIDERS};
 use clap::Subcommand;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -136,15 +140,15 @@ fn running_gateway_outcome(provider: &str, url: &str) -> String {
 ///
 /// `main` resolves it here, and the #170 parity test compares it with the
 /// file a gateway built from the same config loads. It is
-/// [`ServerConfig::secrets_path`](alms_core::config::ServerConfig::secrets_path):
-/// beside the database.
+/// [`ServerConfig::secrets_path`](alms_core::config::ServerConfig::secrets_path).
 pub(crate) fn secrets_file(config: &AlmsConfig) -> PathBuf {
     config.server.secrets_path()
 }
 
 /// Run one `alms auth` subcommand against `secrets_path` (from
-/// [`secrets_file`]), then name a `{data_dir}/secrets.json` this
-/// configuration does not read.
+/// [`secrets_file`]), then print what the gateway would log about the
+/// secrets files at boot: a pre-v0.2.4 file still in use, or one that is
+/// not read.
 ///
 /// The notice comes *after* the command, whether it succeeded or not, so it
 /// describes the files as the command left them. Printed first, it told an
@@ -171,25 +175,20 @@ pub(crate) async fn run(
             auth_remove(client, url, secrets_path, &provider, json, out).await
         }
     };
-    warn_unread_legacy_secrets(config, secrets_path, err);
+    print_secrets_notices(config, err);
     result
 }
 
-/// Name a `{data_dir}/secrets.json` that this configuration no longer reads
-/// (#170), on every `alms auth` command until the operator moves or deletes
-/// it. It is never read or merged here; see
-/// [`secrets::unread_legacy_secrets`] for why.
-fn warn_unread_legacy_secrets(config: &AlmsConfig, secrets_path: &Path, err: &mut dyn Write) {
-    if let Some(legacy) = secrets::unread_legacy_secrets(
-        Path::new(&config.server.data_dir),
-        Some(&config.server.db_path()),
-        secrets_path,
-    ) {
-        let _ = writeln!(
-            err,
-            "Warning: {}",
-            secrets::unread_legacy_secrets_message(&legacy, secrets_path)
-        );
+/// Print the [`alms_core::secrets::SecretsNotice`]s for `config`, the ones a gateway
+/// logs at boot, on every `alms auth` command until the operator acts on
+/// them. Nothing is moved or merged here; see
+/// [`alms_core::secrets::resolve_secrets_location`] for why.
+///
+/// Resolved afresh, after the command, so it describes the files as the
+/// command left them.
+fn print_secrets_notices(config: &AlmsConfig, err: &mut dyn Write) {
+    for notice in config.server.secrets_location().notices {
+        let _ = writeln!(err, "Warning: {}", notice.message());
     }
 }
 
@@ -200,7 +199,7 @@ fn warn_unread_legacy_secrets(config: &AlmsConfig, secrets_path: &Path, err: &mu
 /// Names `secrets_path`, the file this command would have written. #168 left
 /// the path out because the CLI and the gateway resolved the file from
 /// different inputs, which `ALMS_DB_PATH` could split (Tim S1 on #168). Both
-/// now use `ServerConfig::secrets_path` (#170), so the path printed is the
+/// now use one resolver (#170), so the path printed is the
 /// one a gateway started with this same configuration reads. The message
 /// says "this same configuration" on purpose: the gateway at `url` may have
 /// been started from somewhere else.
@@ -924,81 +923,91 @@ mod tests {
         );
     }
 
-    // -- #170: one secrets file for the CLI and the gateway -------------------
+    // -- v0.2.4: one secrets file, outside the project, for CLI and gateway --
 
-    /// A `{data_dir}/secrets.json` that an earlier `alms auth` wrote while
-    /// `ALMS_DB_PATH` put the database elsewhere is named on every command,
-    /// with what to do about it, and never read.
-    #[test]
-    fn a_data_dir_secrets_file_this_configuration_does_not_read_is_named() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let db_dir = tempfile::tempdir().unwrap();
-        let legacy = data_dir.path().join("secrets.json");
-        let canonical = db_dir.path().join("secrets.json");
-        let config = AlmsConfig {
-            server: alms_core::config::ServerConfig {
-                data_dir: data_dir.path().display().to_string(),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let warning_for = |secrets_path: &Path| {
-            let mut err = Vec::new();
-            warn_unread_legacy_secrets(&config, secrets_path, &mut err);
-            String::from_utf8(err).unwrap()
-        };
-
-        // No legacy file: nothing to say.
-        assert_eq!(warning_for(&canonical), "");
-
-        secrets_of(&legacy)
-            .set_key("openrouter", "sk-written-by-an-old-cli")
-            .unwrap();
-        // Only the legacy file exists: name both, and the move that adopts it.
-        let warning = warning_for(&canonical);
-        assert!(warning.contains(&legacy.display().to_string()), "{warning}");
-        assert!(
-            warning.contains(&canonical.display().to_string()),
-            "{warning}"
-        );
-        assert!(warning.contains("mv \""), "{warning}");
-        assert!(
-            warning.contains("stop the gateway, then move it"),
-            "{warning}"
-        );
-
-        // Both exist: no merge, and no move that would overwrite the live file.
-        secrets_of(&canonical)
-            .set_key("anthropic", "sk-the-gateways-key")
-            .unwrap();
-        let warning = warning_for(&canonical);
-        assert!(warning.contains("not merged"), "{warning}");
-        assert!(!warning.contains("mv \""), "{warning}");
-
-        // The default layout: the data dir's file *is* the canonical one.
-        assert_eq!(warning_for(&legacy), "");
+    /// A project with the pre-v0.2.4 `.alms/` inside it, and a configuration
+    /// that names the per-user file explicitly, so no test here reads
+    /// `HOME`, which other tests in this binary do not lock.
+    struct Install {
+        _scratch: tempfile::TempDir,
+        config: AlmsConfig,
+        old_file: PathBuf,
+        new_file: PathBuf,
     }
 
-    /// The notice describes the files as the command left them (Tim B1 on
-    /// #188). With only the old file on disk, `set` creates the canonical
-    /// one; a notice printed first would say `mv` the old file into place,
-    /// which would overwrite the key just set.
-    #[tokio::test]
-    async fn the_notice_follows_the_command_so_it_never_says_mv_over_a_key_just_set() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let db_dir = tempfile::tempdir().unwrap();
-        let legacy = data_dir.path().join("secrets.json");
-        let canonical = file_in(&db_dir);
-        secrets_of(&legacy)
-            .set_key("openrouter", "sk-written-by-an-old-cli")
-            .unwrap();
+    fn install() -> Install {
+        let scratch = tempfile::tempdir().unwrap();
+        let data_dir = scratch.path().join("project").join(".alms");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let new_file = scratch.path().join("home/.config/alms/secrets.json");
         let config = AlmsConfig {
             server: alms_core::config::ServerConfig {
-                data_dir: data_dir.path().display().to_string(),
+                data_dir: data_dir.display().to_string(),
+                secrets_path: new_file.display().to_string(),
                 ..Default::default()
             },
             ..Default::default()
         };
+        Install {
+            old_file: data_dir.join("secrets.json"),
+            new_file,
+            config,
+            _scratch: scratch,
+        }
+    }
+
+    fn notices(config: &AlmsConfig) -> String {
+        let mut err = Vec::new();
+        print_secrets_notices(config, &mut err);
+        String::from_utf8(err).unwrap()
+    }
+
+    /// Every `alms auth` command says what the gateway logs at boot: the old
+    /// file is still in use and how to move it, or that it is ignored.
+    #[test]
+    fn every_command_names_a_pre_v0_2_4_secrets_file() {
+        let i = install();
+        assert_eq!(notices(&i.config), "", "nothing to report");
+        assert_eq!(secrets_file(&i.config), i.new_file);
+
+        secrets_of(&i.old_file)
+            .set_key("openrouter", "sk-or-set-before-the-upgrade")
+            .unwrap();
+        assert_eq!(
+            secrets_file(&i.config),
+            i.old_file,
+            "still used while it is the only one, as the gateway does"
+        );
+        let notice = notices(&i.config);
+        assert!(
+            notice.contains(&i.old_file.display().to_string()),
+            "{notice}"
+        );
+        assert!(
+            notice.contains(&i.new_file.display().to_string()),
+            "{notice}"
+        );
+        assert!(notice.contains("mv \""), "{notice}");
+
+        secrets_of(&i.new_file)
+            .set_key("anthropic", "sk-ant-new")
+            .unwrap();
+        assert_eq!(secrets_file(&i.config), i.new_file, "the new one wins");
+        let notice = notices(&i.config);
+        assert!(notice.contains("not merged"), "{notice}");
+        assert!(notice.contains("delete"), "{notice}");
+        assert!(!notice.contains("mv \""), "{notice}");
+    }
+
+    /// With only the old file on disk, `set` writes to it: the file in use.
+    /// So no new file appears, and the `mv` the notice gives cannot
+    /// overwrite a key just set (Tim B1 on #188).
+    #[tokio::test]
+    async fn set_writes_the_file_in_use_and_the_notice_still_holds() {
+        let i = install();
+        secrets_of(&i.old_file)
+            .set_key("openrouter", "sk-or-old")
+            .unwrap();
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
         run(
@@ -1008,8 +1017,8 @@ mod tests {
             },
             false,
             &dead_url(),
-            &config,
-            &canonical,
+            &i.config,
+            &secrets_file(&i.config),
             &api_client().unwrap(),
             &mut out,
             &mut err,
@@ -1017,30 +1026,24 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(secrets_of(&canonical).get_key("anthropic"), Some(TEST_KEY));
+        assert_eq!(secrets_of(&i.old_file).get_key("anthropic"), Some(TEST_KEY));
+        assert_eq!(
+            secrets_of(&i.old_file).get_key("openrouter"),
+            Some("sk-or-old")
+        );
+        assert!(!i.new_file.exists(), "nothing was moved or created");
         let notice = String::from_utf8(err).unwrap();
-        assert!(notice.contains(&legacy.display().to_string()), "{notice}");
-        assert!(notice.contains("not merged"), "{notice}");
-        assert!(!notice.contains("mv \""), "{notice}");
+        assert!(notice.contains("mv \""), "{notice}");
     }
 
     /// A failed command still gets the notice: the operator is most likely
     /// to be looking for a missing key then.
     #[tokio::test]
     async fn the_notice_is_printed_when_the_command_fails() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let db_dir = tempfile::tempdir().unwrap();
-        let legacy = data_dir.path().join("secrets.json");
-        secrets_of(&legacy)
-            .set_key("openrouter", "sk-written-by-an-old-cli")
+        let i = install();
+        secrets_of(&i.old_file)
+            .set_key("openrouter", "sk-or-old")
             .unwrap();
-        let config = AlmsConfig {
-            server: alms_core::config::ServerConfig {
-                data_dir: data_dir.path().display().to_string(),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
 
         let mut err = Vec::new();
         run(
@@ -1049,8 +1052,8 @@ mod tests {
             },
             false,
             &dead_url(),
-            &config,
-            &file_in(&db_dir),
+            &i.config,
+            &secrets_file(&i.config),
             &api_client().unwrap(),
             &mut std::io::sink(),
             &mut err,
@@ -1059,7 +1062,10 @@ mod tests {
         .expect_err("unknown providers must be rejected");
 
         let notice = String::from_utf8(err).unwrap();
-        assert!(notice.contains(&legacy.display().to_string()), "{notice}");
+        assert!(
+            notice.contains(&i.old_file.display().to_string()),
+            "{notice}"
+        );
     }
 
     /// Set by [`cli_and_gateway_resolve_the_same_secrets_file`] for its
@@ -1086,37 +1092,37 @@ mod tests {
         )
         .expect("a gateway must build from this config");
         let gateway_file = gateway.secrets_handle().read().path().to_path_buf();
-        let mut notice = Vec::new();
-        warn_unread_legacy_secrets(&config, &cli, &mut notice);
         println!(
             "{PARITY_LINE}{}",
             serde_json::json!({
                 "cli": cli,
                 "gateway": gateway_file,
-                "notice": String::from_utf8(notice).unwrap(),
+                "notice": notices(&config),
             })
         );
     }
 
     /// The invariant #170 is about: for any configuration, `alms auth` and a
-    /// gateway started with that configuration use one secrets file. That
-    /// includes `ALMS_DB_PATH`, which before #170 sent the CLI to
-    /// `{data_dir}/secrets.json` and the gateway to the database's directory.
+    /// gateway started with that configuration use one secrets file. Since
+    /// v0.2.4 each case also pins where that is: the per-user file under
+    /// `HOME` unless the operator names one, or a pre-v0.2.4 file beside the
+    /// database while it is the only one.
     ///
-    /// `ALMS_DB_PATH` is read from the process environment when the path is
-    /// resolved, so each configuration runs in a child process of this test
-    /// binary. Nothing here mutates this process's environment, which other
-    /// tests read concurrently. Each case also pins where the file is:
-    /// beside the database.
+    /// `HOME`, `ALMS_DB_PATH` and the rest are read from the process
+    /// environment, so each configuration runs in a child process of this
+    /// test binary with its own. Nothing here mutates this process's
+    /// environment, which other tests read concurrently, and no child sees
+    /// the real home directory.
     #[test]
     fn cli_and_gateway_resolve_the_same_secrets_file() {
         struct Case {
             name: &'static str,
             env: Vec<(&'static str, String)>,
             toml: Option<String>,
+            /// Relative paths are against the case's working directory.
             expected: PathBuf,
-            /// `Some(reported)`: write `{data_dir}/secrets.json` first, and
-            /// expect the `alms auth` notice to name it (or not).
+            /// `Some(reported)`: write `.alms/secrets.json` first, and expect
+            /// the `alms auth` notice to name it (or not).
             legacy: Option<bool>,
         }
 
@@ -1124,68 +1130,77 @@ mod tests {
         // Canonical, because the child's working directory comes back
         // canonical (macOS puts temp dirs behind /var -> /private/var).
         let root = scratch.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let per_user = home.join(".config").join("alms").join("secrets.json");
         let elsewhere = root.join("elsewhere");
         let db_elsewhere = elsewhere.join("alms.db").display().to_string();
         let data = root.join("data");
+        let chosen = root.join("keys").join("chosen.json");
 
         let cases = [
             Case {
                 name: "defaults",
                 env: vec![],
                 toml: None,
-                expected: PathBuf::from(".alms/secrets.json"),
+                expected: per_user.clone(),
                 legacy: None,
+            },
+            Case {
+                name: "upgraded default layout",
+                env: vec![],
+                toml: None,
+                expected: PathBuf::from(".alms/secrets.json"),
+                legacy: Some(true),
             },
             Case {
                 name: "ALMS_DB_PATH outside the data dir",
                 env: vec![("ALMS_DB_PATH", db_elsewhere.clone())],
                 toml: None,
-                expected: elsewhere.join("secrets.json"),
-                // The configuration the notice is for.
+                expected: per_user.clone(),
+                // Written by `alms auth` before #170, never read by a gateway.
                 legacy: Some(true),
             },
             Case {
                 name: "ALMS_DATA_DIR",
                 env: vec![("ALMS_DATA_DIR", data.display().to_string())],
                 toml: None,
-                expected: data.join("secrets.json"),
+                expected: per_user.clone(),
                 legacy: None,
             },
             Case {
-                name: "ALMS_DATA_DIR and ALMS_DB_PATH",
-                env: vec![
-                    ("ALMS_DATA_DIR", data.display().to_string()),
-                    ("ALMS_DB_PATH", db_elsewhere.clone()),
-                ],
+                name: "ALMS_SECRETS_PATH",
+                env: vec![("ALMS_SECRETS_PATH", chosen.display().to_string())],
                 toml: None,
-                expected: elsewhere.join("secrets.json"),
+                expected: chosen.clone(),
                 legacy: None,
             },
             Case {
-                name: "data_dir in alms.toml",
+                name: "secrets_path in alms.toml",
                 env: vec![],
                 toml: Some(format!(
-                    "[server]\ndata_dir = {:?}\n",
-                    data.display().to_string()
+                    "[server]\nsecrets_path = {:?}\n",
+                    chosen.display().to_string()
                 )),
-                expected: data.join("secrets.json"),
+                expected: chosen.clone(),
                 legacy: None,
             },
             Case {
-                name: "relative ALMS_DB_PATH",
-                env: vec![("ALMS_DB_PATH", "state/alms.db".to_string())],
-                toml: None,
-                expected: PathBuf::from("state/secrets.json"),
+                name: "ALMS_SECRETS_PATH over alms.toml",
+                env: vec![("ALMS_SECRETS_PATH", per_user.display().to_string())],
+                toml: Some(format!(
+                    "[server]\nsecrets_path = {:?}\n",
+                    chosen.display().to_string()
+                )),
+                expected: per_user.clone(),
                 legacy: None,
             },
-            // No database directory, so the file lands in the cwd for both
-            // processes (`docs/config.md`). The usual `.alms/secrets.json`
-            // is not reported as one to move there (Tim S1 on #188).
+            // No database directory, so no file from before v0.2.4 to
+            // honour, and the usual `.alms/secrets.json` is not reported.
             Case {
                 name: "in-memory ALMS_DB_PATH",
                 env: vec![("ALMS_DB_PATH", ":memory:".to_string())],
                 toml: None,
-                expected: PathBuf::from("secrets.json"),
+                expected: per_user.clone(),
                 legacy: Some(false),
             },
         ];
@@ -1193,9 +1208,7 @@ mod tests {
         for case in cases {
             let name = case.name;
             let cwd = root.join(name.replace(' ', "-"));
-            // The database's directory must exist for SQLite to create the
-            // file; the gateway creates only the data dir itself.
-            std::fs::create_dir_all(cwd.join("state")).unwrap();
+            std::fs::create_dir_all(&cwd).unwrap();
             std::fs::create_dir_all(&elsewhere).unwrap();
             if let Some(toml) = &case.toml {
                 std::fs::write(cwd.join("alms.toml"), toml).unwrap();
@@ -1221,8 +1234,8 @@ mod tests {
                 // system calls need. Unverified (CI is Linux): pass it
                 // through under `cfg(windows)` if a Windows run fails here.
                 .env_clear()
-                // No `~/.config/alms/config.toml` from the real home.
-                .env("HOME", &root)
+                // A scratch home: never the real `~/.config/alms`.
+                .env("HOME", &home)
                 .env("ALMS_LLM_MOCK", "1")
                 .env(PARITY_CHILD_ENV, "1");
             for (key, value) in &case.env {
@@ -1250,11 +1263,7 @@ mod tests {
                 cli, gateway,
                 "[{name}] `alms auth` and the gateway must use the same secrets file"
             );
-            assert_eq!(
-                cli,
-                cwd.join(&case.expected),
-                "[{name}] the secrets file lives beside the database"
-            );
+            assert_eq!(cli, cwd.join(&case.expected), "[{name}] where the file is");
             let notice = resolved["notice"].as_str().unwrap();
             let names_legacy = notice.contains(&legacy_file.display().to_string());
             match case.legacy {

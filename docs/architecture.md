@@ -206,7 +206,6 @@ and more loudly, because a degraded column does reach live state. See
 <project_root>/
 ├── .alms/
 │   ├── alms.db              # SQLite — sessions, audit, jobs, agent registry
-│   ├── secrets.json         # API keys (optional AES-256-GCM via ALMS_MASTER_KEY)
 │   ├── logs/                # Daily-rotated daemon logs
 │   ├── shell_output/        # Per-run shell stdout/stderr spills (#756, 7-day retention)
 │   ├── tool-output/         # Per-run shared tool-output spills (#851, 7-day retention)
@@ -220,6 +219,8 @@ and more loudly, because a degraded column does reach live state. See
 │       └── <name>/          # `git worktree add <path> -b alms/<name>`
 └── ...                       # Rest of the project tree — the sandbox root for default-mode agents
 ```
+
+API keys are not in the project: `secrets.json` is per user, at `~/.config/alms/secrets.json` (optional AES-256-GCM via `ALMS_MASTER_KEY`), since v0.2.4. The file tools refuse everything under `.alms/` except `agents/` and `worktrees/`; see [`docs/security-model.md`](security-model.md#alms-state-is-refused-to-the-file-tools).
 
 The `agents/` flat layout replaces the pre-#945 `workspaces/<agent>/` nesting. The `worktrees/` sibling exists only for agents created with `--worktree-mode git`; default-mode agents use the project root as their sandbox boundary directly. See [`docs/security-model.md` § 4.4](security-model.md#44-filesystem-sandboxing-implemented) for how the layout maps onto the filesystem-sandbox model and [§ "Opt-in worktree mode"](security-model.md#opt-in-worktree-mode-946) for the worktree provisioning + removal flow.
 

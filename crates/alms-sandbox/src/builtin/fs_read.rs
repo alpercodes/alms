@@ -254,7 +254,7 @@ impl Tool for FsReadTool {
                 check_sandbox_path_with_extras_async(path, root, &self.extra_read_roots).await?
             }
         } else {
-            normalize_unsandboxed_path(path).await
+            normalize_unsandboxed_path(path).await?
         };
 
         // Also check the resolved path (handles relative traversals).

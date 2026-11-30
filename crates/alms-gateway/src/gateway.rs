@@ -66,10 +66,12 @@ pub struct GatewayConfig {
     /// whether to attach the project-root sandbox to a new
     /// [`AgentRuntime`].
     pub security_config: alms_core::config::SecurityConfig,
-    /// Where `secrets.json` is read and written. `None`, which every
-    /// production caller uses, keeps the default: beside the database
-    /// ([`alms_core::secrets::secrets_path_from_db`]). Tests set it so an
-    /// in-memory gateway doesn't share `./secrets.json` with every other test.
+    /// The secrets file the operator chose (`ALMS_SECRETS_PATH` or
+    /// `[server].secrets_path`; [`Self::from_alms_config`] copies it). `None`
+    /// keeps the default, the per-user `~/.config/alms/secrets.json`, or a
+    /// pre-v0.2.4 file beside the database while that is the only one
+    /// ([`alms_core::secrets::resolve_secrets_location`]). Tests set it so no
+    /// test reads or writes the developer's own file.
     pub secrets_path: Option<std::path::PathBuf>,
     /// The per-test directory `test_support::isolated` put `data_dir` and
     /// `secrets_path` in. It lives as long as the last clone of this config,
@@ -174,7 +176,7 @@ impl GatewayConfig {
             logging_config: config.logging.clone(),
             tools_config: config.tools.clone(),
             security_config: config.security.clone(),
-            secrets_path: None,
+            secrets_path: config.server.configured_secrets_path(),
             #[cfg(test)]
             test_state_dir: None,
         }
@@ -328,6 +330,94 @@ pub(crate) fn warn_worktree_and_full_os_access_overlap_at_boot(
 /// `ALMS_AGENT_ID` set never migrates.
 static SIDECAR_EXISTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether `path` is under `dir`, compared on canonical paths where they
+/// resolve (a missing file is resolved through its nearest existing parent).
+fn path_is_inside(path: &Path, dir: &Path) -> bool {
+    let resolve = |p: &Path| {
+        let mut existing = p;
+        let mut rest = Vec::new();
+        while !existing.exists() {
+            match (existing.parent(), existing.file_name()) {
+                (Some(parent), Some(name)) => {
+                    rest.push(name.to_os_string());
+                    existing = parent;
+                }
+                _ => return p.to_path_buf(),
+            }
+        }
+        let mut resolved = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.into());
+        resolved.extend(rest.iter().rev());
+        resolved
+    };
+    resolve(path).starts_with(resolve(dir))
+}
+
+/// Register the gateway's own state with the file tools' refusal list
+/// ([`alms_runtime::protected`]): the data directory except where agents
+/// work in it, the database files, and every secrets file, the one in use
+/// and any legacy one the boot notices name.
+///
+/// The `shell` tool is not covered; see `docs/security-model.md` § 4.4.
+fn protect_gateway_state(config: &GatewayConfig, secrets: &alms_core::secrets::SecretsLocation) {
+    use alms_runtime::protected;
+
+    if let Some(data_dir) = config.data_dir.as_deref() {
+        let inside_project = config
+            .project_root
+            .as_deref()
+            .is_some_and(|root| path_is_inside(root, data_dir));
+        if inside_project {
+            // `ALMS_DATA_DIR=.` or a parent of the project: refusing the
+            // directory would refuse the whole project. Refuse what ALMS
+            // writes there instead.
+            warn!(
+                data_dir = %data_dir.display(),
+                "The data directory contains the project root; only ALMS's own files in it \
+                 are refused to the file tools"
+            );
+            for name in ["settings.json", "agent_id", "secrets.json"] {
+                protected::protect_file(&data_dir.join(name));
+            }
+            protected::protect_database(&data_dir.join("alms.db"));
+            for dir in [
+                "logs",
+                alms_runtime::spill::SPILL_DIR_NAME,
+                alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME,
+            ] {
+                protected::protect_dir(&data_dir.join(dir), &[]);
+            }
+        } else {
+            let mut except: Vec<std::path::PathBuf> =
+                config.workspace_dir.iter().cloned().collect();
+            let worktrees_parent = config
+                .project_root
+                .as_deref()
+                .map(|root| root.join(".alms"))
+                .unwrap_or_else(|| data_dir.to_path_buf());
+            except.push(worktrees_parent.join(alms_core::worktree::WORKTREES_DIR_NAME));
+            protected::protect_dir(data_dir, &except);
+        }
+    }
+    if let Some(db) = config.db_path.as_deref().filter(|p| *p != ":memory:") {
+        protected::protect_database(Path::new(db));
+    }
+    protected::protect_file(&secrets.path);
+    for notice in &secrets.notices {
+        match notice {
+            alms_core::secrets::SecretsNotice::LegacyIgnored { legacy, .. } => {
+                protected::protect_file(legacy);
+            }
+            // The preferred file too: it is where the operator is told to
+            // move the keys.
+            alms_core::secrets::SecretsNotice::ReadingLegacy { legacy, preferred } => {
+                protected::protect_file(legacy);
+                protected::protect_file(preferred);
+            }
+            alms_core::secrets::SecretsNotice::NoUserConfigDir { .. } => {}
+        }
+    }
+}
+
 /// Resolve the configured default agent ID: env var > sidecar file > generate
 /// new.
 ///
@@ -460,31 +550,35 @@ impl Gateway {
         };
         // Load secrets store — used both for initial key resolution and shared
         // with AppState so runtime key changes are visible everywhere. The
-        // file sits beside the database; `alms auth` resolves the same one
-        // (`ServerConfig::secrets_path`, #170).
-        let secrets_path = config
-            .secrets_path
-            .clone()
-            .unwrap_or_else(|| alms_core::secrets::secrets_path_from_db(config.db_path.as_deref()));
+        // file is per user, outside the project, since v0.2.4; `alms auth`
+        // resolves the same one from the same inputs
+        // (`ServerConfig::secrets_location`, #170).
+        let secrets_location = alms_core::secrets::resolve_secrets_location(
+            config.secrets_path.as_deref(),
+            config.db_path.as_deref(),
+            config.data_dir.as_deref(),
+        );
+        let secrets_path = secrets_location.path.clone();
+        for notice in &secrets_location.notices {
+            warn!(secrets = %secrets_path.display(), "{}", notice.message());
+        }
+        if let Some(project_root) = config.project_root.as_deref()
+            && path_is_inside(&secrets_path, project_root)
+        {
+            warn!(
+                secrets = %secrets_path.display(),
+                project_root = %project_root.display(),
+                "The secrets file is inside the project root. The fs_* tools refuse it, but \
+                 `shell` can read it: on macOS and Windows always, on Linux because Landlock \
+                 allows the whole project root. Move it outside, or set ALMS_SECRETS_PATH."
+            );
+        }
+        protect_gateway_state(&config, &secrets_location);
         let secrets_store =
             alms_core::secrets::SecretsStore::load(&secrets_path).unwrap_or_else(|e| {
                 warn!("Failed to load secrets: {e}");
                 alms_core::secrets::SecretsStore::empty()
             });
-        if let Some(legacy) = config.data_dir.as_deref().and_then(|data_dir| {
-            alms_core::secrets::unread_legacy_secrets(
-                data_dir,
-                config.db_path.as_deref(),
-                &secrets_path,
-            )
-        }) {
-            warn!(
-                legacy = %legacy.display(),
-                secrets = %secrets_path.display(),
-                "{}",
-                alms_core::secrets::unread_legacy_secrets_message(&legacy, &secrets_path)
-            );
-        }
 
         // Resolve API key. Precedence:
         //   1. SecretsStore (`alms auth set <provider> <key>`) — highest,
@@ -2196,171 +2290,211 @@ mod tests {
     }
 }
 
-/// #170: a gateway upgraded under `ALMS_DB_PATH` keeps the secrets file
-/// beside its database, the one it has always read. A `{data_dir}/secrets.json`
-/// written by an earlier `alms auth` is not read, moved or merged, and the
-/// gateway names it at boot.
+/// v0.2.4: the secrets file lives outside the project, per user, and a
+/// gateway upgraded from an earlier version keeps reading the file it had
+/// until the operator moves it. The gateway also registers its own state
+/// with the file tools' refusal list.
+///
+/// These tests resolve the *default* location, so they build their
+/// `GatewayConfig` without `test_support::isolated` (which pins the secrets
+/// file into a temporary directory) and point `HOME` at a temporary
+/// directory instead, under the process-env lock.
 #[cfg(test)]
 mod secrets_path_tests {
     use super::*;
     use alms_test_support::capture_events;
+    use alms_test_support::process_env::{EnvLock, VarGuard, lock};
     use std::path::PathBuf;
 
-    /// The data directory and the database in different directories, as
-    /// `ALMS_DB_PATH` makes them.
-    struct Split {
+    /// A home directory and a project with the default `.alms/` inside it.
+    struct Install {
+        // Dropped in this order: HOME is put back before the lock goes.
+        _home_var: VarGuard,
+        _secrets_var: VarGuard,
+        _env: EnvLock,
         _scratch: tempfile::TempDir,
+        project: PathBuf,
         data_dir: PathBuf,
-        db_path: PathBuf,
-        /// `{data_dir}/secrets.json`: what the CLI wrote before #170.
-        legacy: PathBuf,
-        /// Beside the database: what the gateway has always used.
-        canonical: PathBuf,
+        /// Where secrets.json was before v0.2.4.
+        old_file: PathBuf,
+        /// `~/.config/alms/secrets.json`.
+        new_file: PathBuf,
     }
 
-    fn split() -> Split {
+    fn install() -> Install {
+        let env = lock();
         let scratch = tempfile::tempdir().unwrap();
-        let data_dir = scratch.path().join("data");
-        let db_dir = scratch.path().join("elsewhere");
-        std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::create_dir_all(&db_dir).unwrap();
-        Split {
-            legacy: data_dir.join("secrets.json"),
-            canonical: db_dir.join("secrets.json"),
-            db_path: db_dir.join("alms.db"),
+        let root = scratch.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let project = root.join("project");
+        let data_dir = project.join(".alms");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(data_dir.join("agents")).unwrap();
+        Install {
+            _home_var: VarGuard::set("HOME", &home),
+            _secrets_var: VarGuard::remove(alms_core::secrets::SECRETS_PATH_ENV),
+            _env: env,
+            old_file: data_dir.join("secrets.json"),
+            new_file: home.join(".config").join("alms").join("secrets.json"),
+            project,
             data_dir,
             _scratch: scratch,
         }
     }
 
-    /// Boot a gateway on `db_path` / `data_dir` and return it with the WARN
-    /// events emitted while it was built.
-    fn boot(db_path: &std::path::Path, data_dir: &std::path::Path) -> (Gateway, Vec<String>) {
-        let mut gateway = None;
-        let captured = capture_events(tracing::Level::WARN, || {
-            gateway = Some(
-                Gateway::new(crate::test_support::isolated(GatewayConfig {
-                    db_path: Some(db_path.display().to_string()),
-                    data_dir: Some(data_dir.to_path_buf()),
-                    ..GatewayConfig::default()
-                }))
-                .unwrap(),
-            );
-        });
-        let messages = captured.iter().map(|e| e.message.clone()).collect();
-        (gateway.unwrap(), messages)
+    impl Install {
+        /// Boot a gateway on this install and return it with the WARN
+        /// messages emitted while it was built.
+        fn boot(&self) -> (Gateway, Vec<String>) {
+            let mut gateway = None;
+            let captured = capture_events(tracing::Level::WARN, || {
+                gateway = Some(
+                    Gateway::new(GatewayConfig {
+                        db_path: Some(self.data_dir.join("alms.db").display().to_string()),
+                        data_dir: Some(self.data_dir.clone()),
+                        project_root: Some(self.project.clone()),
+                        workspace_dir: Some(self.data_dir.join("agents")),
+                        ..GatewayConfig::default()
+                    })
+                    .unwrap(),
+                );
+            });
+            let messages = captured.iter().map(|e| e.message.clone()).collect();
+            (gateway.unwrap(), messages)
+        }
     }
 
-    fn unread_warning<'a>(messages: &'a [String], legacy: &std::path::Path) -> Option<&'a String> {
-        let legacy = legacy.display().to_string();
-        messages
-            .iter()
-            .find(|m| m.starts_with(&legacy) && m.contains("is not read"))
+    fn store_at(path: &std::path::Path) -> alms_core::secrets::SecretsStore {
+        alms_core::secrets::SecretsStore::load(path).unwrap()
     }
 
     #[test]
-    fn keeps_its_own_secrets_file_and_names_the_one_it_does_not_read() {
-        let s = split();
-        let mut cli_written = alms_core::secrets::SecretsStore::load(&s.legacy).unwrap();
-        cli_written
-            .set_key("openrouter", "sk-or-written-by-old-cli")
-            .unwrap();
-        let mut gateway_written = alms_core::secrets::SecretsStore::load(&s.canonical).unwrap();
-        gateway_written
-            .set_key("anthropic", "sk-ant-set-in-the-ui")
-            .unwrap();
+    fn a_fresh_install_keeps_its_keys_outside_the_project() {
+        let i = install();
+        let (gateway, warnings) = i.boot();
+        let store = gateway.secrets_handle();
+        assert_eq!(store.read().path(), i.new_file);
+        assert!(!i.new_file.starts_with(&i.project));
+        assert!(
+            !warnings
+                .iter()
+                .any(|m| m.contains("Reading API keys") || m.contains("is not read")),
+            "no legacy file to report: {warnings:?}"
+        );
+    }
 
-        let (gateway, warnings) = boot(&s.db_path, &s.data_dir);
+    #[test]
+    fn an_upgraded_gateway_keeps_reading_its_old_file_and_says_how_to_move_it() {
+        let i = install();
+        store_at(&i.old_file)
+            .set_key("openrouter", "sk-or-set-before-the-upgrade")
+            .unwrap();
+        let old_bytes = std::fs::read(&i.old_file).unwrap();
+
+        let (gateway, warnings) = i.boot();
 
         let store = gateway.secrets_handle();
         let store = store.read();
-        assert_eq!(
-            store.path(),
-            s.canonical,
-            "the file beside the database, as before"
-        );
-        assert_eq!(store.get_key("anthropic"), Some("sk-ant-set-in-the-ui"));
+        assert_eq!(store.path(), i.old_file, "an upgrade must not lose keys");
         assert_eq!(
             store.get_key("openrouter"),
-            None,
-            "a key the gateway never used must not be merged in"
+            Some("sk-or-set-before-the-upgrade")
         );
-        let warning = unread_warning(&warnings, &s.legacy)
-            .unwrap_or_else(|| panic!("no warning names {}: {warnings:?}", s.legacy.display()));
+        assert_eq!(std::fs::read(&i.old_file).unwrap(), old_bytes, "not moved");
+        assert!(!i.new_file.exists(), "not copied");
+        let warning = warnings
+            .iter()
+            .find(|m| m.starts_with("Reading API keys from"))
+            .unwrap_or_else(|| panic!("no legacy WARN: {warnings:?}"));
         assert!(
-            warning.contains(&s.canonical.display().to_string()),
-            "{warning}"
+            warning.contains(&i.old_file.display().to_string())
+                && warning.contains(&i.new_file.display().to_string()),
+            "names both files: {warning}"
         );
-        assert!(warning.contains("not merged"), "{warning}");
+        assert!(warning.contains("mv \""), "{warning}");
     }
 
     #[test]
-    fn does_not_adopt_a_legacy_file_when_its_own_is_missing() {
-        let s = split();
-        let mut cli_written = alms_core::secrets::SecretsStore::load(&s.legacy).unwrap();
-        cli_written
-            .set_key("openrouter", "sk-or-written-by-old-cli")
+    fn with_both_files_the_new_one_wins_and_the_old_one_should_be_deleted() {
+        let i = install();
+        store_at(&i.old_file)
+            .set_key("openrouter", "sk-or-old")
             .unwrap();
-        let legacy_bytes = std::fs::read(&s.legacy).unwrap();
+        store_at(&i.new_file)
+            .set_key("anthropic", "sk-ant-new")
+            .unwrap();
 
-        let (gateway, warnings) = boot(&s.db_path, &s.data_dir);
+        let (gateway, warnings) = i.boot();
 
         let store = gateway.secrets_handle();
         let store = store.read();
-        assert_eq!(store.path(), s.canonical);
-        assert_eq!(store.get_key("openrouter"), None, "not adopted");
-        assert_eq!(
-            std::fs::read(&s.legacy).unwrap(),
-            legacy_bytes,
-            "left exactly where and as it was"
-        );
-        assert!(!s.canonical.exists(), "nothing was copied into place");
-        let warning = unread_warning(&warnings, &s.legacy)
-            .unwrap_or_else(|| panic!("no warning names {}: {warnings:?}", s.legacy.display()));
+        assert_eq!(store.path(), i.new_file);
+        assert_eq!(store.get_key("anthropic"), Some("sk-ant-new"));
+        assert_eq!(store.get_key("openrouter"), None, "never merged");
+        let warning = warnings
+            .iter()
+            .find(|m| m.contains("is not read"))
+            .unwrap_or_else(|| panic!("no ignored-legacy WARN: {warnings:?}"));
         assert!(
-            warning.contains("mv \""),
-            "the move that adopts it: {warning}"
+            warning.contains(&i.old_file.display().to_string()),
+            "{warning}"
         );
-        assert!(
-            warning.contains("stop the gateway, then move it"),
-            "moving the file under a running gateway loses keys (Tim B1 on #188): {warning}"
-        );
+        assert!(warning.contains("delete"), "{warning}");
     }
 
-    /// `ALMS_DB_PATH=:memory:` has no database directory, so the secrets
-    /// file resolves into the working directory; a normal data-dir file must
-    /// not be reported as one to move there (Tim S1 on #188).
+    /// The data directory, the database and the secrets file are refused to
+    /// the file tools; agents' workspaces are not.
     #[test]
-    fn says_nothing_under_an_in_memory_database() {
-        let s = split();
-        let mut store = alms_core::secrets::SecretsStore::load(&s.legacy).unwrap();
-        store
-            .set_key("openrouter", "sk-or-in-the-data-dir")
+    fn boot_puts_the_gateways_own_state_out_of_the_file_tools_reach() {
+        let i = install();
+        store_at(&i.old_file)
+            .set_key("openrouter", "sk-or-old")
             .unwrap();
+        let (_gateway, _) = i.boot();
 
-        let (_gateway, warnings) = boot(std::path::Path::new(":memory:"), &s.data_dir);
-
-        assert!(
-            unread_warning(&warnings, &s.legacy).is_none(),
-            "{warnings:?}"
-        );
+        use alms_runtime::protected::refuses;
+        for refused in [
+            i.old_file.clone(),
+            i.new_file.clone(),
+            i.data_dir.join("alms.db"),
+            i.data_dir.join("alms.db-wal"),
+            i.data_dir.join("settings.json"),
+            i.data_dir.join("logs").join("alms.log"),
+            i.data_dir
+                .join("shell_output")
+                .join("some-run")
+                .join("shell_1.log"),
+        ] {
+            assert!(refuses(&refused), "{} must be refused", refused.display());
+        }
+        for allowed in [
+            i.data_dir.join("agents").join("main").join("memories.md"),
+            i.data_dir.join("worktrees").join("main").join("src.rs"),
+            i.project.join("README.md"),
+        ] {
+            assert!(
+                !refuses(&allowed),
+                "{} must stay reachable",
+                allowed.display()
+            );
+        }
     }
 
-    /// The default layout, database inside the data directory: one file,
-    /// nothing to report.
     #[test]
-    fn says_nothing_when_the_database_is_in_the_data_dir() {
-        let s = split();
-        let secrets = s.data_dir.join("secrets.json");
-        let mut store = alms_core::secrets::SecretsStore::load(&secrets).unwrap();
-        store.set_key("openrouter", "sk-or-default-layout").unwrap();
-
-        let (gateway, warnings) = boot(&s.data_dir.join("alms.db"), &s.data_dir);
-
-        assert_eq!(gateway.secrets_handle().read().path(), secrets);
-        assert!(
-            unread_warning(&warnings, &secrets).is_none(),
-            "{warnings:?}"
+    fn alms_secrets_path_is_honoured_by_from_alms_config() {
+        let i = install();
+        let chosen = i.project.parent().unwrap().join("keys").join("work.json");
+        let config = AlmsConfig {
+            server: alms_core::config::ServerConfig {
+                secrets_path: chosen.display().to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            GatewayConfig::from_alms_config(&config).secrets_path,
+            Some(chosen)
         );
+        drop(i);
     }
 }

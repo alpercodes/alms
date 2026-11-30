@@ -89,7 +89,7 @@ poll_interval_secs = 5
 ```
 
 **Principles:**
-- LLM API keys and the global Telegram bot token come from **`.alms/secrets.json`** via `alms auth set`; a provider entry can instead name an env var in `api_key_env` or hold a literal `api_key` (`docs/config.md`). A per-agent Telegram token is on the agent record, and the gateway bearer token comes only from `ALMS_AUTH_TOKEN`.
+- LLM API keys and the global Telegram bot token come from **`~/.config/alms/secrets.json`** (outside the project since v0.2.4; `ALMS_SECRETS_PATH` overrides) via `alms auth set`; a provider entry can instead name an env var in `api_key_env` or hold a literal `api_key` (`docs/config.md`). A per-agent Telegram token is on the agent record, and the gateway bearer token comes only from `ALMS_AUTH_TOKEN`.
 - Every field has a default — zero-config startup should work (with mock LLM)
 - Human-readable durations (`"24h"`, `"30d"`, `"5m"`) — *not implemented: every duration is an integer `*_secs` field*
 - Validation on startup: reject invalid values with clear messages before starting

@@ -12,6 +12,31 @@ the git history.
 
 Each item below changes behaviour for a deployment that has not set the knob explicitly.
 
+- **API keys moved out of the project: `secrets.json` is now `~/.config/alms/secrets.json`.**
+  It used to sit beside the database, by default `./.alms/secrets.json`, inside the project
+  root every agent's tools work in, and unencrypted unless `ALMS_MASTER_KEY` is set. The
+  new default is per user, so every project shares one set of keys. To give a project its
+  own file, set `[server].secrets_path` in `alms.toml` or `ALMS_SECRETS_PATH`, which wins.
+  Gateways sharing the file re-read it before saving a key change, so they don't undo each
+  other's changes. `alms auth` and the gateway still resolve the same file. Also new: the
+  `fs_*` tools refuse ALMS's own state, with or without a sandbox root. That covers
+  everything under the data directory except `agents/` and `worktrees/`, so the database,
+  `settings.json`, `logs/` and other runs' `shell_output/` and `tool-output/` spills. It
+  also covers the database and secrets files wherever they are. `fs_grep` and `fs_glob`
+  skip those files. A run's own spill files stay readable. `shell` is not covered. On Linux
+  Landlock keeps it out of the home directory, so it can't reach the new file. On macOS
+  and Windows it can read the file, and on every platform it can read the rest of `.alms/`
+  (`docs/security-model.md` § 4.4).
+
+  **After upgrading**, a gateway with a `secrets.json` beside its database and none at the
+  new path keeps reading and writing the old file, so its keys keep working. It logs a WARN
+  at boot naming both files, and every `alms auth` command prints the same notice. The file
+  is not moved for you. Until you move it, the keys stay inside the project, where `shell`
+  can read them. Stop the gateway, then run the `mkdir -p … && mv …` from the notice. If
+  both files exist, the new one is used and the old one is ignored and never merged; set
+  any key you still need with `alms auth set`, then delete the old file. An agent that used
+  `fs_read` or `fs_grep` on `.alms/` outside `agents/` now gets a refusal.
+
 - **A config file that can't be read or parsed now stops ALMS instead of being ignored.**
   Before, one typo in `alms.toml` discarded the whole file, including `shell_policy` and
   `[security]`, and ALMS ran on compiled defaults with only a line on stderr. That also
@@ -140,24 +165,19 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   exist but none is marked default, the gateway logs a `WARN` at startup naming the agent
   the bot serves.
 
-- **With `ALMS_DB_PATH` set, `alms auth` now uses the secrets file beside the database.**
-  `secrets.json` lives next to the SQLite database: `{data_dir}/secrets.json` by default,
-  and in the directory of `ALMS_DB_PATH` when that points elsewhere. The gateway has always
-  read it there. `alms auth set` / `remove` with no gateway running, and `alms auth list`,
-  used `{data_dir}/secrets.json` instead, so under `ALMS_DB_PATH` a key set from the CLI
-  went to a file no gateway read, and `list` showed that file rather than the gateway's
-  (#170). The two now resolve one path. Deployments without `ALMS_DB_PATH`, or with it
-  pointing directly into the data directory, are unaffected, and no gateway reads a
-  different file than before.
+- **With `ALMS_DB_PATH` set, `alms auth` now uses the gateway's secrets file.**
+  `alms auth set` / `remove` with no gateway running, and `alms auth list`, used
+  `{data_dir}/secrets.json`, while the gateway read the file beside the database. Under
+  `ALMS_DB_PATH` a key set from the CLI went to a file no gateway read, and `list` showed
+  that file rather than the gateway's (#170). The two now resolve one path, the per-user
+  file described in the first item above, or a pre-v0.2.4 file beside the database while
+  that is the only one.
 
-  **After upgrading**, `alms auth list` under such a configuration shows the gateway's keys.
-  A `{data_dir}/secrets.json` left by an earlier `alms auth` is not read, moved or merged —
-  a key no gateway has used would otherwise take precedence over the one it uses. The
-  gateway at boot and every `alms auth` command (after it runs) name the file until it is
-  dealt with: if nothing is beside the database yet, stop the gateway and move it there (a
-  running gateway reads the file only at boot, and its next key change overwrites it);
-  otherwise set any key you still need with `alms auth set` and delete it. Under
-  `ALMS_DB_PATH=:memory:` nothing is reported.
+  **After upgrading**, a `{data_dir}/secrets.json` left by an earlier `alms auth` under
+  `ALMS_DB_PATH` is never read, moved or merged: a key no gateway has used would otherwise
+  take precedence over the one it uses. The gateway at boot and every `alms auth` command
+  (after it runs) name it until it is dealt with. Set any key you still need with
+  `alms auth set`, then delete it. Under `ALMS_DB_PATH=:memory:` nothing is reported.
 
 ### Security
 

@@ -519,6 +519,74 @@ rather than only the wording — is tracked separately in #1261.
 
 **Read-before-write guard (`FileStateCache`):** `fs_write` and `fs_edit` enforce a read-before-write policy via a per-run `FileStateCache`. Before mutating an existing file, the tool verifies that the agent has previously read it via `fs_read` within the same run. If the file has not been read, the write is rejected with a descriptive error. If the file was read but has been externally modified since (detected via mtime comparison with content-hash fallback), the write is also rejected so the agent re-reads the current version. This prevents agents from blindly overwriting files they have not inspected, reducing the risk of data loss from hallucinated content. New file creation (file does not exist on disk) bypasses the guard. After a successful write or edit, the cache is updated so subsequent mutations pass without requiring a re-read.
 
+<a id="alms-state-is-refused-to-the-file-tools"></a>
+#### ALMS's own state is refused to the file tools (v0.2.4)
+
+The default data directory `./.alms` is inside the default project root,
+so the prefix check above lets every `fs_*` tool into it. Since v0.2.4 the
+gateway registers its own state at boot
+(`crates/alms-sandbox/src/protected.rs`, `protect_gateway_state` in
+`crates/alms-gateway/src/gateway.rs`), and all six file tools refuse it
+after canonicalization, so a symlink or `..` into it is refused too:
+
+- **The data directory**, except the parts agents are meant to use:
+  `.alms/agents/` (agent metadata, `.ephemeral/` subagent workspaces,
+  `.deleted/` archives; the directory `ALMS_WORKSPACE_DIR` names if set) and
+  `.alms/worktrees/` (worktree mode). Everything else under it is refused:
+  `alms.db*`, `settings.json`, `logs/`, `agent_id`, Telegram offsets, a
+  legacy `secrets.json`, and `shell_output/` and `tool-output/`.
+- **A run's own spill directories stay readable.** The gateway grants each
+  run its own `shell_output/<run>/` and `tool-output/<run>/` as extra read
+  roots (§ 4.5a), and a path inside a granted root is allowed. Another
+  run's spill files are refused. Before v0.2.4 the § 4.5a claim that agent B
+  cannot read agent A's spills did not hold for the default layout, since
+  both lived inside B's primary root.
+- **The database and secrets files, wherever they are.** `ALMS_DB_PATH`
+  and `ALMS_SECRETS_PATH` can put them anywhere, including inside the
+  project. Both are refused by path even inside a granted root, and so are
+  the database's `-wal` / `-shm` / `-journal` files and every legacy
+  secrets file the boot notices name.
+- **`fs_grep` and `fs_glob`** skip refused files during a walk instead of
+  failing, so searching the project root works and returns nothing from
+  `.alms/` outside `agents/` and `worktrees/`. Naming a refused directory as
+  the search root is an error.
+- **Without a sandbox root** (`[security].allow_full_os_access`) the same
+  paths are still refused: full OS access opens the machine to the agent,
+  not the gateway's own state.
+
+If `ALMS_DATA_DIR` points at the project root or a parent of it, refusing
+the directory would refuse the whole project. The gateway then refuses only
+the files and directories ALMS writes there, and logs a WARN.
+
+**This is defence in depth for the file tools only. `shell` is not
+covered.** It does not inspect paths in a command (see *Shell sandboxing
+platform asymmetry* below), and a command that names `.alms/alms.db` is
+not refused. What actually keeps the provider keys from `shell`:
+
+- **The secrets file is outside the project by default** since v0.2.4:
+  `~/.config/alms/secrets.json` ([`docs/config.md`](config.md#llm-providers)).
+  On **Linux with Landlock**, a shell child may open only the project root,
+  the system directories listed in `apply_landlock_sandbox`
+  (`/usr`, `/bin`, `/lib`, `/lib64`, a few `/etc` files, `/dev/null`,
+  `/dev/urandom`, `/dev/zero`, `/proc/self`) and, for the `builtin`
+  engine, the ALMS binary itself. Nothing under the home directory is in
+  that set, so the per-user secrets file is out of the shell's reach,
+  unless the project root is the home directory or contains it. The gateway
+  logs a WARN at boot when the secrets file it uses is inside the project
+  root.
+- On **macOS and Windows**, nothing confines `shell`. A command can read
+  `~/.config/alms/secrets.json`, as it can read anything the daemon's OS
+  user can. Set `ALMS_MASTER_KEY` so the file is encrypted at rest, and
+  keep `guarded` posture or `[tools].enabled` without `shell` for agents
+  you do not trust.
+- On **every platform**, the rest of the data directory stays readable to
+  `shell` wherever `shell` can reach it: on Linux, Landlock allows the
+  whole project root, and `.alms/` is inside it. That includes `alms.db`
+  (sessions, the agent registry; see § 8.1) and `settings.json`.
+- An upgraded install still reading the legacy `./.alms/secrets.json`
+  (`docs/config.md`) has its keys inside the project root, readable by
+  `shell` on every platform, until the operator moves the file.
+
 #### Sibling-workspace reads (#242)
 
 The single project-root sandbox naturally subsumes the sibling-reads
@@ -1015,6 +1083,13 @@ Job safety:
 ## 6) Session state + secrets
 
 ### Secrets handling
+- Provider keys live in `~/.config/alms/secrets.json` by default, outside
+  every project root, since v0.2.4 (`ALMS_SECRETS_PATH` or
+  `[server].secrets_path` choose another file). The file tools refuse the
+  secrets file wherever it is, and Landlock keeps it from `shell` on Linux;
+  on macOS and Windows `shell` can still read it. See
+  [ALMS's own state is refused to the file tools](#alms-state-is-refused-to-the-file-tools).
+  Set `ALMS_MASTER_KEY` to encrypt it at rest.
 - Never store secrets in plain text transcripts.
 - Use a dedicated secrets store (later) or environment-injected secrets.
 - Tool outputs that include secrets should be redacted before storing.
@@ -1199,7 +1274,7 @@ P1:
 - [x] Landlock integration (Linux) — kernel-level filesystem restriction for shell commands (fail-closed)
 - [ ] Restricted OS user deployment guide — document setup for sandboxed daemon user
 - [ ] Container/jail execution for shell tools (`bubblewrap`/`nsjail`)
-- [x] Secrets store — `.alms/secrets.json` with optional AES-256-GCM encryption via `ALMS_MASTER_KEY`
+- [x] Secrets store — `~/.config/alms/secrets.json` (outside the project since v0.2.4) with optional AES-256-GCM encryption via `ALMS_MASTER_KEY`
 - [~] Secrets redaction in transcripts/audit logs — audit-log path done for the `LlmApiError` provider-response-body leak class (#911 / #997 / PR #995 / PR #1006); raw provider bodies are now categorised to a status-class label (`LLM request rejected` etc.) before reaching `tool_decided` audit rows, and `FailedWithToolCalls`-wrapped sources redact recursively. Transcript / session-history path is broader (any tool output that echoes a secret, model output containing pasted credentials, prompt fragments returned by a provider error, etc.) and remains open
 - [ ] Per-domain network allowlists
 

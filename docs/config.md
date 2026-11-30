@@ -114,9 +114,24 @@ The `SecretsStore` is loaded once, at boot — so a key written to the file behi
 
 A gateway that answers gets the change over HTTP, so it applies to the next run with no restart (except `telegram`, whose bot token takes effect at the next restart, as above); it persists the change to its own secrets file, so the key survives a restart too. When nothing answers, both commands edit the file directly, exactly as before. If something answers but not with a 2xx, the file is written and the command warns that a gateway running there would need a restart.
 
-The secrets file is `secrets.json` beside the SQLite database: `{data_dir}/secrets.json` by default, or in the directory of `ALMS_DB_PATH` when that is set. `alms auth` and the gateway resolve it the same way, so for one configuration they use one file (#170). Before v0.2.4, `alms auth` used `{data_dir}/secrets.json` even with `ALMS_DB_PATH` set — a file the gateway never read. If one is left over, the gateway (at boot) and every `alms auth` command (after it runs, so the notice reflects what the command did) name it. It is not read, moved or merged: if the gateway has no secrets file beside the database yet, stop the gateway and move it there (a running gateway reads the file only at boot, and its next key change overwrites the file); otherwise set any key you still need with `alms auth set` and delete it.
+The secrets file is per user, outside any project: `~/.config/alms/secrets.json`, in the same directory as the home-level `config.toml` (`$HOME`, or `%USERPROFILE%` on Windows). Until v0.2.4 it was `secrets.json` beside the database, by default `./.alms/secrets.json`, inside the project root that agents' tools work in (see [`docs/security-model.md` § 4.4](security-model.md#44-filesystem-sandboxing-implemented)).
 
-With `ALMS_DB_PATH=:memory:` there is no database directory, so the secrets file is `./secrets.json` in the current working directory: `alms auth set` with no gateway running writes it there, and nothing is reported about `{data_dir}/secrets.json`. Keep it out of version control.
+To use another file, set `[server].secrets_path` in `alms.toml`, or `ALMS_SECRETS_PATH`, which wins over it. A relative path is taken against the working directory. `alms auth` and the gateway resolve the file the same way from the same configuration, so for one configuration they use one file (#170).
+
+```toml
+[server]
+secrets_path = "/home/me/.config/alms/work-secrets.json"
+```
+
+Because the default is per user, every project you run ALMS in shares one set of keys. That is deliberate: provider keys belong to you, not to a checkout, and a file keyed by project path would lose its keys when the project moved. If a project needs its own keys, give it its own `secrets_path`. Two gateways sharing the file don't undo each other's key changes: each re-reads the file before it saves a change. A running gateway still sees a key another process set only after a restart.
+
+**A file from before v0.2.4** is still used, so an upgraded gateway keeps its keys, and nothing is moved or copied:
+
+- If the new file does not exist yet but `secrets.json` beside the database does, that file is read and key changes are written to it. The gateway logs a WARN at boot naming both files, and every `alms auth` command prints the same notice after it runs. To move it, stop the gateway and run the `mkdir -p … && mv …` the notice gives (a running gateway reads the file only at boot, and its next key change would write the old file again).
+- If both exist, the new one is used and the old one is not read or merged. The notice says to set any key you still need with `alms auth set` and delete the old file.
+- `{data_dir}/secrets.json` under `ALMS_DB_PATH` (written by `alms auth` before #170, never read by a gateway) is reported the same way and never read.
+
+With neither `HOME` nor `USERPROFILE` set, the gateway falls back to the old location beside the database and says so; set `ALMS_SECRETS_PATH` to choose. The gateway also warns at boot if the file it uses is inside the project root, for instance when the project root is your home directory.
 
 > Note: the `alms auth set <name> <key>` command currently restricts `<name>` to a fixed list (`openai`, `anthropic`, `gemini`, `openrouter`, `telegram`). For any *other* provider you declare in `[llm.providers.<name>]`, use `api_key_env` instead. Extending `alms auth set` to accept arbitrary provider names is tracked separately.
 
@@ -562,7 +577,7 @@ Both fields surface on the SSE `run_finished` event, `GET /runs/{run_id}`, subag
 
 ## Environment-variable overrides
 
-`ALMS_*` variables are applied on top of the parsed config file. The LLM-related ones:
+`ALMS_*` variables are applied on top of the parsed config file. `ALMS_SECRETS_PATH` overrides `[server].secrets_path` (see [API keys](#llm-providers) above). The LLM-related ones:
 
 | Variable | Equivalent TOML |
 |---|---|

@@ -119,6 +119,11 @@ pub struct ServerConfig {
     /// should set `ALMS_PROJECT_ROOT` or pass `--project`.
     #[serde(skip)]
     pub project_root: String,
+    /// The secrets file, chosen explicitly. Empty (the default) means the
+    /// per-user `~/.config/alms/secrets.json`; see
+    /// [`Self::secrets_location`]. `ALMS_SECRETS_PATH` overrides it. A
+    /// relative path is taken against the working directory.
+    pub secrets_path: String,
     /// Bearer token for API authentication — loaded from env only
     #[serde(skip)]
     pub auth_token: Option<String>,
@@ -130,6 +135,7 @@ impl Default for ServerConfig {
             bind: "127.0.0.1:8080".into(),
             data_dir: "./.alms".into(),
             project_root: String::new(),
+            secrets_path: String::new(),
             auth_token: None,
         }
     }
@@ -139,7 +145,8 @@ impl ServerConfig {
     /// Return the resolved path to the SQLite database file.
     ///
     /// Precedence: `ALMS_DB_PATH` env var > `{data_dir}/alms.db`.
-    /// `secrets.json` follows the database; see [`Self::secrets_path`].
+    /// `secrets.json` does not follow it since v0.2.4; see
+    /// [`Self::secrets_location`].
     ///
     /// Known limitation: `to_string_lossy()` silently replaces non-UTF-8 path
     /// segments with U+FFFD, which could corrupt the path on Linux filesystems
@@ -156,17 +163,31 @@ impl ServerConfig {
         })
     }
 
-    /// Return the resolved path to `secrets.json`: beside the database, so
-    /// `{data_dir}/secrets.json` by default and next to `ALMS_DB_PATH` when
-    /// that is set.
+    /// [`Self::secrets_path`] if set, as a path.
+    pub fn configured_secrets_path(&self) -> Option<PathBuf> {
+        let path = self.secrets_path.trim();
+        (!path.is_empty()).then(|| PathBuf::from(path))
+    }
+
+    /// Which secrets file this configuration uses, and what to tell the
+    /// operator about it: [`resolve_secrets_location`] on the explicit path
+    /// ([`Self::configured_secrets_path`]), [`Self::db_path`] and
+    /// `data_dir`. A gateway built from the same configuration calls it with
+    /// the same three, so `alms auth` and the gateway agree (#170).
     ///
-    /// Every process that reads or writes the secrets file for this
-    /// configuration goes through here, or through
-    /// [`secrets_path_from_db`](crate::secrets::secrets_path_from_db) with the
-    /// same [`Self::db_path`], which is what this calls. That function's doc
-    /// says why the database, not `data_dir`, decides the location (#170).
+    /// [`resolve_secrets_location`]: crate::secrets::resolve_secrets_location
+    pub fn secrets_location(&self) -> crate::secrets::SecretsLocation {
+        crate::secrets::resolve_secrets_location(
+            self.configured_secrets_path().as_deref(),
+            Some(&self.db_path()),
+            Some(Path::new(&self.data_dir)),
+        )
+    }
+
+    /// The secrets file this configuration reads and writes:
+    /// [`Self::secrets_location`]'s path.
     pub fn secrets_path(&self) -> PathBuf {
-        crate::secrets::secrets_path_from_db(Some(&self.db_path()))
+        self.secrets_location().path
     }
 
     /// Return the resolved path to the agents-metadata directory under
@@ -882,7 +903,7 @@ pub struct ProviderEntry {
     /// The gateway resolves this value on demand via [`Self::resolve_api_key`]
     /// when building the runtime `LlmClient`. The env var is **not** written
     /// into [`crate::secrets::SecretsStore`] — if you want the key persisted
-    /// in `.alms/secrets.json` (and thus redacted via the store's logging
+    /// in the secrets file (and thus redacted via the store's logging
     /// helpers) run `alms auth set <provider> <key>` separately.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
