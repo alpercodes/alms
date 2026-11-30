@@ -472,10 +472,9 @@ const MAX_EMBEDDED_ENVELOPES: usize = 3;
 ///
 /// Only that one string is kept. The characters [`is_unsafe_in_message`]
 /// rejects (controls, line/paragraph separators, bidi and invisible format
-/// characters) become spaces, surrounding
-/// whitespace is trimmed, and the length is capped at
-/// [`MAX_PROVIDER_MESSAGE_CHARS`] (a trailing `…` marks the cut). An
-/// empty message counts as none.
+/// characters) become spaces, surrounding whitespace is trimmed, and the
+/// length is capped at [`MAX_PROVIDER_MESSAGE_CHARS`] (a trailing `…`
+/// marks the cut). An empty message counts as none.
 fn provider_error_message(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
     let mut message = envelope_message(&value)?.to_string();
@@ -537,7 +536,10 @@ fn envelope_message(value: &serde_json::Value) -> Option<&str> {
 /// invisible format characters that can hide text from a reader while a
 /// model still sees it: tag characters (U+E0000–E007F), zero-width and
 /// joiner characters (U+200B–200D, U+2060–2064, U+FEFF), the Arabic
-/// letter mark (U+061C) and the soft hyphen (U+00AD).
+/// letter mark (U+061C), the soft hyphen (U+00AD), and the remaining
+/// format characters (U+180E, U+206A–206F, U+FFF9–FFFB, U+1BCA0–1BCA3,
+/// U+1D173–1D17A). Variation selectors are kept: U+FE0F is part of
+/// ordinary emoji.
 fn is_unsafe_in_message(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -548,7 +550,12 @@ fn is_unsafe_in_message(c: char) -> bool {
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{2064}'
                 | '\u{2066}'..='\u{2069}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
                 | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E007F}'
         )
 }
@@ -973,7 +980,8 @@ mod tests {
         // Invisible format characters, including tag characters that can
         // smuggle hidden text to a model (Tim's final re-review).
         let message = "a\u{E0041}\u{E007F}b\u{200B}c\u{200D}d\u{200E}e\u{200F}f\u{061C}g\
-                       \u{FEFF}h\u{2060}i\u{2064}j\u{00AD}k";
+                       \u{FEFF}h\u{2060}i\u{2064}j\u{00AD}k\u{180E}l\u{206A}m\u{FFF9}n\
+                       \u{1BCA0}o\u{1D173}p\u{FE0F}q";
         let err = AlmsError::llm_api_error(
             "p",
             400,
@@ -981,7 +989,7 @@ mod tests {
         );
         assert_eq!(
             tool_result_error_string(&err),
-            "LLM request rejected (p, HTTP 400): a  b c d e f g h i j k"
+            "LLM request rejected (p, HTTP 400): a  b c d e f g h i j k l m n o p\u{FE0F}q"
         );
     }
 
