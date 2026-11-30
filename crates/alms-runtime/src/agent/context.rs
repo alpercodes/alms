@@ -669,9 +669,14 @@ impl AgentRuntime {
 
         // For DM sessions, use from_agent metadata to label messages with agent
         // names instead of raw roles (which are all Role::User in DM sessions).
-        // When from_agent matches this agent's name, label as "You ({name})" so
-        // the summarizer preserves self-attribution in the summary.
-        let self_name = self.agent_name.as_deref();
+        //
+        // Every sender gets its bare name, the compacting agent included. The
+        // rolling summary is stored per session (`context_summaries` is keyed
+        // on `session_id`), so both DM participants read the one summary:
+        // labelling the compacting agent's lines "You (name)" wrote that
+        // agent's "you" into text its peer then read as its own. The summary
+        // is kept in third person, and "you" is applied per reader when it is
+        // rendered (`strategies::build_compact`).
         let mut has_agent_labels = false;
 
         let transcript: String = transcript_sources
@@ -684,10 +689,6 @@ impl AgentRuntime {
                     .and_then(|v| v.as_str());
 
                 let role_label: std::borrow::Cow<'_, str> = match from {
-                    Some(sender) if self_name == Some(sender) => {
-                        has_agent_labels = true;
-                        format!("You ({})", sender).into()
-                    }
                     Some(sender) => {
                         has_agent_labels = true;
                         sender.to_string().into()
@@ -1119,6 +1120,44 @@ mod tests {
         // The persisted copy must match the returned one.
         let persisted = session_manager.get_summary(session.id).unwrap();
         assert!(!persisted.text.contains("UNIQUE-MARKER-SENTINEL"));
+    }
+
+    /// Tim's review of #215: the rolling summary is shared by both DM
+    /// participants, so the compacting agent's lines must not reach the
+    /// summarizer as "You (name)". The mock LLM echoes its last user message,
+    /// so the stored summary shows exactly what the summarizer was given.
+    #[tokio::test]
+    async fn a_dm_compaction_labels_every_sender_by_name() {
+        let mut runtime = compact_runtime();
+        runtime.agent_name = Some("alice".into());
+        let session_manager = SessionManager::new(SessionConfig::default());
+        let session = session_manager.get_or_create(runtime.agent_id, "dm:alice:bob");
+
+        let history: Vec<Message> = (0..10)
+            .map(|i| {
+                let mut msg = make_msg(Role::User, &real_turn(i));
+                let from = if i % 2 == 0 { "alice" } else { "bob" };
+                msg.metadata = Some(serde_json::json!({"from_agent": from, "message_type": "dm"}));
+                msg
+            })
+            .collect();
+
+        let result = runtime
+            .maybe_summarize(&session_manager, session.id, &history, empty_summary(), 0)
+            .await
+            .expect("maybe_summarize must succeed");
+
+        assert!(result.messages_covered > 0, "sanity: compaction fired");
+        assert!(
+            result.text.contains("alice: real turn 0") && result.text.contains("bob: real turn 1"),
+            "both senders by name: {:?}",
+            result.text
+        );
+        assert!(
+            !result.text.contains("You ("),
+            "no reader's \"you\" in the shared summary: {:?}",
+            result.text
+        );
     }
 
     /// One compaction against a summarizer that answers with `message` and

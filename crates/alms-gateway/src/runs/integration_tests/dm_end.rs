@@ -473,7 +473,7 @@ async fn an_interrupted_dm_end_still_has_a_transcript() {
         .get_history(receipt.session_id)
         .expect("DM session must exist");
     let transcript =
-        crate::runs::notifications::format_dm_conversation_history(&messages, Some("alice"));
+        crate::runs::notifications::format_dm_conversation_history(&messages, Some("alice")).text;
     assert!(
         !transcript.is_empty(),
         "an interrupted DM still has a transcript, so `conversation_history` \

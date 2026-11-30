@@ -337,6 +337,7 @@ impl ContextBuilder {
                     existing_summary,
                     retain_budget,
                     workspace_root,
+                    perspective_agent,
                 );
             }
             _ => {
@@ -856,6 +857,37 @@ mod tests {
             "summary block must carry the existing_summary text"
         );
         assert_eq!(messages.last().unwrap().role, "user");
+    }
+
+    /// A DM's rolling summary is stored once for both participants, in third
+    /// person. Each reader is told which name in it is its own when it is
+    /// rendered, and a non-DM build gets no such line.
+    #[test]
+    fn a_dm_summary_block_tells_its_reader_which_name_is_theirs() {
+        let builder = ContextBuilder::new(ContextConfig {
+            strategy: "compact".into(),
+            max_input_tokens: 32_000,
+            ..Default::default()
+        });
+        let summary = "alice asked bob for an octopus fact; bob said three hearts.";
+        let block = |reader: Option<&str>| {
+            builder.build_with_perspective("System", &[], "current", Some(summary), reader, None)[1]
+                .content_str()
+                .to_string()
+        };
+
+        let for_alice = block(Some("alice"));
+        assert!(
+            for_alice.contains("(\"alice\" in this summary is you.)"),
+            "{for_alice}"
+        );
+        assert!(for_alice.contains(summary), "{for_alice}");
+        let for_bob = block(Some("bob"));
+        assert!(
+            for_bob.contains("(\"bob\" in this summary is you.)"),
+            "{for_bob}"
+        );
+        assert!(!block(None).contains("is you"));
     }
 
     /// Notification runs (DM-ended, subagent completion) on user-facing

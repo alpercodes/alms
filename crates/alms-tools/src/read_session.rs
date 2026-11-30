@@ -313,15 +313,20 @@ impl Tool for ReadSessionTool {
         // Say what `from: "you"` means: the caller may not remember writing
         // those turns, because a different run did.
         if is_dm {
+            let peer = self_name.and_then(|name| alms_core::dm_peer(&session.context_id, name));
+            let same_conversation = match peer {
+                Some(peer) => {
+                    format!(" read_messages(from: \"{peer}\") returns the same conversation.")
+                }
+                None => String::new(),
+            };
             let note = match self_name {
                 Some(name) => format!(
                     "This is a DM session. Messages with \"from\": \"you\" are yours: you, \
-                     {name}, wrote them, most of them in separate DM runs outside this chat. \
-                     read_messages shows the same conversation by peer name."
+                     {name}, wrote them, most of them in separate DM runs outside this \
+                     session.{same_conversation}"
                 ),
-                None => "This is a DM session. read_messages shows the same conversation \
-                         by peer name."
-                    .to_string(),
+                None => "This is a DM session.".to_string(),
             };
             result["note"] = Value::String(note);
         }
@@ -827,8 +832,12 @@ mod tests {
             "the note says whose turns \"you\" marks; got: {note}"
         );
         assert!(
-            note.contains("separate DM runs"),
+            note.contains("separate DM runs outside this session"),
             "and why the reader may not remember them; got: {note}"
+        );
+        assert!(
+            note.contains("read_messages(from: \"bob\") returns the same conversation."),
+            "{note}"
         );
     }
 

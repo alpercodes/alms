@@ -1938,11 +1938,14 @@ const DM_ENDED_NO_HISTORY_TEMPLATE: &str =
 ///   to `from_name`. Uses self-appropriate "Your DM conversation with
 ///   {from_name} has ended" phrasing instead.
 ///
-/// `reader_name` is the agent the notification is for. When it is known and
-/// the transcript is inlined, the prompt says which lines are the reader's:
-/// [`format_dm_conversation_history`] labels them `You ({reader_name})`, and
-/// without the explanation the reader can mistake its own DM-run replies for
-/// someone else's.
+/// `reader_name` is the agent the notification is for, passed only when the
+/// inlined transcript marks at least one line as the reader's
+/// ([`DmTranscript::has_reader_lines`]). The prompt then says which lines are
+/// the reader's: [`format_dm_conversation_history`] labels them
+/// `You ({reader_name})`, and without the explanation the reader can mistake
+/// its own DM-run replies for someone else's. With no such line, a note about
+/// "your replies" would describe replies that aren't there, so the caller
+/// passes `None`.
 pub(super) fn format_dm_ended_notification(
     from_name: &str,
     reason: ConversationEndReason,
@@ -1997,32 +2000,71 @@ pub(super) fn format_dm_ended_notification(
         }
     };
 
+    // Every template is filled in one pass (`fill_template`): a value is
+    // never scanned for placeholders, so a `{history}` inside the reason
+    // text, or any placeholder a peer typed into the transcript, stays as
+    // written.
     match conversation_history {
         Some(history) if !history.is_empty() => {
             let own_turns_note = reader_name
                 .map(|name| {
                     format!(
                         "\n\n{}",
-                        DM_ENDED_OWN_TURNS_NOTE.replace("{self_name}", name)
+                        fill_template(DM_ENDED_OWN_TURNS_NOTE, &[("self_name", name)])
                     )
                 })
                 .unwrap_or_default();
-            // The note goes in first: `reason` and `history` carry text other
-            // agents and providers wrote, which must not be scanned for
-            // placeholders.
-            DM_ENDED_WITH_HISTORY_TEMPLATE
-                .replace("{own_turns_note}", &own_turns_note)
-                .replace("{reason}", &reason_text)
-                .replace("{history}", history)
+            fill_template(
+                DM_ENDED_WITH_HISTORY_TEMPLATE,
+                &[
+                    ("own_turns_note", &own_turns_note),
+                    ("reason", &reason_text),
+                    ("history", history),
+                ],
+            )
         }
         _ => {
             // Fallback: no history available (session already cleaned up,
             // or error reading it). Point the agent at read_messages.
-            DM_ENDED_NO_HISTORY_TEMPLATE
-                .replace("{reason}", &reason_text)
-                .replace("{from}", from_name)
+            fill_template(
+                DM_ENDED_NO_HISTORY_TEMPLATE,
+                &[("reason", &reason_text), ("from", from_name)],
+            )
         }
     }
+}
+
+/// Replace each `{name}` in `template` with its value from `values`, in a
+/// single pass over the template. Inserted values are never scanned, so a
+/// value that contains a placeholder name is kept verbatim, whatever order
+/// the placeholders appear in. Braces that are not a known placeholder are
+/// copied as they are.
+fn fill_template(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let tail = &rest[open..];
+        let hit = values.iter().find_map(|(name, value)| {
+            let key_len = name.len() + 2;
+            (tail.len() >= key_len
+                && tail.as_bytes()[key_len - 1] == b'}'
+                && &tail[1..key_len - 1] == *name)
+                .then_some((key_len, *value))
+        });
+        match hit {
+            Some((key_len, value)) => {
+                out.push_str(value);
+                rest = &tail[key_len..];
+            }
+            None => {
+                out.push('{');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Format a DM session's messages into a human-readable conversation
@@ -2037,13 +2079,14 @@ pub(super) fn format_dm_ended_notification(
 /// ```
 ///
 /// `reader_name` is the agent the transcript is shown to. Its own lines are
-/// labelled `You ({reader_name})` instead of the bare name: the "You ({name})"
-/// label the compaction summarizer already uses for DM transcripts, and the
+/// labelled `You ({reader_name})` instead of the bare name: the
 /// transcript-side counterpart of the role flip in
 /// `alms_runtime::context::perspective` (both match on `from_agent`). Most of
 /// an agent's DM turns are written by system-triggered DM runs, not by the
 /// run reading the transcript, so a bare `Tester:` reads to Tester as
-/// somebody else.
+/// somebody else. The label is applied here, per reader, because the
+/// transcript is rendered for one agent; nothing stored is shared with the
+/// peer.
 ///
 /// The output is truncated to [`DM_HISTORY_MAX_CHARS`] characters. When
 /// truncation is needed, the oldest messages are dropped and a leading
@@ -2051,9 +2094,11 @@ pub(super) fn format_dm_ended_notification(
 pub(super) fn format_dm_conversation_history(
     messages: &[alms_session::Message],
     reader_name: Option<&str>,
-) -> String {
-    // Collect renderable lines (only text messages with content).
+) -> DmTranscript {
+    // Collect renderable lines (only text messages with content), each with
+    // whether it is the reader's.
     let mut lines: Vec<String> = Vec::new();
+    let mut reader_line: Vec<bool> = Vec::new();
 
     for msg in messages {
         // Use the centralised filter from alms-tools to skip non-text,
@@ -2083,21 +2128,26 @@ pub(super) fn format_dm_conversation_history(
             });
 
         let ts = msg.timestamp.0.format("%H:%M");
-        if reader_name.is_some_and(|reader| reader == sender) {
+        let is_reader = reader_name.is_some_and(|reader| reader == sender);
+        if is_reader {
             lines.push(format!("[{ts}] You ({sender}): {text}"));
         } else {
             lines.push(format!("[{ts}] {sender}: {text}"));
         }
+        reader_line.push(is_reader);
     }
 
     if lines.is_empty() {
-        return String::new();
+        return DmTranscript::default();
     }
 
     // Build the full transcript and truncate from the front if needed.
     let full = lines.join("\n");
     if full.len() <= DM_HISTORY_MAX_CHARS {
-        return full;
+        return DmTranscript {
+            text: full,
+            has_reader_lines: reader_line.contains(&true),
+        };
     }
 
     // Walk from the end to find how many lines fit within the budget,
@@ -2118,10 +2168,25 @@ pub(super) fn format_dm_conversation_history(
 
     let omitted = included_start;
     let truncated_lines = &lines[included_start..];
-    format!(
-        "[{omitted} earlier message(s) omitted]\n{}",
-        truncated_lines.join("\n")
-    )
+    DmTranscript {
+        text: format!(
+            "[{omitted} earlier message(s) omitted]\n{}",
+            truncated_lines.join("\n")
+        ),
+        // Only lines that survived the cut count: a reader whose only line
+        // was dropped has no `You (...)` line to explain.
+        has_reader_lines: reader_line[included_start..].contains(&true),
+    }
+}
+
+/// A DM transcript rendered for one reader by
+/// [`format_dm_conversation_history`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct DmTranscript {
+    /// The transcript, empty when the session has no conversational lines.
+    pub(super) text: String,
+    /// Whether any line in `text` is labelled as the reader's own.
+    pub(super) has_reader_lines: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -2148,7 +2213,7 @@ pub(super) fn format_dm_conversation_history(
 /// pin both shapes (`test_initiator_gets_self_notification_when_ending_dm`
 /// and its depth-exceeded / ignore siblings); and the #1198 episode lookup in
 /// `run_trigger_loop` already depends on it — `SessionId::deterministic_dm(
-/// from_name, peer_name_resolved)` resolves the right DM session on both
+/// from_name, reader_name)` resolves the right DM session on both
 /// shapes only because `from_name` is always the other party.
 ///
 /// The signature carries a fourth: taking only the source, this function
@@ -2779,9 +2844,10 @@ pub(crate) async fn run_trigger_loop(
                 self_notification,
                 ..
             } => {
-                // Resolve the peer (notification recipient) name for SSE
-                // events and DM context reconstruction.
-                let peer_name_resolved = state
+                // Resolve the recipient's own name: the agent this
+                // notification is for, and so the reader of its transcript.
+                // Used for SSE events and DM context reconstruction too.
+                let reader_name = state
                     .session_manager
                     .store()
                     .and_then(|store| store.load_agent_by_id(agent_id).ok())
@@ -2797,13 +2863,13 @@ pub(crate) async fn run_trigger_loop(
                 // here instead, since the ConversationEnded trigger
                 // carries all the information we need.
                 if matches!(reason, ConversationEndReason::DepthExceeded) {
-                    if let Some(ref peer_name) = peer_name_resolved {
-                        let dm_context = alms_core::dm_context_id(from_name, peer_name);
-                        let dm_session_id = SessionId::deterministic_dm(from_name, peer_name);
+                    if let Some(ref reader) = reader_name {
+                        let dm_context = alms_core::dm_context_id(from_name, reader);
+                        let dm_session_id = SessionId::deterministic_dm(from_name, reader);
 
                         info!(
                             from = %from_name,
-                            peer = %peer_name,
+                            recipient = %reader,
                             dm_session = %dm_session_id.0,
                             "Emitting dm_conversation_ended SSE for depth-exceeded"
                         );
@@ -2819,7 +2885,7 @@ pub(crate) async fn run_trigger_loop(
                                 SseEventData::dm_conversation_ended(
                                     dm_session_id,
                                     from_name,
-                                    peer_name,
+                                    reader,
                                     &reason.to_string(),
                                     &dm_context,
                                 ),
@@ -2848,9 +2914,9 @@ pub(crate) async fn run_trigger_loop(
                 // there too, still unconditionally.
                 {
                     let reason_str = reason.to_string();
-                    let dm_context = peer_name_resolved
+                    let dm_context = reader_name
                         .as_ref()
-                        .map(|peer_name| alms_core::dm_context_id(from_name, peer_name))
+                        .map(|reader| alms_core::dm_context_id(from_name, reader))
                         .unwrap_or_default();
                     dm_ended_webchat = Some((
                         from_name.clone(),
@@ -2866,16 +2932,15 @@ pub(crate) async fn run_trigger_loop(
                 // the notification includes the full transcript. This saves
                 // the agent an LLM round-trip that would otherwise be spent
                 // calling read_messages.
-                // `peer_name_resolved` is the RECIPIENT's own name, i.e. the
+                // `reader_name` is the RECIPIENT's own name, i.e. the
                 // agent reading this transcript, so its lines are marked as its
                 // own.
-                let conversation_history = peer_name_resolved.as_ref().and_then(|peer_name| {
-                    let dm_session_id = SessionId::deterministic_dm(from_name, peer_name);
+                let conversation_history = reader_name.as_ref().and_then(|reader| {
+                    let dm_session_id = SessionId::deterministic_dm(from_name, reader);
                     match state.session_manager.get_history(dm_session_id) {
                         Ok(messages) => {
-                            let formatted =
-                                format_dm_conversation_history(&messages, Some(peer_name));
-                            if formatted.is_empty() {
+                            let formatted = format_dm_conversation_history(&messages, Some(reader));
+                            if formatted.text.is_empty() {
                                 None
                             } else {
                                 Some(formatted)
@@ -2906,10 +2971,10 @@ pub(crate) async fn run_trigger_loop(
                 // DM session (the deterministic session id means two jobs
                 // of the same agent can await the same conversation) — one
                 // continuation run is enqueued per resolved episode.
-                let episode_routes = peer_name_resolved
+                let episode_routes = reader_name
                     .as_ref()
-                    .map(|peer_name| {
-                        let dm_session_id = SessionId::deterministic_dm(from_name, peer_name);
+                    .map(|reader| {
+                        let dm_session_id = SessionId::deterministic_dm(from_name, reader);
                         state.job_episodes.resolve_dm(dm_session_id, agent_id)
                     })
                     .unwrap_or_default();
@@ -2926,9 +2991,14 @@ pub(crate) async fn run_trigger_loop(
                     format_dm_ended_notification(
                         from_name,
                         reason.clone(),
-                        conversation_history.as_deref(),
+                        conversation_history.as_ref().map(|t| t.text.as_str()),
                         *self_notification,
-                        peer_name_resolved.as_deref(),
+                        // Only when a line is actually marked as the reader's.
+                        reader_name.as_deref().filter(|_| {
+                            conversation_history
+                                .as_ref()
+                                .is_some_and(|t| t.has_reader_lines)
+                        }),
                     ),
                     None,
                     episode_routes,

@@ -1334,10 +1334,11 @@ mod tests {
             dm("Tester", "And nine brains, right?"),
         ];
         let history = format_dm_conversation_history(&messages, Some("Tester"));
+        assert!(history.has_reader_lines);
         let msg = format_dm_ended_notification(
             "Buddy",
             ConversationEndReason::Ignored,
-            Some(&history),
+            Some(&history.text),
             true,
             Some("Tester"),
         );
@@ -1357,7 +1358,7 @@ mod tests {
         );
         assert!(
             msg.contains("Lines marked \"You (Tester)\" are yours")
-                && msg.contains("separate DM runs outside this chat"),
+                && msg.contains("separate DM runs outside this session"),
             "the prompt explains the label and where those turns came from; got: {msg}"
         );
         assert!(
@@ -1366,22 +1367,80 @@ mod tests {
         );
     }
 
-    /// The note is filled in before the transcript, so a transcript that
-    /// happens to contain a placeholder name is left as written.
+    /// The templates are filled in one pass, so no inserted value is
+    /// scanned for placeholders: not the peer-written transcript, whatever
+    /// placeholder names it contains, and not the reason, which is filled
+    /// before the transcript in the template and here carries `{history}`.
     #[test]
     fn test_dm_ended_notification_does_not_expand_placeholders_in_history() {
-        let history = "[10:00] Buddy: literally {own_turns_note} and {self_name}";
+        let history = "[10:00] Buddy: literally {own_turns_note} {reason} {history} {self_name}";
         let msg = format_dm_ended_notification(
             "Buddy",
-            ConversationEndReason::Ignored,
+            ConversationEndReason::Errored {
+                message: "provider said {history} and {own_turns_note}".into(),
+                interrupted: false,
+            },
             Some(history),
             false,
             Some("Tester"),
         );
         assert!(
-            msg.contains("literally {own_turns_note} and {self_name}"),
+            msg.contains("literally {own_turns_note} {reason} {history} {self_name}"),
             "peer-written text is not a template; got: {msg}"
         );
+        assert!(
+            msg.contains("provider said {history} and {own_turns_note}"),
+            "the reason is not a template either; got: {msg}"
+        );
+        assert_eq!(
+            msg.matches("literally").count(),
+            1,
+            "the transcript went in exactly once; got: {msg}"
+        );
+        let no_history = format_dm_ended_notification(
+            "Buddy",
+            ConversationEndReason::Errored {
+                message: "odd {from} text".into(),
+                interrupted: false,
+            },
+            None,
+            false,
+            None,
+        );
+        assert!(no_history.contains("odd {from} text"), "{no_history}");
+    }
+
+    /// The note talks about "your replies", so it goes in only when a line
+    /// is actually marked as the reader's: not for a reader that ended the
+    /// DM without ever replying, and not when truncation dropped its only
+    /// line.
+    #[test]
+    fn test_dm_ended_own_turns_note_needs_a_marked_line() {
+        use alms_session::{Content, Message, Role};
+
+        let dm = |from: &str, text: String| Message {
+            id: uuid::Uuid::new_v4().to_string(),
+            role: Role::User,
+            content: Content::Text(text),
+            timestamp: alms_core::Timestamp::now(),
+            metadata: Some(serde_json::json!({"from_agent": from, "message_type": "dm"})),
+        };
+
+        let only_peer = vec![dm("Buddy", "hello?".into())];
+        assert!(!format_dm_conversation_history(&only_peer, Some("Tester")).has_reader_lines);
+
+        let mut cut = vec![dm("Tester", "my only line".into())];
+        cut.extend((0..200).map(|i| dm("Buddy", format!("peer line {i} {}", "x".repeat(40)))));
+        let transcript = format_dm_conversation_history(&cut, Some("Tester"));
+        assert!(transcript.text.contains("earlier message(s) omitted"));
+        assert!(!transcript.text.contains("my only line"));
+        assert!(
+            !transcript.has_reader_lines,
+            "the reader's only line was cut, so nothing is marked"
+        );
+
+        let kept = vec![dm("Buddy", "hi".into()), dm("Tester", "hey".into())];
+        assert!(format_dm_conversation_history(&kept, Some("Tester")).has_reader_lines);
     }
 
     #[test]
@@ -1484,7 +1543,7 @@ mod tests {
             },
         ];
 
-        let result = format_dm_conversation_history(&messages, None);
+        let result = format_dm_conversation_history(&messages, None).text;
         assert!(
             result.contains("alice: Hello from alice"),
             "should include alice's message with sender label"
@@ -1536,7 +1595,7 @@ mod tests {
             },
         ];
 
-        let result = format_dm_conversation_history(&messages, None);
+        let result = format_dm_conversation_history(&messages, None).text;
         assert!(
             result.contains("Real message"),
             "should include the real message"
@@ -1551,7 +1610,7 @@ mod tests {
 
     #[test]
     fn test_format_dm_history_empty_session() {
-        let result = format_dm_conversation_history(&[], None);
+        let result = format_dm_conversation_history(&[], None).text;
         assert!(
             result.is_empty(),
             "empty session should produce empty string"
@@ -1573,7 +1632,7 @@ mod tests {
             })
             .collect();
 
-        let result = format_dm_conversation_history(&messages, None);
+        let result = format_dm_conversation_history(&messages, None).text;
         assert!(
             result.len() <= DM_HISTORY_MAX_CHARS,
             "truncated output should be within budget (got {} chars, max {})",
