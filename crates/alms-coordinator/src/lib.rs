@@ -1434,7 +1434,15 @@ async fn run_subagent(
                             error = %e,
                             "Subagent run failed"
                         );
-                        let err_text = e.to_string();
+                        // `err_text` feeds the subagent's run record, its own
+                        // session's live `run_error`, and the background
+                        // completion notification — user-facing surfaces, so
+                        // an `LlmApiError`'s raw provider body is redacted to
+                        // the same label the persisted `[Run failed: …]`
+                        // bubble carries. The parent's `invoke_agent` tool
+                        // result still gets the full typed error via
+                        // `typed_error` below (#920).
+                        let err_text = alms_core::audit_error_string(&e);
                         (
                             TaskStatus::Failed,
                             serde_json::json!({"error": err_text}),
@@ -5310,6 +5318,63 @@ mod tests {
             message.contains("removed-provider") && message.contains("not configured"),
             "got: {message}"
         );
+    }
+
+    /// A subagent's provider rejection reaches its user-facing surfaces — the
+    /// task result's `error` (run record, own-session `run_error`, background
+    /// completion notification) — as the redacted label, never the raw body,
+    /// which can carry the operator's account id. The typed error the parent's
+    /// `invoke_agent` result is built from keeps the full triple (#920).
+    #[tokio::test]
+    async fn test_subagent_provider_rejection_redacts_task_result_error() {
+        const BODY: &str = r#"{"error":{"message":"m is not a valid model ID","code":400},"user_id":"user_2dTsecretAccount"}"#;
+        let llm_server = ScriptedLlm::always(Canned::json(400, BODY)).await;
+        let llm = LlmClient::new(LlmConfig {
+            base_url: llm_server.base_url(),
+            api_key: "dummy-key".to_string(),
+            provider: "openrouter".to_string(),
+            default_model: "test-model".to_string(),
+            timeout_secs: 5,
+            stream_chunk_timeout_secs: 5,
+            ..LlmConfig::default()
+        })
+        .unwrap();
+        let session_manager = Arc::new(SessionManager::new(alms_session::SessionConfig::default()));
+        let coord = Coordinator::new(session_manager, llm);
+        let request = SubagentRequest {
+            task: "anything".to_string(),
+            parent_session: test_session_id(),
+            parent_agent_id: test_parent_agent_id(),
+            parent_run_id: None,
+            subagent_name: None,
+            parent_tool_invocation_id: None,
+        };
+        let (task_id, _) = coord
+            .spawn_subagent(request, None, false, None)
+            .await
+            .expect("spawn_subagent should succeed");
+        let error_rx = coord.take_error_rx(task_id).expect("error receiver");
+        let result_rx = coord.take_result_rx(task_id).expect("result receiver");
+
+        let typed = error_rx.await.expect("a failed run sends its typed error");
+        let result = result_rx.await.expect("the task reports a result");
+        assert_eq!(result.status, TaskStatus::Failed);
+        assert_eq!(
+            result.result["error"].as_str(),
+            Some("LLM request rejected"),
+            "task result error: {:?}",
+            result.result
+        );
+        assert!(
+            !result.result.to_string().contains("user_2dT"),
+            "{:?}",
+            result.result
+        );
+        assert!(
+            typed.to_string().contains("not a valid model ID"),
+            "the parent's typed error keeps the body (#920): {typed}"
+        );
+        assert!(llm_server.calls() >= 1, "the scripted provider was called");
     }
 
     #[tokio::test]

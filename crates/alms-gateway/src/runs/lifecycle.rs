@@ -11,7 +11,7 @@ use crate::session_queue::AdmissionError;
 use crate::sse::SseEventData;
 use alms_core::{
     AgentId, AlmsError, CreateRunRequest, CreateRunResponse, Run, RunId, RunInput, RunStatus,
-    SessionId, classify_session_type, sanitize_error_for_session,
+    SessionId, audit_error_string, classify_session_type, sanitize_error_for_session,
 };
 use alms_runtime::RuntimeEvent;
 use alms_tools::message_sender::ConversationEndReason;
@@ -3340,7 +3340,15 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
             // duplicate terminal SSE event. `handle_dm_run_failure` below
             // remains UNCONDITIONAL per #1050 design (see the `Cancelled`
             // arm above for the rationale).
-            let mut failure_message = source.to_string();
+            //
+            // The run record and the live `run_error` take the same redacted
+            // text as the persisted `[Run failed: …]` bubble: an
+            // `LlmApiError`'s `Display` embeds the provider's raw response
+            // body (which can carry account identifiers such as
+            // OpenRouter's `user_id`), so it goes through
+            // `audit_error_string`. The raw body stays in the gateway log
+            // (`error!` below and at the `llm_client` emission site).
+            let mut failure_message = audit_error_string(&source);
             let (failed_transitioned, emit_failure, persistence_failed) = match state
                 .run_manager
                 .try_mark_run_as_failed(run_id, failure_message.clone())
@@ -3405,8 +3413,17 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
                 // #1258: `interrupted: true` — the run died mid-turn, so
                 // whatever this DM turn was going to produce does not exist.
                 ConversationEndReason::Errored {
+                    // Classified from the unredacted text, as before the
+                    // run-record redaction: `truncate_error_for_peer`
+                    // sanitises it, and the raw `Display` still carries the
+                    // status the label is picked from (e.g. 429 → rate
+                    // limit), which the redacted label may not.
                     message: truncate_error_for_peer(&alms_core::AlmsError::Runtime(
-                        failure_message.clone(),
+                        if persistence_failed {
+                            failure_message.clone()
+                        } else {
+                            source.to_string()
+                        },
                     )),
                     interrupted: true,
                 },
@@ -3461,7 +3478,9 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
             // non-Cancelled error into `FailedWithToolCalls`), but is
             // kept defensively for synthetic test inputs and
             // direct-runtime-bypass paths.
-            let mut failure_message = e.to_string();
+            //
+            // Redacted the same way as the `FailedWithToolCalls` arm.
+            let mut failure_message = audit_error_string(&e);
             let (failed_transitioned, emit_failure, persistence_failed) = match state
                 .run_manager
                 .try_mark_run_as_failed(run_id, failure_message.clone())
@@ -3507,8 +3526,17 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
                 // #1258: `interrupted: true` — the run died mid-turn, so
                 // whatever this DM turn was going to produce does not exist.
                 ConversationEndReason::Errored {
+                    // Classified from the unredacted text, as before the
+                    // run-record redaction: `truncate_error_for_peer`
+                    // sanitises it, and the raw `Display` still carries the
+                    // status the label is picked from (e.g. 429 → rate
+                    // limit), which the redacted label may not.
                     message: truncate_error_for_peer(&alms_core::AlmsError::Runtime(
-                        failure_message.clone(),
+                        if persistence_failed {
+                            failure_message.clone()
+                        } else {
+                            e.to_string()
+                        },
                     )),
                     interrupted: true,
                 },

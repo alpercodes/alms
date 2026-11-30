@@ -237,6 +237,14 @@ fn normalise_provider_label(raw: String) -> String {
 /// that previously matched the raw provider body for `LlmApiError`
 /// audit rows now match the category label instead.
 ///
+/// The gateway uses it for the same reason on the surfaces a client reads
+/// live: a failed run's `run_error` SSE event and run record, and a
+/// subagent's task-result error (its run record, its own session's
+/// `run_error`, the background completion notification). Those then match
+/// the persisted `[Run failed: …]` bubble instead of showing the raw body
+/// until a reload. The parent's `invoke_agent` tool result is the one
+/// deliberate exception — it gets the typed error unchanged (#920).
+///
 /// If a future variant grows a sensitive-payload field (e.g. a hypothetical
 /// `ProviderRateLimitError { body }`), add it to the dispatch here and to
 /// [`sanitize_error_for_session`] in lockstep so both the audit and

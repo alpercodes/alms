@@ -435,6 +435,21 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   Grep queries on `Subagent LLM` need updating; the `AlmsError` variant is renamed
   `SubagentLlmError` → `LlmApiError`.
 
+- **A failed LLM call no longer shows the provider's raw response body live.** The live
+  `run_error` SSE message and the run record's `error` (`GET /runs/{id}`, job completion
+  cards) carried `LLM error (openrouter 400): {…}`, the provider's JSON verbatim. OpenRouter
+  includes your account's `user_id` in it, and other providers can echo prompt fragments.
+  A reload already showed the redacted `[Run failed: LLM request rejected]`. Both live
+  surfaces now carry that same label (`LLM request rejected`, `LLM rate limit exceeded`,
+  `LLM server error`, or the 401/403 key hint above), so the chat reads the same before and
+  after a reload. A failed subagent's run record, its own session's `run_error`, and a
+  background subagent's completion notification are redacted the same way. The parent's
+  `invoke_agent` tool result still carries the full error, so the parent agent can act on
+  it, as before (#920). The body is still logged by the gateway at `error` level; read the
+  log to see why a provider rejected a request. The `run_error` `code` for a 5xx whose body
+  mentioned a timeout is now `INTERNAL` rather than `TIMEOUT`, which matches its status.
+  Grep or alert rules that matched provider text in a run's `error` need updating.
+
 ### CLI
 
 - `alms dashboard` checks that the gateway answers `/health` before opening a browser.
