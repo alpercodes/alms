@@ -118,7 +118,7 @@ Summary generation modes (controlled by `run_summary_mode`):
 
 The episodic token budget (`run_summary_budget`, default: 2000) is hard-capped at 15% of `max_input_tokens` and subtracted from the total context budget so episodic content never starves the current conversation.
 
-A DM session is the exception to "one summary per run". Every DM bounce is a run, so the gateway's `DmSummaryDebouncer` (`crates/alms-gateway/src/runs/summary_debounce.rs`) collects a DM's runs for each participant's summary row and summarises them in one call after 10s of quiet (60s at most), keeping every turn. Each row has one worker, so its upserts never race each other.
+A DM session is the exception to "one summary per run". Every DM bounce is a run, so the gateway's `DmSummaryDebouncer` (`crates/alms-gateway/src/runs/summary_debounce.rs`) collects a DM's runs for each participant's summary row and summarises them in one call after 15s of quiet (60s at most). The turns reach the summarizer in order, each message with its reply; a batch too long for the prompt budget keeps its newest turns and says how many older ones it left out. The summary settings and key are resolved when the call is made. Each row has one worker, so its upserts never race each other. Pending turns survive a graceful shutdown (it writes them at once) but not a crash.
 
 ```
 [Run completes successfully]

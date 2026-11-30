@@ -1188,15 +1188,101 @@ fn build_summary_client(
     switched
 }
 
-/// Pass a post-run summary's outcome on to the session's summary state. A
-/// summary that made no LLM call says nothing about the provider, so it leaves
-/// that state alone.
+/// What a run's episodic summary is sent with: the summary mode, model,
+/// token cap and client, from the agent's resolved configuration.
+pub(super) struct SummarySettings {
+    pub(super) mode: alms_core::config::RunSummaryMode,
+    pub(super) max_tokens: u32,
+    pub(super) model: Option<String>,
+    pub(super) client: alms_runtime::LlmClient,
+}
+
+/// [`SummarySettings`] for a run whose resolved configuration is
+/// `agent_config` and whose LLM client is `llm`.
+///
+/// C1 fix: when `summary_model` is None the summary falls back to the
+/// agent's configured model, not the server default.
+///
+/// #871 leak guard (mirror of #860/#861 on the summary path): when
+/// `summary_provider` is configured AND `summary_model` is None, the agent's
+/// model name belongs to the AGENT's provider, not the summary provider.
+/// Falling back to it would leak the agent's model slug onto the summary
+/// provider's wire and produce a confusing 404. `None` is passed through
+/// instead, so the summary falls back to the client's `default_model()`,
+/// which `build_summary_client` clears to "" so the wire fails fast with a
+/// clean missing-model error.
+///
+/// S6 / #866: the client is the agent's own (its provider, base URL and
+/// key), re-targeted at `summary_provider` when one is configured.
+pub(super) fn summary_settings(
+    agent_config: &alms_runtime::AgentConfig,
+    llm: &alms_runtime::LlmClient,
+    secrets: &alms_core::secrets::SecretsStore,
+    agent_id: AgentId,
+) -> SummarySettings {
+    let context = &agent_config.context_config;
+    let model = if context.summary_provider.is_some() {
+        // Dedicated summary provider: only an explicit summary_model.
+        context.summary_model.clone()
+    } else {
+        // Agent and summary share a wire, so the agent's resolved model is
+        // a safe fallback (pre-#871 behaviour).
+        context
+            .summary_model
+            .clone()
+            .or_else(|| Some(llm.default_model().to_string()))
+    };
+    SummarySettings {
+        mode: context.run_summary_mode.clone(),
+        max_tokens: context.summary_max_tokens,
+        model,
+        client: build_summary_client(
+            llm,
+            context.summary_provider.as_deref(),
+            context.summary_model.as_deref(),
+            secrets,
+            agent_id,
+        ),
+    }
+}
+
+/// [`SummarySettings`] for `agent_id` from the live configuration, resolved
+/// the way a run starting now resolves its own: the current server default,
+/// the agent's record and the secrets store as they are now.
+///
+/// For a summary sent after its run has ended (a DM batch,
+/// [`super::summary_debounce`]): a key removed with
+/// `DELETE /auth/keys/{provider}`, or a summary setting changed, since the
+/// run started applies to it as it does to the next run.
+pub(super) fn current_summary_settings(
+    state: &AppState,
+    agent_id: AgentId,
+) -> Result<SummarySettings, ResolveAgentConfigError> {
+    let base_agent_config = state.agent_config.read().clone();
+    let server_llm = state.llm.read().clone();
+    let secrets = state.secrets.read();
+    let resolved = resolve_agent_config(
+        agent_id,
+        &state.session_manager,
+        &base_agent_config,
+        &server_llm,
+        Some(&secrets),
+    )?;
+    Ok(summary_settings(
+        &resolved.agent_config,
+        &resolved.llm,
+        &secrets,
+        agent_id,
+    ))
+}
+
 /// Start the episodic summary for a completed run, off the run's path.
 ///
 /// A DM session's request goes to [`AppState::dm_summaries`], which folds a
-/// burst of bounces into one call per summary row (see
-/// [`super::summary_debounce`]). Every other session summarises each run as
-/// it completes.
+/// burst of bounces into one call per summary row and resolves the summary
+/// settings when that call is made (see [`super::summary_debounce`]); `llm`
+/// is not used for it. Every other session summarises each run as it
+/// completes, with `llm`.
 ///
 /// Tracked as in-flight either way (S4), so graceful shutdown waits for it.
 pub(super) fn spawn_run_summary(
@@ -1204,18 +1290,12 @@ pub(super) fn spawn_run_summary(
     llm: alms_runtime::LlmClient,
     req: alms_runtime::episodic::PersistSummaryRequest,
 ) {
-    let session_manager = state.session_manager.clone();
-    let run_manager = state.run_manager.clone();
     if req.context_id.starts_with("dm:") {
-        state.dm_summaries.submit(
-            session_manager,
-            run_manager,
-            state.shutdown_token.clone(),
-            llm,
-            req,
-        );
+        state.dm_summaries.submit(state, req);
         return;
     }
+    let session_manager = state.session_manager.clone();
+    let run_manager = state.run_manager.clone();
     let (session_id, agent_id) = (req.session_id, req.agent_id);
     run_manager.track_in_flight();
     tokio::spawn(async move {
@@ -1226,6 +1306,9 @@ pub(super) fn spawn_run_summary(
     });
 }
 
+/// Pass a post-run summary's outcome on to the session's summary state. A
+/// summary that made no LLM call says nothing about the provider, so it leaves
+/// that state alone.
 pub(super) fn report_summary_outcome(
     run_manager: &crate::server::RunManager,
     session_id: SessionId,
@@ -2095,61 +2178,16 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
     let invoke_agent_fwd: std::sync::Arc<dyn alms_tools::EventForwarder> =
         std::sync::Arc::new(RuntimeEventForwarder::new(runtime_tx.clone()));
 
-    // Capture summary config before agent_config and llm are consumed.
-    // C1 fix: resolve the summary model *from the per-agent LLM client* so
-    // that when `summary_model` is None we fall back to the agent's configured
-    // model, not the server default.  After this line `llm` is consumed by
-    // `AgentRuntime::new` and no longer available.
-    //
-    // #871 leak guard (mirror of #860/#861 on the summary path): when
-    // `summary_provider` is configured AND `summary_model` is None, the
-    // agent's model name belongs to the AGENT's provider, not the summary
-    // provider. Falling back to it would leak the agent's model slug onto
-    // the summary provider's wire and produce a confusing 404 (the symptom
-    // #861 was meant to prevent, on the summary task this time). Pass `None`
-    // through to `generate_and_persist_summary` instead so it falls back to
-    // `llm_for_summary.default_model()` — which the leak guard below clears
-    // to "" so the wire fails fast with a clean missing-model error.
-    let run_summary_mode = agent_config.context_config.run_summary_mode.clone();
-    let summary_max_tokens = agent_config.context_config.summary_max_tokens;
-    let summary_provider_cfg = agent_config.context_config.summary_provider.clone();
-    let summary_model_cfg = agent_config.context_config.summary_model.clone();
-    let summary_model_resolved = if summary_provider_cfg.is_some() {
-        // Dedicated summary provider: only use an explicit summary_model.
-        // Never inherit the agent's resolved model — it belongs to a
-        // different provider's namespace. None falls through to the
-        // summary client's default_model in `generate_session_summary`,
-        // which the leak guard below has already cleared to "".
-        summary_model_cfg.clone()
-    } else {
-        // No provider switch: agent and summary share a wire, so the
-        // agent's resolved model is a safe fallback (pre-#871 behaviour).
-        summary_model_cfg
-            .clone()
-            .or_else(|| Some(llm.default_model().to_string()))
-    };
-
-    // S6 fix: clone the per-agent resolved LLM client *before* AgentRuntime::new
-    // consumes it.  The summary task needs the agent's provider/base_url/api_key,
-    // not the server-default `state.llm`.
-    //
-    // #866: when `summary_provider` is configured, re-target the summary
-    // client at that provider via `with_provider_and_secrets`. This lets the
-    // summary task hit a different provider than the agent (e.g. agent on
-    // Anthropic, summary on OpenRouter). When `summary_provider` is None the
-    // client is byte-identical to the agent's `llm`, preserving pre-#866
-    // behaviour.
-    //
-    // The construction logic (including the #871 leak guard) lives in
-    // `build_summary_client` so it can be unit-tested without spinning up a
-    // full AppState. Here we just borrow `state.secrets` and forward it.
-    let llm_for_summary = build_summary_client(
-        &llm,
-        summary_provider_cfg.as_deref(),
-        summary_model_cfg.as_deref(),
-        &state.secrets.read(),
-        agent_id,
-    );
+    // Capture summary settings before agent_config and llm are consumed by
+    // `AgentRuntime::new`. See `summary_settings` for how the model and the
+    // client are chosen (C1, #866, #871).
+    let has_summary_provider = agent_config.context_config.summary_provider.is_some();
+    let SummarySettings {
+        mode: run_summary_mode,
+        max_tokens: summary_max_tokens,
+        model: summary_model_resolved,
+        client: llm_for_summary,
+    } = summary_settings(&agent_config, &llm, &state.secrets.read(), agent_id);
 
     let mut runtime = match alms_runtime::AgentRuntime::new(agent_id, agent_config, llm) {
         Ok(rt) => rt,
@@ -2285,7 +2323,7 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
     // `summary_provider` is None we leave the runtime's `summary_llm` as
     // None — the summarizer transparently falls back to `self.llm`
     // (pre-#866 behaviour).
-    if summary_provider_cfg.is_some() {
+    if has_summary_provider {
         runtime = runtime.with_summary_llm(llm_for_summary.clone());
     }
 
@@ -2976,6 +3014,7 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
                         summary_model: summary_model_resolved.clone(),
                         agent_name: agent_name_for_summary.clone(),
                         summary_max_tokens,
+                        prior_turns: Vec::new(),
                     };
                     spawn_run_summary(&state, llm_for_summary.clone(), req);
                 }
