@@ -1119,8 +1119,8 @@ pub(super) fn apply_send_message_fold(
 ///
 /// This ensures the in-flight counter is always decremented even when the
 /// run task panics, preventing `wait_drain` from blocking indefinitely.
-struct InFlightGuard {
-    run_manager: crate::server::RunManager,
+pub(super) struct InFlightGuard {
+    pub(super) run_manager: crate::server::RunManager,
 }
 
 impl Drop for InFlightGuard {
@@ -1191,7 +1191,42 @@ fn build_summary_client(
 /// Pass a post-run summary's outcome on to the session's summary state. A
 /// summary that made no LLM call says nothing about the provider, so it leaves
 /// that state alone.
-fn report_summary_outcome(
+/// Start the episodic summary for a completed run, off the run's path.
+///
+/// A DM session's request goes to [`AppState::dm_summaries`], which folds a
+/// burst of bounces into one call per summary row (see
+/// [`super::summary_debounce`]). Every other session summarises each run as
+/// it completes.
+///
+/// Tracked as in-flight either way (S4), so graceful shutdown waits for it.
+pub(super) fn spawn_run_summary(
+    state: &AppState,
+    llm: alms_runtime::LlmClient,
+    req: alms_runtime::episodic::PersistSummaryRequest,
+) {
+    let session_manager = state.session_manager.clone();
+    let run_manager = state.run_manager.clone();
+    if req.context_id.starts_with("dm:") {
+        state.dm_summaries.submit(
+            session_manager,
+            run_manager,
+            state.shutdown_token.clone(),
+            llm,
+            req,
+        );
+        return;
+    }
+    let (session_id, agent_id) = (req.session_id, req.agent_id);
+    run_manager.track_in_flight();
+    tokio::spawn(async move {
+        let guard = InFlightGuard { run_manager };
+        let outcome =
+            alms_runtime::episodic::generate_and_persist_summary(&session_manager, &llm, req).await;
+        report_summary_outcome(&guard.run_manager, session_id, agent_id, outcome);
+    });
+}
+
+pub(super) fn report_summary_outcome(
     run_manager: &crate::server::RunManager,
     session_id: SessionId,
     agent_id: AgentId,
@@ -2925,13 +2960,10 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
                 // Fire-and-forget episodic summary generation.
                 // Runs in a separate task so it never blocks the SSE cleanup path.
                 // S4: tracked by `in_flight` so graceful shutdown waits for it.
+                // A DM session's summary is coalesced across bounces.
                 if let (Some(run_input), Some(run_output)) =
                     (run_input_for_summary, run_output_for_summary)
                 {
-                    let sm = state.session_manager.clone();
-                    let llm_clone = llm_for_summary.clone();
-                    let ctx_id = context_id.clone();
-                    let run_mgr = state.run_manager.clone();
                     let req = alms_runtime::episodic::PersistSummaryRequest {
                         mode: run_summary_mode.clone(),
                         agent_id,
@@ -2940,22 +2972,12 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
                         run_input,
                         run_output,
                         run_reasoning: run_reasoning_for_summary,
-                        context_id: ctx_id,
+                        context_id: context_id.clone(),
                         summary_model: summary_model_resolved.clone(),
                         agent_name: agent_name_for_summary.clone(),
                         summary_max_tokens,
                     };
-                    run_mgr.track_in_flight();
-                    tokio::spawn(async move {
-                        let guard = InFlightGuard {
-                            run_manager: run_mgr,
-                        };
-                        let outcome = alms_runtime::episodic::generate_and_persist_summary(
-                            &sm, &llm_clone, req,
-                        )
-                        .await;
-                        report_summary_outcome(&guard.run_manager, session_id, agent_id, outcome);
-                    });
+                    spawn_run_summary(&state, llm_for_summary.clone(), req);
                 }
 
                 // -- DM completion gate (consolidated in #628, redesigned

@@ -222,6 +222,13 @@ Each item below changes behaviour for a deployment that has not set the knob exp
 
 ### Multi-agent and DM
 
+- A DM conversation no longer starts an episodic summary call on every bounce. Each
+  participant's summary of the DM is written once the conversation has been quiet for
+  10 seconds, or after 60 seconds if it keeps going, and covers every turn since the last
+  summary. Gateway shutdown writes a pending summary straight away. Before, a fast DM paid
+  one summary LLM call per message, and bounces that overlapped fought over the same row
+  (`Conflict detected during session summary upsert` in the log), each regenerating its
+  summary on retry. Chat, Telegram and job sessions still summarise every run.
 - Two spellings of one subagent name now resolve to a single subagent, and agent names may
   contain capital letters (resolved case-insensitively).
 - An interrupted DM end is recorded rather than left invisible to the agent, and the turn

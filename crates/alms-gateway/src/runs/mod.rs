@@ -10,6 +10,7 @@
 //! - `dm_lifecycle` — consolidated DM post-run lifecycle (ignore_message detection, conversation end)
 //! - `streaming` — SSE event streaming (per-run and per-session)
 //! - `notifications` — DM notification routing, scheduler integration, trigger loops
+//! - `summary_debounce` — one episodic summary per DM burst instead of per bounce
 //! - [`tools`] — runtime event forwarding bridge
 
 pub(crate) mod dm_lifecycle;
@@ -24,6 +25,7 @@ pub(crate) mod streaming;
 #[cfg(test)]
 mod subagent_chip_timing_tests;
 pub(crate) mod subagent_self_sink;
+pub(crate) mod summary_debounce;
 // `tools` is `pub` (not `pub(super)`) only so that the integration test in
 // `tests/sse_golden_tests.rs` can reach `route_bg_event` for the #1105 bg-path
 // ordering regression test. The other items in this module are `pub(super)`

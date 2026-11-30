@@ -196,7 +196,7 @@ ALMS originally hardcoded `take(50)` messages in the agent loop. No compression,
 **Where it plugs in:**
 - Context assembly lives in `agent/context.rs` (uses `ContextBuilder::build()`)
 - ContextBuilder is configured from `[context]` in `alms.toml`
-- Summary updates happen after each run completes (background task, not blocking)
+- Summary updates happen after each run completes (background task, not blocking). DM sessions are summarised once per burst of bounces instead (`runs/summary_debounce.rs` in the gateway)
 
 **Available strategies** (selectable via `[context] strategy` in `alms.toml`):
 - `truncate` (default): pure token-budget walk — keep the most recent messages that fit `max_input_tokens` (no summarization, just drops old ones)

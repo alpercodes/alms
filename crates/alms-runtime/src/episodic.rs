@@ -274,6 +274,52 @@ pub struct PersistSummaryRequest {
     pub summary_max_tokens: u32,
 }
 
+/// Separator between the turns [`coalesce_summary_requests`] folds together.
+const COALESCED_TURN_SEPARATOR: &str = "\n\n";
+
+/// Fold several runs' summary requests for ONE session into a single request,
+/// so a burst of runs costs one summary call instead of one each.
+///
+/// The gateway uses this for DM sessions, where every bounce is a run and
+/// bounces can arrive faster than a summary call returns. `requests` must be
+/// in run order and share one `(agent_id, session_id)`; the result keeps the
+/// newest request's identity and settings (`run_id`, mode, model, token cap),
+/// so the persisted `last_run_id` names the newest run it covers.
+///
+/// Each turn's input and output are kept, joined in order, so nothing a
+/// skipped call would have seen is lost. Each output has its own reasoning
+/// trace stripped first (#1098): once joined, the per-turn trace could no
+/// longer be matched, so the merged request carries `run_reasoning: None`.
+///
+/// Returns the request unchanged when there is only one, and `None` for an
+/// empty list.
+pub fn coalesce_summary_requests(
+    requests: Vec<PersistSummaryRequest>,
+) -> Option<PersistSummaryRequest> {
+    if requests.len() <= 1 {
+        return requests.into_iter().next();
+    }
+    let mut inputs: Vec<String> = Vec::with_capacity(requests.len());
+    let mut outputs: Vec<String> = Vec::with_capacity(requests.len());
+    for request in &requests {
+        if !request.run_input.is_empty() {
+            inputs.push(request.run_input.clone());
+        }
+        let output =
+            strip_reasoning_from_output(&request.run_output, request.run_reasoning.as_deref());
+        if !output.is_empty() {
+            outputs.push(output);
+        }
+    }
+    let newest = requests.into_iter().next_back()?;
+    Some(PersistSummaryRequest {
+        run_input: inputs.join(COALESCED_TURN_SEPARATOR),
+        run_output: outputs.join(COALESCED_TURN_SEPARATOR),
+        run_reasoning: None,
+        ..newest
+    })
+}
+
 /// Fire-and-forget summary generation + persistence.
 ///
 /// Called from the gateway after a successful run.  Loads the existing summary
@@ -2677,5 +2723,63 @@ mod tests {
             "Race condition lost one of the summaries! got: {}",
             final_summary.summary
         );
+    }
+
+    // -- coalescing a burst of runs (DM bounces) ---------------------------
+
+    fn dm_turn(input: &str, output: &str, reasoning: Option<&str>) -> PersistSummaryRequest {
+        PersistSummaryRequest {
+            mode: RunSummaryMode::Llm,
+            agent_id: AgentId(uuid::Uuid::nil()),
+            session_id: SessionId(uuid::Uuid::nil()),
+            run_id: RunId::new(),
+            run_input: input.into(),
+            run_output: output.into(),
+            run_reasoning: reasoning.map(str::to_string),
+            context_id: "dm:buddy:tester".into(),
+            summary_model: None,
+            agent_name: "tester".into(),
+            summary_max_tokens: 1000,
+        }
+    }
+
+    #[test]
+    fn coalescing_nothing_or_one_request_changes_nothing() {
+        assert!(coalesce_summary_requests(Vec::new()).is_none());
+        let only = dm_turn("hi", "thinking... hello", Some("thinking..."));
+        let run_id = only.run_id;
+        let merged = coalesce_summary_requests(vec![only]).unwrap();
+        assert_eq!(merged.run_id, run_id);
+        assert_eq!(merged.run_output, "thinking... hello");
+        assert_eq!(
+            merged.run_reasoning.as_deref(),
+            Some("thinking..."),
+            "a single request still strips its own reasoning downstream"
+        );
+    }
+
+    #[test]
+    fn coalescing_keeps_every_turn_in_order_under_the_newest_run() {
+        let first = dm_turn("three hearts", "and nine brains", None);
+        let second = dm_turn("correction: one brain", "trace", Some("trace"));
+        let third = dm_turn("distributed control", "agreed", None);
+        let newest = third.run_id;
+
+        let merged = coalesce_summary_requests(vec![first, second, third]).unwrap();
+
+        assert_eq!(
+            merged.run_id, newest,
+            "last_run_id must name the newest run"
+        );
+        assert_eq!(
+            merged.run_input,
+            "three hearts\n\ncorrection: one brain\n\ndistributed control"
+        );
+        assert_eq!(
+            merged.run_output, "and nine brains\n\nagreed",
+            "each turn's own reasoning-only output is dropped, the rest kept in order"
+        );
+        assert!(merged.run_reasoning.is_none());
+        assert_eq!(merged.context_id, "dm:buddy:tester");
     }
 }

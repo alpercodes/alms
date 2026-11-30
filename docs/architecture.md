@@ -118,10 +118,12 @@ Summary generation modes (controlled by `run_summary_mode`):
 
 The episodic token budget (`run_summary_budget`, default: 2000) is hard-capped at 15% of `max_input_tokens` and subtracted from the total context budget so episodic content never starves the current conversation.
 
+A DM session is the exception to "one summary per run". Every DM bounce is a run, so the gateway's `DmSummaryDebouncer` (`crates/alms-gateway/src/runs/summary_debounce.rs`) collects a DM's runs for each participant's summary row and summarises them in one call after 10s of quiet (60s at most), keeping every turn. Each row has one worker, so its upserts never race each other.
+
 ```
 [Run completes successfully]
         │
-        ▼
+        ▼  (DM session: coalesced per burst first, see above)
 [generate_and_persist_summary()] (fire-and-forget tokio::spawn)
         │
         ├── derive_source_label(context_id) → skip subagent/episodic sessions
