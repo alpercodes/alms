@@ -1218,6 +1218,52 @@ mod tests {
         );
     }
 
+    /// The DM decision as `build_context` makes it, from the context id:
+    /// a compaction of a `dm:` session keeps the peer's reasoning out of the
+    /// stored shared summary. Fails if the call site passes `false`.
+    #[tokio::test]
+    async fn build_context_compacts_a_dm_without_the_peers_reasoning() {
+        let mut runtime = compact_runtime();
+        runtime.agent_name = Some("alice".into());
+        runtime.config.context_config.max_input_tokens = 4000;
+        let session_manager = SessionManager::new(SessionConfig::default());
+        let dm_context = "dm:alice:bob";
+        let session_id = alms_core::SessionId::deterministic_dm("alice", "bob");
+        session_manager.get_or_create_shared(session_id, dm_context);
+
+        let mut thinking = make_msg(Role::User, "PEER-REASONING-SENTINEL");
+        thinking.metadata =
+            Some(serde_json::json!({"from_agent": "bob", "message_type": "reasoning"}));
+        for i in 0..60 {
+            let mut msg = make_msg(Role::User, &real_turn(i));
+            let from = if i % 2 == 0 { "alice" } else { "bob" };
+            msg.metadata = Some(serde_json::json!({"from_agent": from, "message_type": "dm"}));
+            session_manager.append_message(session_id, msg).unwrap();
+            if i == 1 {
+                session_manager
+                    .append_message(session_id, thinking.clone())
+                    .unwrap();
+            }
+        }
+
+        runtime
+            .build_context(&session_manager, &session_id, dm_context, "")
+            .await
+            .unwrap();
+
+        let stored = session_manager.get_summary(session_id).unwrap();
+        assert!(
+            stored.messages_covered > 2,
+            "sanity: compaction covered the sentinel row"
+        );
+        assert!(stored.text.contains("real turn 0"), "{:?}", stored.text);
+        assert!(
+            !stored.text.contains("PEER-REASONING-SENTINEL"),
+            "the peer's reasoning reached the shared summary: {:?}",
+            stored.text
+        );
+    }
+
     /// Tim's re-review of #215: the shared DM summary is built only from
     /// what both participants see. Neither agent's reasoning rows nor any
     /// non-text row reach the summarizer.
