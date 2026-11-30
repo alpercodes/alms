@@ -588,6 +588,12 @@ one.
   are the deprecation above (no ALMS call site, so no new warning) and an `mpsc` receiver
   that now drops its waker on drop. No operator action. Lockfile-only: only these three
   packages' versions and checksums change.
+- `url` 2.5.8 -> 2.5.9 (with `form_urlencoded` 1.2.2 -> 1.2.3) to clear RUSTSEC-2026-0592,
+  a stack overflow in `Url::origin()` on nested `blob:` URLs. v0.2.3 carries 2.5.8, in
+  range. The affected code is not reached: no ALMS crate calls `Url::origin()`, and neither
+  does `reqwest` 0.12.28, the only non-test crate that depends on `url` (the other,
+  `wiremock`, is reached only through the test-only `alms-test-support`). No operator
+  action. Lockfile-only.
 - `dompurify` 3.4.16 -> 3.4.17 to clear GHSA-cg2g-xh64-v4q7 (critical),
   GHSA-mrv2-3pqr-j5jr (high) and GHSA-c6gr-qvv4-5v3f (low). Each needs non-default
   configuration: `SAFE_FOR_TEMPLATES` with a DOM-returning mode, `IN_PLACE` with a hook
