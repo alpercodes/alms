@@ -16,7 +16,8 @@
 //! been quiet for [`DM_SUMMARY_QUIET`], via
 //! [`alms_runtime::episodic::coalesce_summary_requests`]. That keeps the
 //! turns in order, each message with its reply, and the summarizer prompt
-//! keeps the newest turns when a long batch overflows its budget. One worker
+//! keeps the first and the newest turns when a long batch overflows its
+//! budget, leaving out the middle. One worker
 //! task per row does all of that row's writes, so the row's upserts never
 //! race each other. Bounces that arrive while a call is in flight are queued
 //! for the worker's next round.
@@ -264,17 +265,39 @@ async fn summarise_batch(
 ) {
     let (agent_id, session_id) = key;
     if let Some(store) = state.session_manager.store() {
-        let agent_exists = matches!(store.load_agent_by_id(agent_id), Ok(Some(_)));
-        let session_exists = matches!(store.load_session_by_id(session_id), Ok(Some(_)));
-        if !agent_exists || !session_exists {
-            debug!(
-                agent_id = %agent_id.0,
-                session_id = %session_id.0,
-                agent_exists,
-                session_exists,
-                "DM summary dropped: the agent or the session is gone"
-            );
-            return;
+        // `Ok(None)` is "gone": drop the batch. An `Err` says nothing about
+        // that (a busy or locked database, say), so it is logged and the
+        // call goes ahead: dropping a live agent's summary on a transient
+        // read error would lose those turns for good, and the upsert has
+        // its own retries.
+        let checks = [
+            (
+                "agent",
+                store.load_agent_by_id(agent_id).map(|r| r.is_some()),
+            ),
+            (
+                "session",
+                store.load_session_by_id(session_id).map(|r| r.is_some()),
+            ),
+        ];
+        for (what, exists) in checks {
+            match exists {
+                Ok(true) => {}
+                Ok(false) => {
+                    debug!(
+                        agent_id = %agent_id.0,
+                        session_id = %session_id.0,
+                        "DM summary dropped: the {what} is gone"
+                    );
+                    return;
+                }
+                Err(e) => warn!(
+                    agent_id = %agent_id.0,
+                    session_id = %session_id.0,
+                    error = %e,
+                    "Could not check that the DM summary's {what} still exists; summarising anyway"
+                ),
+            }
         }
     }
 

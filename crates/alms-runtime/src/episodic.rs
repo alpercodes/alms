@@ -290,9 +290,9 @@ pub struct PersistSummaryRequest {
 }
 
 /// How many turns' worth of [`LLM_CONTEXT_BYTES`] a multi-turn summary
-/// prompt may hold. A bigger batch keeps its newest turns and says how many
-/// older ones were left out.
-const MAX_BUDGETED_TURNS: usize = 4;
+/// prompt may hold. A bigger batch keeps its first and newest turns and says
+/// how many it left out of the middle (see `render_turns`).
+const MAX_BUDGETED_TURNS: usize = 8;
 
 /// Fold several runs' summary requests for ONE session into a single request,
 /// so a burst of runs costs one summary call instead of one each.
@@ -309,7 +309,7 @@ const MAX_BUDGETED_TURNS: usize = 4;
 /// reply already stripped of its own reasoning trace (#1098), empty replies
 /// included so no message is paired with the wrong reply. How much of a long
 /// batch reaches the summarizer is decided when the prompt is built
-/// ([`MAX_BUDGETED_TURNS`]): the newest turns are kept.
+/// ([`MAX_BUDGETED_TURNS`]): the first and the newest turns are kept.
 ///
 /// Returns the request unchanged when there is only one, and `None` for an
 /// empty list.
@@ -802,7 +802,11 @@ async fn generate_llm(
     {
         user_content.push_str("Existing session summary:\n");
         user_content.push_str(existing);
-        user_content.push_str("\n\n---\n\nNew interaction to incorporate:\n\n");
+        if params.prior_turns.is_empty() {
+            user_content.push_str("\n\n---\n\nNew interaction to incorporate:\n\n");
+        } else {
+            user_content.push_str("\n\n---\n\nNew interactions to incorporate:\n\n");
+        }
     }
 
     // The turns to summarise: earlier ones folded into this request, then
@@ -908,10 +912,12 @@ async fn generate_llm(
 ///
 /// One turn renders exactly as a single run always has. Several share a
 /// budget of `LLM_CONTEXT_BYTES` per turn up to [`MAX_BUDGETED_TURNS`]
-/// turns. When they overflow it, the oldest turns are left out whole, newest
-/// kept, and an `[N earlier turns omitted]` line says so: the newest turns
-/// are what the existing summary has not seen yet. The newest turn is always
-/// kept.
+/// turns, separated by a blank line (each turn starts with its own label).
+/// When they overflow it, turns are left out whole from the middle, with an
+/// `[N turns omitted]` line in their place. The newest turn is always kept,
+/// then the first (in a DM's first batch, the opening message: the topic),
+/// then as many of the newest others as fit. An omitted turn never reaches
+/// episodic memory later, so the ends are what count.
 fn render_turns(turns: &[(&str, &str)], input_label: &str, output_label: &str) -> String {
     let side = |label: &str, text: &str| {
         let snippet = truncate_to_char_boundary(text, LLM_CONTEXT_BYTES);
@@ -937,23 +943,34 @@ fn render_turns(turns: &[(&str, &str)], input_label: &str, output_label: &str) -
     }
 
     let budget = LLM_CONTEXT_BYTES * rendered.len().min(MAX_BUDGETED_TURNS);
-    let mut kept: Vec<&str> = Vec::new();
-    let mut used = 0usize;
-    for turn in rendered.iter().rev() {
-        if !kept.is_empty() && used + turn.len() > budget {
+    let last = rendered.len() - 1;
+    let mut used = rendered[last].len();
+    let keep_first = used + rendered[0].len() <= budget;
+    if keep_first {
+        used += rendered[0].len();
+    }
+    // The newest of the turns between the first and the last that fit.
+    let mut tail_start = last;
+    for i in (1..last).rev() {
+        if used + rendered[i].len() > budget {
             break;
         }
-        used += turn.len();
-        kept.push(turn);
+        used += rendered[i].len();
+        tail_start = i;
     }
-    kept.reverse();
-    let omitted = rendered.len() - kept.len();
-    let mut out = String::new();
+
+    let head_end = usize::from(keep_first);
+    let omitted = tail_start - head_end;
+    let mut parts: Vec<String> = Vec::new();
+    if keep_first {
+        parts.push(rendered[0].clone());
+    }
     if omitted > 0 {
-        out.push_str(&format!("[{omitted} earlier turns omitted]\n\n"));
+        let noun = if omitted == 1 { "turn" } else { "turns" };
+        parts.push(format!("[{omitted} {noun} omitted]"));
     }
-    out.push_str(&kept.join("\n\n---\n\n"));
-    out
+    parts.extend(rendered[tail_start..].iter().cloned());
+    parts.join("\n\n")
 }
 
 // ---------------------------------------------------------------------------
@@ -2919,16 +2936,19 @@ mod tests {
             completion_body(Some("They traded facts."), None, "stop"),
         ))
         .await;
-        let turns: Vec<(String, String)> = (0..8)
+        let turns: Vec<(String, String)> = (0..12)
             .map(|i| {
                 (
-                    format!("MSG{i} {}", "m".repeat(900)),
-                    format!("REPLY{i} {}", "r".repeat(900)),
+                    format!("MSG{i:02} {}", "m".repeat(1800)),
+                    format!("REPLY{i:02} {}", "r".repeat(1800)),
                 )
             })
             .collect();
         let total: usize = turns.iter().map(|(a, b)| a.len() + b.len()).sum();
-        assert!(total > 2000, "the batch overflows one turn's budget");
+        assert!(
+            total > 2000 * MAX_BUDGETED_TURNS,
+            "the batch overflows the whole budget"
+        );
 
         let summary = generate_session_summary(&scripted_client(&llm), &turns_params(&turns)).await;
         assert_eq!(summary.as_deref(), Some("They traded facts."));
@@ -2936,18 +2956,76 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&llm.request_bodies().await[0]).unwrap();
         let prompt = body["messages"][1]["content"].as_str().unwrap();
         assert!(
-            prompt.contains("MSG7") && prompt.contains("REPLY7"),
+            prompt.contains("MSG11") && prompt.contains("REPLY11"),
             "newest turn kept"
         );
-        assert!(!prompt.contains("MSG0 "), "oldest turn dropped first");
-        assert!(prompt.contains("earlier turns omitted]"), "{prompt:.200}");
-        let (m6, r6, m7) = (
-            prompt.find("MSG6").unwrap(),
-            prompt.find("REPLY6").unwrap(),
-            prompt.find("MSG7").unwrap(),
+        assert!(
+            prompt.contains("MSG00") && prompt.contains("REPLY00"),
+            "the opening turn kept too"
         );
-        assert!(m6 < r6 && r6 < m7, "each reply right after its message");
+        assert!(prompt.contains("MSG10"), "then the newest others");
+        assert!(!prompt.contains("MSG05"), "the middle is what goes");
+        assert!(prompt.contains("turns omitted]"), "{prompt:.200}");
+        let marker = prompt.find("turns omitted]").unwrap();
+        let (m0, m10, r10, m11) = (
+            prompt.find("MSG00").unwrap(),
+            prompt.find("MSG10").unwrap(),
+            prompt.find("REPLY10").unwrap(),
+            prompt.find("MSG11").unwrap(),
+        );
+        assert!(
+            m0 < marker && marker < m10,
+            "the gap sits where the turns were"
+        );
+        assert!(m10 < r10 && r10 < m11, "each reply right after its message");
+        assert!(
+            !prompt.contains("\n---\n"),
+            "turns are separated lightly, not as sections: {prompt:.300}"
+        );
         assert!(prompt.contains("buddy's message:") && prompt.contains("tester's response:"));
+    }
+
+    /// One omitted turn is "1 turn".
+    #[test]
+    fn a_single_omitted_turn_is_singular() {
+        let turns: Vec<(String, String)> = (0..3)
+            .map(|i| {
+                (
+                    format!("M{i} {}", "m".repeat(1150)),
+                    format!("R{i} {}", "r".repeat(1150)),
+                )
+            })
+            .collect();
+        let pairs: Vec<(&str, &str)> = turns
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let rendered = render_turns(&pairs, "in", "out");
+        assert!(rendered.contains("[1 turn omitted]"), "{rendered:.300}");
+        assert!(rendered.contains("M0 ") && rendered.contains("M2 ") && !rendered.contains("M1 "));
+    }
+
+    /// A batch says "interactions"; a single run keeps "interaction".
+    #[tokio::test]
+    async fn a_batch_is_introduced_as_interactions() {
+        let llm = ScriptedLlm::always(Canned::json(
+            200,
+            completion_body(Some("ok summary"), None, "stop"),
+        ))
+        .await;
+        let turns: Vec<(String, String)> =
+            (0..2).map(|i| (format!("m{i}"), format!("r{i}"))).collect();
+        let params = SummaryParams {
+            existing_summary: Some("Earlier they met.".into()),
+            ..turns_params(&turns)
+        };
+        generate_session_summary(&scripted_client(&llm), &params).await;
+        let body: serde_json::Value = serde_json::from_str(&llm.request_bodies().await[0]).unwrap();
+        let prompt = body["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            prompt.contains("New interactions to incorporate:"),
+            "{prompt}"
+        );
     }
 
     /// The heuristic records every turn of a batch, one line each.

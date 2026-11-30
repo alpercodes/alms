@@ -226,7 +226,8 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   participant's summary of the DM is written once its side has been quiet for 15 seconds,
   or 60 seconds after its oldest pending turn if it keeps going. The summarizer sees the
   turns since the last summary in order, each message with its reply. A batch too long for
-  its prompt keeps the newest turns and says how many it left out. The summary's model and
+  its prompt keeps its first turn and its newest ones and says how many it left out of the
+  middle. The summary's model and
   API key are resolved when it is sent, so a key removed after the last bounce is not used
   for it. Deleting an agent drops its pending DM summaries. Gateway shutdown writes a
   pending summary straight away. A crash loses the turns still waiting (up to 60 seconds'
