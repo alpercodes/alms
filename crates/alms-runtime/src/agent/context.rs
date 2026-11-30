@@ -1264,6 +1264,57 @@ mod tests {
         );
     }
 
+    /// The other side of the same flag: a chat session belongs to one agent,
+    /// so its compaction keeps the agent's own tool rows. Fails if the
+    /// `build_context` call site passes `true`.
+    #[tokio::test]
+    async fn build_context_compacts_a_chat_session_with_its_tool_rows() {
+        let mut runtime = compact_runtime();
+        runtime.agent_name = Some("alice".into());
+        runtime.config.context_config.max_input_tokens = 4000;
+        let session_manager = SessionManager::new(SessionConfig::default());
+        let session = session_manager.get_or_create(runtime.agent_id, "web");
+
+        let tool_row = Message {
+            content: Content::ToolResult {
+                tool_id: "t1".into(),
+                result: serde_json::json!({"out": "OWN-TOOL-SENTINEL"}),
+            },
+            ..make_msg(Role::Tool, "")
+        };
+        for i in 0..60 {
+            let role = if i % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            };
+            session_manager
+                .append_message(session.id, make_msg(role, &real_turn(i)))
+                .unwrap();
+            if i == 1 {
+                session_manager
+                    .append_message(session.id, tool_row.clone())
+                    .unwrap();
+            }
+        }
+
+        runtime
+            .build_context(&session_manager, &session.id, "web", "")
+            .await
+            .unwrap();
+
+        let stored = session_manager.get_summary(session.id).unwrap();
+        assert!(
+            stored.messages_covered > 2,
+            "sanity: compaction covered the tool row"
+        );
+        assert!(
+            stored.text.contains("OWN-TOOL-SENTINEL"),
+            "a chat session's own tool rows are summarised: {:?}",
+            stored.text
+        );
+    }
+
     /// Tim's re-review of #215: the shared DM summary is built only from
     /// what both participants see. Neither agent's reasoning rows nor any
     /// non-text row reach the summarizer.
