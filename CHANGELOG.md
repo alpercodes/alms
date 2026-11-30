@@ -435,20 +435,31 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   Grep queries on `Subagent LLM` need updating; the `AlmsError` variant is renamed
   `SubagentLlmError` → `LlmApiError`.
 
-- **A failed LLM call no longer shows the provider's raw response body live.** The live
-  `run_error` SSE message and the run record's `error` (`GET /runs/{id}`, job completion
-  cards) carried `LLM error (openrouter 400): {…}`, the provider's JSON verbatim. OpenRouter
-  includes your account's `user_id` in it, and other providers can echo prompt fragments.
-  A reload already showed the redacted `[Run failed: LLM request rejected]`. Both live
-  surfaces now carry that same label (`LLM request rejected`, `LLM rate limit exceeded`,
-  `LLM server error`, or the 401/403 key hint above), so the chat reads the same before and
-  after a reload. A failed subagent's run record, its own session's `run_error`, and a
-  background subagent's completion notification are redacted the same way. The parent's
-  `invoke_agent` tool result still carries the full error, so the parent agent can act on
-  it, as before (#920). The body is still logged by the gateway at `error` level; read the
-  log to see why a provider rejected a request. The `run_error` `code` for a 5xx whose body
-  mentioned a timeout is now `INTERNAL` rather than `TIMEOUT`, which matches its status.
+- **A provider's error response (HTTP 4xx/5xx) no longer shows its raw body live.** The
+  live `run_error` SSE message and the run record's `error` (`GET /runs/{id}`, job
+  completion cards) carried `LLM error (openrouter 400): {…}`, the provider's JSON
+  verbatim. OpenRouter includes your account's `user_id` in it, and other providers can
+  echo prompt fragments. A reload already showed the redacted `[Run failed: LLM request
+  rejected]`. The live `run_error` message and the run record now carry the same label as
+  the reloaded bubble: `LLM request rejected`, `LLM rate limit exceeded`, `LLM server
+  error`, the 401/403 key hint above, or the new `LLM request timed out` for a 408 or 504.
+  (For auth, rate-limit and timeout errors the chat still shows its own friendlier copy
+  live, as before.) A failed subagent's run record, its own session's `run_error`, and a
+  background subagent's completion notification are redacted the same way. The DM-ended
+  reason a peer and the banner see is now that label too, where a provider error used to
+  read `Runtime error`. The parent's `invoke_agent` tool result still carries the full
+  error, so the parent agent can act on it, as before (#920). The body is still logged by
+  the gateway at `error` level; read the log to see why a provider rejected a request.
+
+  The `run_error` `code` now follows the status rather than words in the body: 408/504
+  are `TIMEOUT`, and any other 5xx is `INTERNAL` even when its body mentioned a timeout.
   Grep or alert rules that matched provider text in a run's `error` need updating.
+
+  **Still open:** a 2xx response whose body fails to parse (an error envelope sent with
+  HTTP 200, an HTML proxy page, a changed schema) still puts up to 512 bytes of that body
+  (`body_prefix=`) into the live `run_error` and the run record. **After upgrading**, run
+  records, `run_error` events in the event log, and job completion cards written before
+  this release keep the body they were stored with; they are not rewritten.
 
 ### CLI
 

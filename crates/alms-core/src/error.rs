@@ -174,8 +174,9 @@ const MAX_PROVIDER_LABEL_CHARS: usize = 64;
 /// Bring a configured provider name into label shape (#162; Tim's #167
 /// review).
 ///
-/// The name lands in `Display` (run record, SSE `run_error`, the parent's
-/// `tool_result`) and — on the 401/403 arm — in
+/// The name lands in `Display` (the parent's `invoke_agent` `tool_result`
+/// and the gateway log; the run record and SSE `run_error` carry the
+/// [`audit_error_string`] label instead) and — on the 401/403 arm — in
 /// [`sanitize_error_for_session`]'s output, the one surface designed to be
 /// fixed-shape. `body` has been newline-normalised since #995 for exactly
 /// that reason; `provider` was a `&'static str` from a closed set of three
@@ -260,14 +261,14 @@ pub fn audit_error_string(err: &AlmsError) -> String {
         AlmsError::LlmApiError { .. } => sanitize_error_for_session(err),
         // `FailedWithToolCalls` wraps another `AlmsError` and its `Display`
         // delegates to `{source}`. Recurse so an `LlmApiError` source
-        // is still redacted if a future audit emission stringifies a
-        // wrapped error. Today no audit site reaches this arm — the
-        // variant is constructed at `agent::mod.rs:1114` *after* the
-        // run-loop's audit rows are already written — but pinning the
-        // recursive contract means an accidental future emission of
-        // `audit_error_string(&FailedWithToolCalls { source: LlmApiError })`
-        // can't silently leak the body through the catch-all arm. Tim's
-        // PR #1006 review.
+        // is still redacted when a wrapped error is stringified. This arm
+        // is live: `AgentRuntime::finish_run` wraps every non-cancel
+        // failure in this variant, and the coordinator passes that
+        // straight in for a subagent's task-result error (#214; pinned by
+        // `test_subagent_provider_rejection_redacts_task_result_error`).
+        // No audit-log row reaches it — the variant is built after the
+        // run loop's audit rows are written — but removing it would leak
+        // the body through the catch-all arm. Tim's PR #1006 review.
         AlmsError::FailedWithToolCalls { source, .. } => audit_error_string(source),
         // Every other variant is operator-authored (category labels, tool
         // names, classifier reasons) or already redacted at construction
@@ -356,6 +357,11 @@ pub fn sanitize_error_for_session(err: &AlmsError) -> String {
         } => match *status {
             401 | 403 => llm_auth_error_hint(provider, *status),
             429 => "LLM rate limit exceeded".to_string(),
+            // 408 Request Timeout / 504 Gateway Timeout: the status itself
+            // says the provider (or a proxy in front of it) gave up waiting,
+            // so the label matches the `Runtime` arm's timeout label and the
+            // gateway's `classify_error` styles it as `TIMEOUT` live (#214).
+            408 | 504 => "LLM request timed out".to_string(),
             400..=499 => "LLM request rejected".to_string(),
             500..=599 => "LLM server error".to_string(),
             _ => "LLM error".to_string(),
@@ -599,6 +605,8 @@ mod tests {
             (401, "LLM authentication error"),
             (403, "LLM authentication error"),
             (429, "LLM rate limit exceeded"),
+            (408, "LLM request timed out"),
+            (504, "LLM request timed out"),
             (500, "LLM server error"),
             (503, "LLM server error"),
         ];

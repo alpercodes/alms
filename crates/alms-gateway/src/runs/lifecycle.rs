@@ -3413,18 +3413,19 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
                 // #1258: `interrupted: true` — the run died mid-turn, so
                 // whatever this DM turn was going to produce does not exist.
                 ConversationEndReason::Errored {
-                    // Classified from the unredacted text, as before the
-                    // run-record redaction: `truncate_error_for_peer`
-                    // sanitises it, and the raw `Display` still carries the
-                    // status the label is picked from (e.g. 429 → rate
-                    // limit), which the redacted label may not.
-                    message: truncate_error_for_peer(&alms_core::AlmsError::Runtime(
-                        if persistence_failed {
-                            failure_message.clone()
-                        } else {
-                            source.to_string()
-                        },
-                    )),
+                    // Classified from the typed error, so the DM-ended banner
+                    // carries the same label as the DM session's
+                    // `[Run failed: …]` bubble (a 400 reads "LLM request
+                    // rejected", a 429 "LLM rate limit exceeded"). Only the
+                    // persistence-quarantine text, which has no typed error,
+                    // goes through the keyword route.
+                    message: if persistence_failed {
+                        truncate_error_for_peer(&alms_core::AlmsError::Runtime(
+                            failure_message.clone(),
+                        ))
+                    } else {
+                        truncate_error_for_peer(&source)
+                    },
                     interrupted: true,
                 },
             )
@@ -3526,18 +3527,19 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
                 // #1258: `interrupted: true` — the run died mid-turn, so
                 // whatever this DM turn was going to produce does not exist.
                 ConversationEndReason::Errored {
-                    // Classified from the unredacted text, as before the
-                    // run-record redaction: `truncate_error_for_peer`
-                    // sanitises it, and the raw `Display` still carries the
-                    // status the label is picked from (e.g. 429 → rate
-                    // limit), which the redacted label may not.
-                    message: truncate_error_for_peer(&alms_core::AlmsError::Runtime(
-                        if persistence_failed {
-                            failure_message.clone()
-                        } else {
-                            e.to_string()
-                        },
-                    )),
+                    // Classified from the typed error, so the DM-ended banner
+                    // carries the same label as the DM session's
+                    // `[Run failed: …]` bubble (a 400 reads "LLM request
+                    // rejected", a 429 "LLM rate limit exceeded"). Only the
+                    // persistence-quarantine text, which has no typed error,
+                    // goes through the keyword route.
+                    message: if persistence_failed {
+                        truncate_error_for_peer(&alms_core::AlmsError::Runtime(
+                            failure_message.clone(),
+                        ))
+                    } else {
+                        truncate_error_for_peer(&e)
+                    },
                     interrupted: true,
                 },
             )
