@@ -844,16 +844,21 @@ impl SecretsStore {
             std::fs::write(&self.path, &data).map_err(|e| {
                 crate::AlmsError::Runtime(format!("Failed to write secrets file: {e}"))
             })?;
-        }
-
-        // Set restrictive permissions on Unix
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let perms = std::fs::Permissions::from_mode(0o600);
-            std::fs::set_permissions(&self.path, perms).map_err(|e| {
-                crate::AlmsError::Runtime(format!("Failed to set secrets file permissions: {e}"))
-            })?;
+            // Only this path needs the chmod: the renamed temp file was
+            // created 0600. Doing it after a successful rename could fail
+            // the save (on a filesystem that rejects chmod) once the file
+            // already holds the change, leaving this process's keys behind
+            // the file's.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let perms = std::fs::Permissions::from_mode(0o600);
+                std::fs::set_permissions(&self.path, perms).map_err(|e| {
+                    crate::AlmsError::Runtime(format!(
+                        "Failed to set secrets file permissions: {e}"
+                    ))
+                })?;
+            }
         }
 
         Ok(())
@@ -1241,6 +1246,13 @@ mod tests {
             let mode = std::fs::metadata(d).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{}", d.display());
         }
+        // The file is 0600 from its temp file alone: no chmod runs after the
+        // rename (it could fail the save once the file holds the change).
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        store.set_key("anthropic", "sk-ant-y").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "a later save keeps it private");
     }
 
     /// S3: the move the notice gives never overwrites a file already there,

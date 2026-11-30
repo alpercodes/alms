@@ -216,6 +216,10 @@ pub struct AppState {
     /// Auth token — read once at startup.
     pub auth_token_value: Option<String>,
     /// Shared secrets store for API key management.
+    ///
+    /// Change keys only through `auth_keys::change_keys`. A direct
+    /// `secrets.write().set_key(..)` would block readers on the file lock
+    /// again, and a concurrent swap would overwrite its in-memory result.
     pub secrets: Arc<parking_lot::RwLock<alms_core::secrets::SecretsStore>>,
     /// Serialises this process's key changes (`PUT` / `DELETE /auth/keys`).
     /// A change runs on a clone of [`Self::secrets`] while holding only
