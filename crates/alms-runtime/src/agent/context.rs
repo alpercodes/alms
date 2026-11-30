@@ -409,6 +409,7 @@ impl AgentRuntime {
                     &history,
                     current,
                     overhead_tokens,
+                    context_id.starts_with("dm:"),
                 )
                 .await
             {
@@ -558,6 +559,7 @@ impl AgentRuntime {
         history: &[alms_session::Message],
         mut current: ContextSummary,
         overhead_tokens: usize,
+        is_dm: bool,
     ) -> AlmsResult<ContextSummary> {
         let cfg = &self.config.context_config;
         // Effective context window is the raw model max minus the
@@ -649,9 +651,9 @@ impl AgentRuntime {
         // (`is_peer_reasoning_message`), and a summary of them would carry
         // them across anyway. The cost: the compacting agent's own tool
         // history in the compressed range does not survive in the summary.
-        let is_dm = session_manager
-            .get(session_id)
-            .is_ok_and(|session| session.context_id.starts_with("dm:"));
+        //
+        // `is_dm` comes from the caller's context id, not from a session
+        // lookup here, so a failed lookup cannot treat a DM as private.
         let transcript_sources: Vec<&alms_session::Message> = to_compress
             .iter()
             .filter(|m| !is_stripped_display_marker(m))
@@ -1022,7 +1024,14 @@ mod tests {
         }
 
         let result = runtime
-            .maybe_summarize(&session_manager, session.id, &history, empty_summary(), 0)
+            .maybe_summarize(
+                &session_manager,
+                session.id,
+                &history,
+                empty_summary(),
+                0,
+                false,
+            )
             .await
             .expect("maybe_summarize must succeed");
 
@@ -1075,7 +1084,14 @@ mod tests {
         }
 
         let result = runtime
-            .maybe_summarize(&session_manager, session.id, &history, empty_summary(), 0)
+            .maybe_summarize(
+                &session_manager,
+                session.id,
+                &history,
+                empty_summary(),
+                0,
+                false,
+            )
             .await
             .expect("maybe_summarize must succeed");
 
@@ -1124,7 +1140,14 @@ mod tests {
         );
 
         let result = runtime
-            .maybe_summarize(&session_manager, session.id, &history, empty_summary(), 0)
+            .maybe_summarize(
+                &session_manager,
+                session.id,
+                &history,
+                empty_summary(),
+                0,
+                false,
+            )
             .await
             .expect("maybe_summarize must succeed");
 
@@ -1171,7 +1194,14 @@ mod tests {
             .collect();
 
         let result = runtime
-            .maybe_summarize(&session_manager, session.id, &history, empty_summary(), 0)
+            .maybe_summarize(
+                &session_manager,
+                session.id,
+                &history,
+                empty_summary(),
+                0,
+                true,
+            )
             .await
             .expect("maybe_summarize must succeed");
 
@@ -1225,7 +1255,14 @@ mod tests {
         history.insert(3, peer_tool);
 
         let result = runtime
-            .maybe_summarize(&session_manager, session.id, &history, empty_summary(), 0)
+            .maybe_summarize(
+                &session_manager,
+                session.id,
+                &history,
+                empty_summary(),
+                0,
+                true,
+            )
             .await
             .expect("maybe_summarize must succeed");
 
@@ -1308,7 +1345,14 @@ mod tests {
             .collect();
 
         let result = runtime
-            .maybe_summarize(&session_manager, session.id, &history, seeded.clone(), 0)
+            .maybe_summarize(
+                &session_manager,
+                session.id,
+                &history,
+                seeded.clone(),
+                0,
+                false,
+            )
             .await;
         let persisted = session_manager.get_summary(session.id).unwrap();
         (seeded, result, persisted, llm.calls())
@@ -1401,6 +1445,7 @@ mod tests {
                 &history,
                 ContextSummary::default(),
                 0,
+                false,
             )
             .await;
 
