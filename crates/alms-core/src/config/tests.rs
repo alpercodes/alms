@@ -3053,7 +3053,7 @@ fn secrets_path_comes_from_the_env_then_alms_toml_then_home() {
     ))
     .unwrap();
     assert_eq!(
-        config.server.secrets_path(),
+        config.server.resolved_secrets_path(),
         home.path()
             .join(".config")
             .join("alms")
@@ -3067,10 +3067,10 @@ fn secrets_path_comes_from_the_env_then_alms_toml_then_home() {
         chosen.display().to_string()
     ))
     .unwrap();
-    assert_eq!(config_from_toml.server.secrets_path(), chosen);
+    assert_eq!(config_from_toml.server.resolved_secrets_path(), chosen);
 
     let from_env = home.path().join("from-env.json");
     let _set = SingleEnvGuard::set(crate::secrets::SECRETS_PATH_ENV, &from_env);
     config.apply_env_overrides();
-    assert_eq!(config.server.secrets_path(), from_env);
+    assert_eq!(config.server.resolved_secrets_path(), from_env);
 }

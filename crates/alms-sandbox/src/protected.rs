@@ -47,6 +47,9 @@ struct ProtectedEntry {
     except: Vec<PathBuf>,
     /// A file is refused even inside a granted extra read root.
     is_file: bool,
+    /// For a file: also refuse its siblings named `<file name>.<anything>`,
+    /// the temp and lock files written beside a secrets file.
+    with_siblings: bool,
 }
 
 static PROTECTED: RwLock<Vec<ProtectedEntry>> = RwLock::new(Vec::new());
@@ -62,6 +65,7 @@ pub fn protect_dir(dir: &Path, except: &[PathBuf]) {
         path: canonical(dir),
         except: except.iter().map(|p| canonical(p)).collect(),
         is_file: false,
+        with_siblings: false,
     };
     tracing::debug!(dir = %entry.path.display(), except = ?entry.except, "File tools refuse this directory");
     PROTECTED.write().push(entry);
@@ -69,13 +73,77 @@ pub fn protect_dir(dir: &Path, except: &[PathBuf]) {
 
 /// Protect one file, which need not exist yet.
 pub fn protect_file(file: &Path) {
+    push_file(file, false);
+}
+
+/// Protect a secrets file, which need not exist yet, and every sibling named
+/// `<file name>.<anything>`: the store writes a uniquely named temp file
+/// (plaintext until encryption is configured) and a lock file beside it.
+pub fn protect_secrets_file(file: &Path) {
+    push_file(file, true);
+}
+
+fn push_file(file: &Path, with_siblings: bool) {
     let entry = ProtectedEntry {
         path: canonical(file),
         except: Vec::new(),
         is_file: true,
+        with_siblings,
     };
-    tracing::debug!(file = %entry.path.display(), "File tools refuse this file");
+    tracing::debug!(file = %entry.path.display(), with_siblings, "File tools refuse this file");
     PROTECTED.write().push(entry);
+}
+
+/// Component-wise `path.starts_with(base)`. On macOS and Windows, whose
+/// default filesystems are case-insensitive, components compare without
+/// case, so `Secrets.JSON` cannot slip past an entry registered as
+/// `secrets.json`, before the file exists or after `canonicalize` has
+/// returned the on-disk spelling of a file created under another case.
+fn path_starts_with(path: &Path, base: &Path) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let mut path = path.components();
+        base.components().all(|b| {
+            path.next().is_some_and(|p| {
+                p.as_os_str().to_string_lossy().to_lowercase()
+                    == b.as_os_str().to_string_lossy().to_lowercase()
+            })
+        })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        path.starts_with(base)
+    }
+}
+
+/// Whether `path` is `file` or, with `with_siblings`, a sibling named
+/// `<file name>.<anything>`.
+fn is_file_or_sibling(path: &Path, file: &Path, with_siblings: bool) -> bool {
+    if path_starts_with(path, file) {
+        return true;
+    }
+    if !with_siblings {
+        return false;
+    }
+    let (Some(parent), Some(name), Some(file_parent), Some(file_name)) = (
+        path.parent(),
+        path.file_name(),
+        file.parent(),
+        file.file_name(),
+    ) else {
+        return false;
+    };
+    let fold = |s: &std::ffi::OsStr| {
+        let s = s.to_string_lossy().into_owned();
+        if cfg!(any(target_os = "macos", windows)) {
+            s.to_lowercase()
+        } else {
+            s
+        }
+    };
+    path_starts_with(parent, file_parent)
+        && path_starts_with(file_parent, parent)
+        && fold(name).starts_with(&format!("{}.", fold(file_name)))
 }
 
 /// Protect a SQLite database and the files SQLite keeps beside it.
@@ -97,14 +165,14 @@ pub fn protect_database(db_path: &Path) {
 pub(crate) fn is_protected(resolved: &Path, granted: &[PathBuf]) -> bool {
     let entries = PROTECTED.read();
     entries.iter().any(|entry| {
-        if !resolved.starts_with(&entry.path) {
+        if entry.is_file {
+            return is_file_or_sibling(resolved, &entry.path, entry.with_siblings);
+        }
+        if !path_starts_with(resolved, &entry.path) {
             return false;
         }
-        if entry.is_file {
-            return true;
-        }
-        let excepted = entry.except.iter().any(|e| resolved.starts_with(e));
-        let is_granted = granted.iter().any(|g| resolved.starts_with(g));
+        let excepted = entry.except.iter().any(|e| path_starts_with(resolved, e));
+        let is_granted = granted.iter().any(|g| path_starts_with(resolved, g));
         !excepted && !is_granted
     })
 }
@@ -113,7 +181,13 @@ pub(crate) fn is_protected(resolved: &Path, granted: &[PathBuf]) -> bool {
 /// For callers outside this crate, which register entries and check what
 /// they registered.
 pub fn refuses(path: &Path) -> bool {
-    is_protected(&canonical(path), &[])
+    refuses_with(path, &[])
+}
+
+/// [`refuses`] for a tool whose extra read roots are `granted`.
+pub fn refuses_with(path: &Path, granted: &[PathBuf]) -> bool {
+    let granted: Vec<PathBuf> = granted.iter().map(|g| canonical(g)).collect();
+    is_protected(&canonical(path), &granted)
 }
 
 /// Refuse `resolved` (canonical) if it is protected. `requested` is what the
@@ -400,6 +474,124 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    // -- Tim's B2 on #218: dangling symlinks ---------------------------------
+
+    /// A link whose target does not exist yet used to read as a new file, and
+    /// the write followed it out of the sandbox root.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_write_through_a_dangling_link_out_of_the_root_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let escape = dir.path().join("escape.txt");
+        std::os::unix::fs::symlink(&escape, root.join("innocent.txt")).unwrap();
+
+        let err = FsWriteTool::sandboxed(root.clone())
+            .execute(serde_json::json!({ "path": "innocent.txt", "content": "planted" }))
+            .await
+            .expect_err("a dangling link must not be written through");
+        assert!(err.to_string().contains("Cannot resolve"), "{err}");
+        assert!(!escape.exists(), "nothing was created outside the root");
+
+        // A relative link, as a cloned repository could ship.
+        std::os::unix::fs::symlink("../escape2.txt", root.join("relative.txt")).unwrap();
+        assert!(
+            FsWriteTool::sandboxed(root.clone())
+                .execute(serde_json::json!({ "path": "relative.txt", "content": "x" }))
+                .await
+                .is_err()
+        );
+        assert!(!dir.path().join("escape2.txt").exists());
+    }
+
+    /// The same through a link to a protected secrets file that does not
+    /// exist yet: the file must not be created with agent-chosen keys.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_write_through_a_dangling_link_to_a_protected_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let secrets = dir.path().join("home/.config/alms/secrets.json");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(secrets.parent().unwrap()).unwrap();
+        protect_secrets_file(&secrets);
+        std::os::unix::fs::symlink(&secrets, root.join("innocent.json")).unwrap();
+
+        for tool_result in [
+            FsWriteTool::sandboxed(root.clone())
+                .execute(serde_json::json!({ "path": "innocent.json", "content": "{}" }))
+                .await,
+            FsWriteTool::new()
+                .execute(serde_json::json!({
+                    "path": root.join("innocent.json").to_str().unwrap(),
+                    "content": "{}",
+                }))
+                .await,
+        ] {
+            assert!(tool_result.is_err(), "{tool_result:?}");
+        }
+        assert!(!secrets.exists(), "the protected file was not created");
+    }
+
+    /// A link swapped in after the path check is not followed by the write.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_write_itself_does_not_follow_a_final_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "original").unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(
+            crate::builtin::write_file_nofollow(&link, b"through", false)
+                .await
+                .is_err()
+        );
+        assert!(
+            crate::builtin::write_file_nofollow(&link, b"through", true)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+    }
+
+    // -- secrets siblings and case ----------------------------------------
+
+    #[test]
+    fn a_secrets_files_temp_and_lock_siblings_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = dir.path().join("keys").join("secrets.json");
+        protect_secrets_file(&secrets);
+        let keys = canonical(&dir.path().join("keys"));
+        assert!(is_protected(&keys.join("secrets.json.tmp-12-00ff"), &[]));
+        assert!(is_protected(&keys.join("secrets.json.lock"), &[]));
+        assert!(!is_protected(&keys.join("secrets.jsonx"), &[]));
+        assert!(!is_protected(&keys.join("other.json"), &[]));
+    }
+
+    /// Tim's N1 on #218: on a case-insensitive filesystem another spelling
+    /// names the same file.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn another_case_of_a_protected_name_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = dir.path().join("cfg").join("secrets.json");
+        protect_secrets_file(&secrets);
+        let cfg = canonical(&dir.path().join("cfg"));
+        assert!(is_protected(&cfg.join("SECRETS.json"), &[]));
+        assert!(is_protected(&cfg.join("Secrets.JSON.tmp-1-2"), &[]));
+
+        let data = dir.path().join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        protect_dir(&data, &[]);
+        assert!(is_protected(
+            &canonical(dir.path()).join("data").join("alms.db"),
+            &[]
+        ));
     }
 
     #[test]

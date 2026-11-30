@@ -73,6 +73,11 @@ pub struct GatewayConfig {
     /// ([`alms_core::secrets::resolve_secrets_location`]). Tests set it so no
     /// test reads or writes the developer's own file.
     pub secrets_path: Option<std::path::PathBuf>,
+    /// Config files the file tools must not reach: the one this
+    /// configuration was read from and every place one would be looked for
+    /// at the next start ([`AlmsConfig::config_file_candidates`]). Empty for
+    /// a configuration built in code.
+    pub config_files: Vec<std::path::PathBuf>,
     /// The per-test directory `test_support::isolated` put `data_dir` and
     /// `secrets_path` in. It lives as long as the last clone of this config,
     /// i.e. the `Gateway`, and so the `AppState` that owns it, and is
@@ -99,6 +104,7 @@ impl Default for GatewayConfig {
             tools_config: alms_core::config::ToolsConfig::default(),
             security_config: alms_core::config::SecurityConfig::default(),
             secrets_path: None,
+            config_files: Vec::new(),
             #[cfg(test)]
             test_state_dir: None,
         }
@@ -177,6 +183,12 @@ impl GatewayConfig {
             tools_config: config.tools.clone(),
             security_config: config.security.clone(),
             secrets_path: config.server.configured_secrets_path(),
+            config_files: config
+                .config_file
+                .iter()
+                .cloned()
+                .chain(AlmsConfig::config_file_candidates())
+                .collect(),
             #[cfg(test)]
             test_state_dir: None,
         }
@@ -375,7 +387,7 @@ fn protect_gateway_state(config: &GatewayConfig, secrets: &alms_core::secrets::S
                 "The data directory contains the project root; only ALMS's own files in it \
                  are refused to the file tools"
             );
-            for name in ["settings.json", "agent_id", "secrets.json"] {
+            for name in ["settings.json", "agent_id"] {
                 protected::protect_file(&data_dir.join(name));
             }
             protected::protect_database(&data_dir.join("alms.db"));
@@ -387,8 +399,24 @@ fn protect_gateway_state(config: &GatewayConfig, secrets: &alms_core::secrets::S
                 protected::protect_dir(&data_dir.join(dir), &[]);
             }
         } else {
-            let mut except: Vec<std::path::PathBuf> =
-                config.workspace_dir.iter().cloned().collect();
+            let mut except: Vec<std::path::PathBuf> = Vec::new();
+            if let Some(workspace) = config.workspace_dir.as_deref() {
+                if path_is_inside(data_dir, workspace) {
+                    // `ALMS_WORKSPACE_DIR` at or above the data directory:
+                    // excepting it would open the whole data directory
+                    // (settings, logs, other runs' spills) to the tools.
+                    warn!(
+                        workspace_dir = %workspace.display(),
+                        data_dir = %data_dir.display(),
+                        "The agents' workspace directory contains the data directory; it is \
+                         not excepted from the file tools' refusal, so agents cannot reach \
+                         their workspaces through the fs_* tools. Point ALMS_WORKSPACE_DIR \
+                         somewhere else."
+                    );
+                } else {
+                    except.push(workspace.to_path_buf());
+                }
+            }
             let worktrees_parent = config
                 .project_root
                 .as_deref()
@@ -401,20 +429,36 @@ fn protect_gateway_state(config: &GatewayConfig, secrets: &alms_core::secrets::S
     if let Some(db) = config.db_path.as_deref().filter(|p| *p != ":memory:") {
         protected::protect_database(Path::new(db));
     }
-    protected::protect_file(&secrets.path);
+    // Every secrets file a later boot of this configuration could read,
+    // whether it exists yet or not: one the tools could create at a
+    // location the resolver reads would be loaded at the next start, and a
+    // stored key outranks `api_key_env`. So the file in use, the per-user
+    // default unless an explicit path replaces it, and both pre-v0.2.4
+    // locations (beside the database, and in the data directory), each with
+    // its temp and lock siblings.
+    let mut secrets_files = vec![secrets.path.clone()];
+    if config.secrets_path.is_none() {
+        secrets_files.extend(alms_core::secrets::default_secrets_path());
+    }
+    secrets_files.extend(alms_core::secrets::legacy_secrets_path(
+        config.db_path.as_deref(),
+    ));
+    if let Some(data_dir) = config.data_dir.as_deref() {
+        secrets_files.push(data_dir.join("secrets.json"));
+    }
     for notice in &secrets.notices {
-        match notice {
-            alms_core::secrets::SecretsNotice::LegacyIgnored { legacy, .. } => {
-                protected::protect_file(legacy);
-            }
-            // The preferred file too: it is where the operator is told to
-            // move the keys.
-            alms_core::secrets::SecretsNotice::ReadingLegacy { legacy, preferred } => {
-                protected::protect_file(legacy);
-                protected::protect_file(preferred);
-            }
-            alms_core::secrets::SecretsNotice::NoUserConfigDir { .. } => {}
+        if let alms_core::secrets::SecretsNotice::ReadingLegacy { preferred, .. } = notice {
+            secrets_files.push(preferred.clone());
         }
+    }
+    for file in &secrets_files {
+        protected::protect_secrets_file(file);
+    }
+    // The config files, in use or merely looked for: one can name the
+    // provider keys (`api_key`), `[security].allow_full_os_access` and
+    // `shell_policy`.
+    for file in &config.config_files {
+        protected::protect_file(file);
     }
 }
 
@@ -2346,18 +2390,24 @@ mod secrets_path_tests {
         /// Boot a gateway on this install and return it with the WARN
         /// messages emitted while it was built.
         fn boot(&self) -> (Gateway, Vec<String>) {
+            self.boot_with(|config| config)
+        }
+
+        /// [`Self::boot`] with `adjust` applied to the config first.
+        fn boot_with(
+            &self,
+            adjust: impl FnOnce(GatewayConfig) -> GatewayConfig,
+        ) -> (Gateway, Vec<String>) {
+            let config = adjust(GatewayConfig {
+                db_path: Some(self.data_dir.join("alms.db").display().to_string()),
+                data_dir: Some(self.data_dir.clone()),
+                project_root: Some(self.project.clone()),
+                workspace_dir: Some(self.data_dir.join("agents")),
+                ..GatewayConfig::default()
+            });
             let mut gateway = None;
             let captured = capture_events(tracing::Level::WARN, || {
-                gateway = Some(
-                    Gateway::new(GatewayConfig {
-                        db_path: Some(self.data_dir.join("alms.db").display().to_string()),
-                        data_dir: Some(self.data_dir.clone()),
-                        project_root: Some(self.project.clone()),
-                        workspace_dir: Some(self.data_dir.join("agents")),
-                        ..GatewayConfig::default()
-                    })
-                    .unwrap(),
-                );
+                gateway = Some(Gateway::new(config).unwrap());
             });
             let messages = captured.iter().map(|e| e.message.clone()).collect();
             (gateway.unwrap(), messages)
@@ -2411,7 +2461,7 @@ mod secrets_path_tests {
                 && warning.contains(&i.new_file.display().to_string()),
             "names both files: {warning}"
         );
-        assert!(warning.contains("mv \""), "{warning}");
+        assert!(warning.contains("mv -n \""), "{warning}");
     }
 
     #[test]
@@ -2478,6 +2528,124 @@ mod secrets_path_tests {
                 allowed.display()
             );
         }
+    }
+
+    // -- Tim's review of #218 ------------------------------------------------
+
+    /// S7: both pre-v0.2.4 locations are refused whether or not a file is
+    /// there yet. One created there would be read at the next boot, and a
+    /// stored key outranks `api_key_env`.
+    #[test]
+    fn the_legacy_locations_cannot_be_planted() {
+        let i = install();
+        let db = i.project.join("db").join("alms.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let (_gateway, _) = i.boot_with(|config| GatewayConfig {
+            db_path: Some(db.display().to_string()),
+            ..config
+        });
+        use alms_runtime::protected::refuses;
+        for planted in [
+            i.project.join("db").join("secrets.json"),
+            i.data_dir.join("secrets.json"),
+            i.new_file.clone(),
+            i.new_file.with_file_name("secrets.json.tmp-1-2"),
+        ] {
+            assert!(!planted.exists());
+            assert!(refuses(&planted), "{} must be refused", planted.display());
+        }
+    }
+
+    /// S6: the config file in use, and every place one is looked for, are
+    /// refused.
+    #[test]
+    fn the_config_files_are_refused() {
+        let i = install();
+        let in_use = i.project.join("alms.toml");
+        std::fs::write(&in_use, "[server]\n").unwrap();
+        let home_config = i.new_file.with_file_name("config.toml");
+        let (_gateway, _) = i.boot_with(|config| GatewayConfig {
+            config_files: vec![in_use.clone(), home_config.clone()],
+            ..config
+        });
+        assert!(alms_runtime::protected::refuses(&in_use));
+        assert!(alms_runtime::protected::refuses(&home_config));
+
+        let loaded = AlmsConfig::from_file(&in_use).unwrap();
+        assert_eq!(loaded.config_file.as_deref(), Some(in_use.as_path()));
+        assert!(
+            GatewayConfig::from_alms_config(&loaded)
+                .config_files
+                .contains(&in_use),
+            "the gateway keeps the path the config was read from"
+        );
+    }
+
+    /// S8: a data directory that contains the project root is not refused as
+    /// a whole (that would refuse the project); ALMS's own files in it are.
+    #[test]
+    fn a_data_dir_containing_the_project_refuses_only_alms_files() {
+        let i = install();
+        let (_gateway, warnings) = i.boot_with(|config| GatewayConfig {
+            data_dir: Some(i.project.clone()),
+            db_path: Some(i.project.join("alms.db").display().to_string()),
+            ..config
+        });
+        assert!(
+            warnings
+                .iter()
+                .any(|m| m.contains("data directory contains the project root")),
+            "{warnings:?}"
+        );
+        use alms_runtime::protected::refuses;
+        for refused in ["settings.json", "alms.db", "logs/alms.log", "secrets.json"] {
+            assert!(refuses(&i.project.join(refused)), "{refused}");
+        }
+        assert!(!refuses(&i.project.join("src").join("main.rs")));
+    }
+
+    /// N3: a workspace directory at or above the data directory is not
+    /// excepted, or the whole data directory would open up.
+    #[test]
+    fn a_workspace_dir_containing_the_data_dir_is_not_excepted() {
+        let i = install();
+        let (_gateway, warnings) = i.boot_with(|config| GatewayConfig {
+            workspace_dir: Some(i.data_dir.clone()),
+            ..config
+        });
+        assert!(
+            warnings
+                .iter()
+                .any(|m| m.contains("contains the data directory")),
+            "{warnings:?}"
+        );
+        assert!(alms_runtime::protected::refuses(
+            &i.data_dir.join("settings.json")
+        ));
+    }
+
+    /// S8: the boot WARN for a secrets file inside the project root.
+    #[test]
+    fn a_secrets_file_inside_the_project_is_warned_about() {
+        let i = install();
+        let inside = i.project.join("keys").join("secrets.json");
+        let (_gateway, warnings) = i.boot_with(|config| GatewayConfig {
+            secrets_path: Some(inside.clone()),
+            ..config
+        });
+        assert!(
+            warnings
+                .iter()
+                .any(|m| m.contains("secrets file is inside the project root")),
+            "{warnings:?}"
+        );
+        let (_gateway, warnings) = i.boot();
+        assert!(
+            !warnings
+                .iter()
+                .any(|m| m.contains("secrets file is inside the project root")),
+            "{warnings:?}"
+        );
     }
 
     #[test]

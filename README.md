@@ -113,8 +113,8 @@ decisions, and you should know them before deploying:
   agents and the operator. Do not expose the gateway to untrusted users.
 - **Agents may be able to read the secrets store.** Since v0.2.4 it lives outside the
   project, at `~/.config/alms/secrets.json`, and the `fs_*` tools refuse it and the rest
-  of ALMS's own state under `.alms/`. On Linux, Landlock keeps `shell` out of the home
-  directory too. On macOS and Windows `shell` can read the file, and an upgraded install
+  of ALMS's own state under `.alms/`. On Linux, Landlock keeps a sandboxed `shell` out of
+  the home directory too, unless the project root is or contains your home directory. On macOS and Windows `shell` can read the file, and an upgraded install
   still using the old `.alms/secrets.json` keeps it inside the project until you move it
   (see `docs/config.md`). Set
   `ALMS_MASTER_KEY` to encrypt that file at rest (AES-256-GCM); shell children do not

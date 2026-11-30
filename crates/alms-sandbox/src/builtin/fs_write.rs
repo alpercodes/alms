@@ -173,21 +173,16 @@ impl Tool for FsWriteTool {
 
         match mode {
             "write" => {
-                tokio::fs::write(&resolved, content)
+                super::write_file_nofollow(&resolved, content.as_bytes(), false)
                     .await
                     .map_err(|e| SandboxError::Io(format!("Failed to write '{}': {}", path, e)))?;
             }
             "append" => {
-                use tokio::io::AsyncWriteExt;
-                let mut file = tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&resolved)
+                super::write_file_nofollow(&resolved, content.as_bytes(), true)
                     .await
-                    .map_err(|e| SandboxError::Io(format!("Failed to open '{}': {}", path, e)))?;
-                file.write_all(content.as_bytes()).await.map_err(|e| {
-                    SandboxError::Io(format!("Failed to append to '{}': {}", path, e))
-                })?;
+                    .map_err(|e| {
+                        SandboxError::Io(format!("Failed to append to '{}': {}", path, e))
+                    })?;
             }
             // Unreachable: `mode` was validated against the allowed set above
             // before any filesystem mutation occurred.

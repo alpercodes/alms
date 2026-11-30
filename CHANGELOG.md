@@ -17,25 +17,44 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   root every agent's tools work in, and unencrypted unless `ALMS_MASTER_KEY` is set. The
   new default is per user, so every project shares one set of keys. To give a project its
   own file, set `[server].secrets_path` in `alms.toml` or `ALMS_SECRETS_PATH`, which wins.
-  Gateways sharing the file re-read it before saving a key change, so they don't undo each
-  other's changes. `alms auth` and the gateway still resolve the same file. Also new: the
-  `fs_*` tools refuse ALMS's own state, with or without a sandbox root. That covers
-  everything under the data directory except `agents/` and `worktrees/`, so the database,
-  `settings.json`, `logs/` and other runs' `shell_output/` and `tool-output/` spills. It
-  also covers the database and secrets files wherever they are. `fs_grep` and `fs_glob`
-  skip those files. A run's own spill files stay readable. `shell` is not covered. On Linux
-  Landlock keeps it out of the home directory, so it can't reach the new file. On macOS
-  and Windows it can read the file, and on every platform it can read the rest of `.alms/`
+  A leading `~` in either is your home directory. Processes sharing the file lock it,
+  re-read it and only then save a key change, so they don't undo each other's changes.
+  Every process sharing it needs the same `ALMS_MASTER_KEY`: one that can't read the file
+  refuses the change rather than overwrite it. `alms auth` and the gateway still resolve
+  the same file. ALMS creates its directory with mode 0700.
+
+  Also new: the `fs_*` tools refuse ALMS's own state, with or without a sandbox root. That
+  covers everything under the data directory except `agents/` and `worktrees/`, so the
+  database, `settings.json`, `logs/` and spill files. It also covers the database, the
+  secrets file at every location it could be read from (in use or not yet created), and
+  `alms.toml` and `~/.config/alms/config.toml`, wherever they are. `fs_grep` and `fs_glob`
+  skip those files. A symlink whose target does not exist is refused, so a write can no
+  longer follow one out of the project, and `fs_write` and `fs_edit` don't follow a link at
+  the final component on Unix. A run can still read its own spill files and those of its
+  agent's earlier runs on the same session; other runs' spill files, a DM peer's included,
+  are refused. An agent that edited `alms.toml` with `fs_write` or `fs_edit` now gets a
+  refusal. `shell` is not covered. On Linux, Landlock keeps a sandboxed `shell` out of the
+  home directory, so it can't reach the new file, unless the project root is or contains
+  `$HOME`. An unsandboxed `shell` (`shell_policy = "unrestricted"`,
+  `[security].allow_full_os_access`) reaches it on every platform. On macOS and Windows
+  `shell` can read the file, and on every platform it can read the rest of `.alms/`
   (`docs/security-model.md` § 4.4).
 
   **After upgrading**, a gateway with a `secrets.json` beside its database and none at the
   new path keeps reading and writing the old file, so its keys keep working. It logs a WARN
   at boot naming both files, and every `alms auth` command prints the same notice. The file
   is not moved for you. Until you move it, the keys stay inside the project, where `shell`
-  can read them. Stop the gateway, then run the `mkdir -p … && mv …` from the notice. If
-  both files exist, the new one is used and the old one is ignored and never merged; set
-  any key you still need with `alms auth set`, then delete the old file. An agent that used
-  `fs_read` or `fs_grep` on `.alms/` outside `agents/` now gets a refusal.
+  can read them. Stop the gateway, then run the `mkdir -m 700 -p … && mv -n …` from the
+  notice. If both files exist, the new one is used and the old one is ignored and never
+  merged. An agent that used `fs_read` or `fs_grep` on `.alms/` outside `agents/` now gets
+  a refusal.
+
+  **With several projects**, each project's notice names the same per-user file. The first
+  `mv -n` moves that project's keys there, and later ones leave their file in place (`-n`
+  never overwrites), after which those projects report it as ignored. If their keys are
+  the same, delete the old files. If they differ (separate accounts, say), don't set them
+  in the shared file, which would switch the first project's keys too: give each such
+  project its own `[server].secrets_path` and move its old file there.
 
 - **A config file that can't be read or parsed now stops ALMS instead of being ignored.**
   Before, one typo in `alms.toml` discarded the whole file, including `shell_policy` and

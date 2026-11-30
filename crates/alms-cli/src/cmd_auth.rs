@@ -140,9 +140,9 @@ fn running_gateway_outcome(provider: &str, url: &str) -> String {
 ///
 /// `main` resolves it here, and the #170 parity test compares it with the
 /// file a gateway built from the same config loads. It is
-/// [`ServerConfig::secrets_path`](alms_core::config::ServerConfig::secrets_path).
+/// [`ServerConfig::resolved_secrets_path`](alms_core::config::ServerConfig::resolved_secrets_path).
 pub(crate) fn secrets_file(config: &AlmsConfig) -> PathBuf {
-    config.server.secrets_path()
+    config.server.resolved_secrets_path()
 }
 
 /// Run one `alms auth` subcommand against `secrets_path` (from
@@ -987,7 +987,7 @@ mod tests {
             notice.contains(&i.new_file.display().to_string()),
             "{notice}"
         );
-        assert!(notice.contains("mv \""), "{notice}");
+        assert!(notice.contains("mv -n \""), "{notice}");
 
         secrets_of(&i.new_file)
             .set_key("anthropic", "sk-ant-new")
@@ -996,7 +996,7 @@ mod tests {
         let notice = notices(&i.config);
         assert!(notice.contains("not merged"), "{notice}");
         assert!(notice.contains("delete"), "{notice}");
-        assert!(!notice.contains("mv \""), "{notice}");
+        assert!(!notice.contains("mv -n \""), "{notice}");
     }
 
     /// With only the old file on disk, `set` writes to it: the file in use.
@@ -1033,7 +1033,7 @@ mod tests {
         );
         assert!(!i.new_file.exists(), "nothing was moved or created");
         let notice = String::from_utf8(err).unwrap();
-        assert!(notice.contains("mv \""), "{notice}");
+        assert!(notice.contains("mv -n \""), "{notice}");
     }
 
     /// A failed command still gets the notice: the operator is most likely

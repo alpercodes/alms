@@ -28,7 +28,10 @@ uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"
-# `EOPNOTSUPP` for the Landlock `pre_exec` closure's not-enforced error.
+
+[target.'cfg(unix)'.dependencies]
+# `EOPNOTSUPP` for the Landlock `pre_exec` closure's not-enforced error, and
+# `O_NOFOLLOW` for the file tools' writes.
 libc = "0.2"
 
 [dev-dependencies]

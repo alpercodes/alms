@@ -343,7 +343,7 @@ impl Tool for FsEditTool {
         };
 
         // Write back.
-        tokio::fs::write(&resolved, &new_content)
+        super::write_file_nofollow(&resolved, new_content.as_bytes(), false)
             .await
             .map_err(|e| SandboxError::Io(format!("Failed to write '{}': {}", path, e)))?;
 
@@ -424,7 +424,7 @@ impl FsEditTool {
         let is_md = is_markdown_file(display_path);
         let cleaned = strip_trailing_whitespace(new_string, is_md, "\n");
 
-        tokio::fs::write(resolved, &cleaned)
+        super::write_file_nofollow(resolved, cleaned.as_bytes(), false)
             .await
             .map_err(|e| SandboxError::Io(format!("Failed to write '{}': {}", display_path, e)))?;
 

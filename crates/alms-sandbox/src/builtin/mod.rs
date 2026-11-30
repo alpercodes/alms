@@ -300,9 +300,22 @@ pub(crate) fn canonicalize_best_effort(path: &Path) -> std::io::Result<PathBuf> 
             }
             Component::Normal(c) => {
                 let candidate = resolved.join(c);
-                if candidate.exists() {
-                    // Resolve symlinks for the segment that exists
-                    resolved = std::fs::canonicalize(&candidate)?;
+                // `symlink_metadata`, not `exists`: `exists` follows links,
+                // so a link whose target is missing read as "not there" and
+                // was kept as a plain path. A write through it then followed
+                // the link to wherever it points, outside the sandbox root
+                // or onto a protected file not created yet. Any entry that
+                // is there, link or not, must resolve.
+                if std::fs::symlink_metadata(&candidate).is_ok() {
+                    resolved = std::fs::canonicalize(&candidate).map_err(|e| {
+                        std::io::Error::new(
+                            e.kind(),
+                            format!(
+                                "'{}' is a symbolic link whose target does not resolve: {e}",
+                                candidate.display()
+                            ),
+                        )
+                    })?;
                 } else {
                     resolved = candidate;
                 }
@@ -312,11 +325,38 @@ pub(crate) fn canonicalize_best_effort(path: &Path) -> std::io::Result<PathBuf> 
     Ok(resolved)
 }
 
+/// Write `data` to `path`, truncating or appending, without following a
+/// symbolic link at the final component (`O_NOFOLLOW` on Unix).
+///
+/// The path checks resolve links before a write, but a link swapped in
+/// between the check and the write would otherwise still be followed.
+/// Windows has no `O_NOFOLLOW`; there the check alone applies.
+pub(crate) async fn write_file_nofollow(
+    path: &Path,
+    data: &[u8],
+    append: bool,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true);
+    if append {
+        options.append(true);
+    } else {
+        options.write(true).truncate(true);
+    }
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(path).await?;
+    file.write_all(data).await?;
+    file.flush().await
+}
+
 /// Normalize a path when no sandbox root is configured.
 ///
 /// Uses `canonicalize_best_effort` so that `./foo.txt` and `foo.txt` resolve to
-/// the same cache key. Falls back to `PathBuf::from(path)` if canonicalization
-/// fails (e.g. the drive root is inaccessible).
+/// the same cache key. A path that exists but does not resolve (a symbolic
+/// link to a missing target, or an entry that can't be resolved) is refused,
+/// as under a sandbox root: what such a path names cannot be checked.
 ///
 /// Without a sandbox root ALMS's own state is still refused
 /// ([`crate::protected`]): `allow_full_os_access` opens the machine to the
@@ -324,12 +364,10 @@ pub(crate) fn canonicalize_best_effort(path: &Path) -> std::io::Result<PathBuf> 
 pub(crate) async fn normalize_unsandboxed_path(path: &str) -> SandboxResult<PathBuf> {
     let path_owned = path.to_owned();
     let resolved =
-        match tokio::task::spawn_blocking(move || canonicalize_best_effort(Path::new(&path_owned)))
+        tokio::task::spawn_blocking(move || canonicalize_best_effort(Path::new(&path_owned)))
             .await
-        {
-            Ok(Ok(p)) => p,
-            _ => PathBuf::from(path),
-        };
+            .map_err(|e| SandboxError::SandboxViolation(format!("Path check task failed: {e}")))?
+            .map_err(|e| SandboxError::SandboxViolation(format!("Cannot resolve '{path}': {e}")))?;
     crate::protected::reject_protected(&resolved, path, &[])?;
     Ok(resolved)
 }

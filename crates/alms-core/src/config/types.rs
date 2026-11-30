@@ -122,7 +122,8 @@ pub struct ServerConfig {
     /// The secrets file, chosen explicitly. Empty (the default) means the
     /// per-user `~/.config/alms/secrets.json`; see
     /// [`Self::secrets_location`]. `ALMS_SECRETS_PATH` overrides it. A
-    /// relative path is taken against the working directory.
+    /// leading `~` is the home directory; any other relative path is taken
+    /// against the working directory.
     pub secrets_path: String,
     /// Bearer token for API authentication — loaded from env only
     #[serde(skip)]
@@ -163,10 +164,11 @@ impl ServerConfig {
         })
     }
 
-    /// [`Self::secrets_path`] if set, as a path.
+    /// [`Self::secrets_path`] if set, as a path, with a leading `~`
+    /// expanded to the home directory (`super::expand_tilde`).
     pub fn configured_secrets_path(&self) -> Option<PathBuf> {
         let path = self.secrets_path.trim();
-        (!path.is_empty()).then(|| PathBuf::from(path))
+        (!path.is_empty()).then(|| super::expand_tilde(path))
     }
 
     /// Which secrets file this configuration uses, and what to tell the
@@ -185,8 +187,8 @@ impl ServerConfig {
     }
 
     /// The secrets file this configuration reads and writes:
-    /// [`Self::secrets_location`]'s path.
-    pub fn secrets_path(&self) -> PathBuf {
+    /// [`Self::secrets_location`]'s path. Probes the filesystem.
+    pub fn resolved_secrets_path(&self) -> PathBuf {
         self.secrets_location().path
     }
 

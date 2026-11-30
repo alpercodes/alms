@@ -527,7 +527,14 @@ so the prefix check above lets every `fs_*` tool into it. Since v0.2.4 the
 gateway registers its own state at boot
 (`crates/alms-sandbox/src/protected.rs`, `protect_gateway_state` in
 `crates/alms-gateway/src/gateway.rs`), and all six file tools refuse it
-after canonicalization, so a symlink or `..` into it is refused too:
+after canonicalization, so a symlink or `..` into it is refused too. A
+symlink whose target does not exist is refused as well ("Cannot resolve"):
+a write through it would otherwise follow it to wherever it points, outside
+the root or onto a protected file not created yet, and a cloned repository
+can ship such a link. `fs_write` and `fs_edit` also open their target with
+`O_NOFOLLOW` on Unix, so a link swapped in after the check is not followed
+at the final component. On macOS and Windows, whose default filesystems
+are case-insensitive, protected names compare without case.
 
 - **The data directory**, except the parts agents are meant to use:
   `.alms/agents/` (agent metadata, `.ephemeral/` subagent workspaces,
@@ -535,17 +542,27 @@ after canonicalization, so a symlink or `..` into it is refused too:
   `.alms/worktrees/` (worktree mode). Everything else under it is refused:
   `alms.db*`, `settings.json`, `logs/`, `agent_id`, Telegram offsets, a
   legacy `secrets.json`, and `shell_output/` and `tool-output/`.
-- **A run's own spill directories stay readable.** The gateway grants each
-  run its own `shell_output/<run>/` and `tool-output/<run>/` as extra read
-  roots (§ 4.5a), and a path inside a granted root is allowed. Another
-  run's spill files are refused. Before v0.2.4 the § 4.5a claim that agent B
-  cannot read agent A's spills did not hold for the default layout, since
-  both lived inside B's primary root.
-- **The database and secrets files, wherever they are.** `ALMS_DB_PATH`
-  and `ALMS_SECRETS_PATH` can put them anywhere, including inside the
-  project. Both are refused by path even inside a granted root, and so are
-  the database's `-wal` / `-shm` / `-journal` files and every legacy
-  secrets file the boot notices name.
+- **A run's spill directories stay readable to it.** The gateway grants
+  each run its own `shell_output/<run>/` and `tool-output/<run>/`, and those
+  of the same agent's earlier runs on the same session (whose recovery
+  hints are in its history), as extra read roots (§ 4.5a). A path inside a
+  granted root is allowed. Every other run's spill files are refused,
+  including the DM peer's on a shared session. Before v0.2.4 the § 4.5a
+  claim that agent B cannot read agent A's spills did not hold for the
+  default layout, since both lived inside B's primary root.
+- **The database, secrets and config files, wherever they are.**
+  `ALMS_DB_PATH` and `ALMS_SECRETS_PATH` can put them anywhere, including
+  inside the project. They are refused by path even inside a granted root,
+  and so are the database's `-wal` / `-shm` / `-journal` files. Every
+  location a secrets file could be read from at the next boot is refused
+  whether a file is there yet or not: the one in use, the per-user default,
+  and both pre-v0.2.4 locations (beside the database, and in the data
+  directory), each with its `secrets.json.<anything>` temp and lock
+  siblings. A file an agent created at one of them would be read at the
+  next start, and a stored key outranks `api_key_env`. The config file in
+  use and every place one is looked for (`./alms.toml`,
+  `~/.config/alms/config.toml`) are refused too: one can hold a literal
+  `api_key`, `[security].allow_full_os_access` and `shell_policy`.
 - **`fs_grep` and `fs_glob`** skip refused files during a walk instead of
   failing, so searching the project root works and returns nothing from
   `.alms/` outside `agents/` and `worktrees/`. Naming a refused directory as
@@ -556,7 +573,17 @@ after canonicalization, so a symlink or `..` into it is refused too:
 
 If `ALMS_DATA_DIR` points at the project root or a parent of it, refusing
 the directory would refuse the whole project. The gateway then refuses only
-the files and directories ALMS writes there, and logs a WARN.
+the files and directories ALMS writes there, and logs a WARN. If
+`ALMS_WORKSPACE_DIR` is the data directory or contains it, it is not
+excepted (that would open the whole data directory), with a WARN.
+
+Two limits of a path check. It resolves the path and then opens it, so a
+`shell` command running at the same moment can swap a link in between;
+`O_NOFOLLOW` covers the final component of a write, not the directories
+above it. And it cannot see hard links: a hard link to a protected file
+reads as an ordinary file. Making one needs write access to both places,
+which an agent's `shell` does not have across the Landlock boundary on
+Linux (`Refer` is not granted), and which elsewhere it has anyway.
 
 **This is defence in depth for the file tools only. `shell` is not
 covered.** It does not inspect paths in a command (see *Shell sandboxing
@@ -579,13 +606,25 @@ not refused. What actually keeps the provider keys from `shell`:
   user can. Set `ALMS_MASTER_KEY` so the file is encrypted at rest, and
   keep `guarded` posture or `[tools].enabled` without `shell` for agents
   you do not trust.
+- **Never for an unsandboxed `shell`** (`shell_policy = "unrestricted"`,
+  or an agent on `[security].allow_full_os_access`): it reaches what the
+  daemon's OS user can, on every platform.
 - On **every platform**, the rest of the data directory stays readable to
   `shell` wherever `shell` can reach it: on Linux, Landlock allows the
   whole project root, and `.alms/` is inside it. That includes `alms.db`
-  (sessions, the agent registry; see § 8.1) and `settings.json`.
+  (sessions, the agent registry with each agent's own Telegram bot token,
+  which is a secret still inside the project; see § 8.1) and
+  `settings.json`.
 - An upgraded install still reading the legacy `./.alms/secrets.json`
   (`docs/config.md`) has its keys inside the project root, readable by
   `shell` on every platform, until the operator moves the file.
+- On Linux the sandboxed `shell` can also *write* inside the project root,
+  so it can plant a `secrets.json` at a pre-v0.2.4 location. If no file
+  exists at the per-user location yet (keys come from `api_key_env`, say),
+  the next boot reads the planted file, and its keys outrank `api_key_env`.
+  The file tools cannot do this. Moving the keys to the per-user file
+  closes it, because the new file then wins; the legacy fallback is meant
+  to be dropped after one release.
 
 #### Sibling-workspace reads (#242)
 
@@ -1000,12 +1039,17 @@ retention_days = 7   # Default: 7
 
 **Trust model:**
 
-- Spill files for agent A's tool calls are **only** readable by agent A.
-  The gateway widens A's `fs_read`/`fs_list`/`fs_grep`/`fs_glob`
-  `extra_read_roots` to include the per-run spill directory, NOT the
-  whole `tool-output/` tree. Agent B cannot `fs_read` agent A's spilled
-  output because B's `extra_read_roots` only contains B's own per-run
-  spill directory.
+- Through the file tools, a run's spill files are readable only by the
+  run that wrote them and by its agent's later runs on the same session.
+  The gateway widens a run's `fs_read`/`fs_list`/`fs_grep`/`fs_glob`
+  `extra_read_roots` to those per-run directories, NOT the whole
+  `tool-output/` tree, and the rest of the data directory is refused
+  ([§ 4.4](#alms-state-is-refused-to-the-file-tools)). This holds for the
+  file tools only: `shell` can read the spill directories wherever it can
+  reach the data directory, and without `ALMS_AUTH_TOKEN` an agent can
+  read other runs' tool output over the loopback API
+  (`GET /runs/{id}/tool-calls`, `GET /sessions/{id}/messages`) with
+  `http_get`.
 - Subagents under task ID T live at `tool-output/sub-{T}/` and receive
   that subdirectory as their extra read root. Sibling subagents under
   the same parent cannot read each other's spills.
@@ -1245,7 +1289,7 @@ Default posture recommendations:
 - Anything a sender has ingested — an `http_get` of an arbitrary URL, a file or repository it did not write — can reach a `guarded` agent's tools this way (§ 3.3).
 - On macOS and Windows, a promoted run's `shell` has no filesystem boundary ([§ 4.4](#shell-sandboxing-platform-asymmetry)): it has the daemon OS user's reach. So does a `shell` that is not sandboxed on Linux. On a Linux kernel without Landlock, a sandboxed `shell` refuses every command.
 - A promoted run can turn approval off for the runs a human starts, too. The gateway points `shell` at the live database through `ALMS_DATA_DIR`, and `alms agent config <name> --posture full_control` writes the agent registry in SQLite directly, with no API call and so no `ALMS_AUTH_TOKEN` check. Wherever `shell` can reach the data directory, one unapproved `shell` call can make any agent `full_control` until someone sets it back. It can on macOS and Windows, and from a `shell` that is not sandboxed, wherever the data directory lives, and on Linux with Landlock whenever the data directory is inside the shell's sandbox root, as the default `./.alms` is inside the default project root. So "`guarded` governs the runs a human starts" holds only until a promoted run does this.
-- The same reach turns the `shell` sandbox off for every agent. The gateway applies `{data_dir}/settings.json` at startup, including `tools.shell_policy`, and reads `alms.toml` from its working directory, the default project root. Nothing write-protects either file. Wherever `shell` or `fs_write` can reach either, one unapproved call can set `shell_policy = "unrestricted"`, or add an agent to `[security].allow_full_os_access` (in `alms.toml`), from the next start. An `alms.toml` it leaves unparseable or invalid stops the next start instead: `alms gateway` exits rather than falling back to defaults. A `settings.json` it leaves unreadable does not: the gateway logs a WARN, skips it, and starts on the `alms.toml` and environment values. `settings.json` outranks `alms.toml` and `ALMS_SHELL_POLICY` for every run except a Telegram-triggered one, which never reads `settings.json`. Without `ALMS_AUTH_TOKEN`, `PATCH /settings` changes `shell_policy` for every run that starts afterwards except Telegram-triggered ones: Landlock in ALMS restricts the filesystem, not the network, so a sandboxed `shell` can reach the gateway on loopback. This is established from the code; it has not been run end to end.
+- The same reach turns the `shell` sandbox off for every agent. The gateway applies `{data_dir}/settings.json` at startup, including `tools.shell_policy`, and reads `alms.toml` from its working directory, the default project root. Since v0.2.4 the file tools refuse both ([§ 4.4](#alms-state-is-refused-to-the-file-tools)), but `shell` can write either wherever it reaches it, and one unapproved `shell` call can set `shell_policy = "unrestricted"`, or add an agent to `[security].allow_full_os_access` (in `alms.toml`), from the next start. An `alms.toml` it leaves unparseable or invalid stops the next start instead: `alms gateway` exits rather than falling back to defaults. A `settings.json` it leaves unreadable does not: the gateway logs a WARN, skips it, and starts on the `alms.toml` and environment values. `settings.json` outranks `alms.toml` and `ALMS_SHELL_POLICY` for every run except a Telegram-triggered one, which never reads `settings.json`. Without `ALMS_AUTH_TOKEN`, `PATCH /settings` changes `shell_policy` for every run that starts afterwards except Telegram-triggered ones: Landlock in ALMS restricts the filesystem, not the network, so a sandboxed `shell` can reach the gateway on loopback. This is established from the code; it has not been run end to end.
 
 **What an operator can do today.** Within one gateway, treat every agent as able to run every other agent's tools without approval.
 

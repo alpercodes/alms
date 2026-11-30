@@ -1115,6 +1115,47 @@ pub(super) fn apply_send_message_fold(
     }
 }
 
+/// How many of a session's most recent runs [`earlier_run_spill_dirs`]
+/// looks at.
+const EARLIER_SPILL_RUNS: usize = 200;
+
+/// The spill directories (`shell_output/<run>/`, `tool-output/<run>/`) of
+/// `agent_id`'s earlier runs on `session_id` that still exist, for the file
+/// tools to read.
+///
+/// A run's own spill directories are granted by `with_shell_spill` and
+/// `with_tool_output_truncate`. Its history also carries the recovery hints
+/// of earlier runs on the session, and without this the agent following
+/// one would be refused. Only this agent's runs count: a DM session is
+/// shared with the peer, whose spills stay out of reach, as do other
+/// sessions' and subagents' (`sub-<task>`). Retention removes old
+/// directories, which then no longer exist and are skipped.
+pub(super) fn earlier_run_spill_dirs(
+    state: &AppState,
+    session_id: SessionId,
+    agent_id: AgentId,
+    run_id: RunId,
+) -> Vec<std::path::PathBuf> {
+    let spill_roots = [
+        state.data_dir.join(alms_runtime::spill::SPILL_DIR_NAME),
+        state
+            .data_dir
+            .join(alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME),
+    ];
+    state
+        .run_manager
+        .list_by_session(session_id, EARLIER_SPILL_RUNS)
+        .into_iter()
+        .filter(|run| run.agent_id == agent_id && run.run_id != run_id)
+        .flat_map(|run| {
+            spill_roots
+                .iter()
+                .map(move |root| root.join(run.run_id.0.to_string()))
+        })
+        .filter(|dir| dir.is_dir())
+        .collect()
+}
+
 /// RAII guard that calls [`crate::server::RunManager::untrack_in_flight`] on drop.
 ///
 /// This ensures the in-flight counter is always decremented even when the
@@ -2310,6 +2351,14 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
             trunc_cfg.max_bytes,
             trunc_cfg.max_lines,
         );
+    }
+
+    // The same agent's earlier runs on this session left spill files whose
+    // recovery hints are still in the history this run reads. The data
+    // directory is refused to the file tools (v0.2.4), so grant those
+    // directories as well, and only those.
+    for dir in earlier_run_spill_dirs(&state, session_id, agent_id, run_id) {
+        runtime = runtime.with_extra_fs_read_root(dir);
     }
 
     // Pin the agent's filesystem-sandbox boundary at the project root
@@ -3728,6 +3777,78 @@ mod tests {
     /// Helper to create a basic run for testing.
     fn test_run() -> Run {
         Run::new(SessionId::new(), AgentId::new(), "test".into())
+    }
+
+    /// Tim's S5/S8 on #218, through the gateway's own wiring: the data
+    /// directory is refused to the file tools, a run reads its own spill
+    /// files and those of its agent's earlier runs on the session, and
+    /// nobody else's.
+    #[tokio::test]
+    async fn a_run_reads_its_sessions_earlier_spills_and_no_one_elses() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::TestAppState::new()
+            .data_dir(dir.path())
+            .build();
+        let (agent, peer) = (AgentId::new(), AgentId::new());
+        let (session, other_session) = (SessionId::new(), SessionId::new());
+        let run_on = |session_id, agent_id| {
+            let run = Run::new(session_id, agent_id, "x".into());
+            state.run_manager.insert_run(run.clone()).unwrap();
+            run.run_id
+        };
+        let earlier = run_on(session, agent);
+        let current = run_on(session, agent);
+        let peers = run_on(session, peer);
+        let elsewhere = run_on(other_session, agent);
+        let spill_file = |run: RunId, kind: &str| {
+            let file = dir
+                .path()
+                .join(kind)
+                .join(run.0.to_string())
+                .join("out.txt");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "spilled").unwrap();
+            file
+        };
+        for run in [earlier, current, peers, elsewhere] {
+            spill_file(run, alms_runtime::spill::SPILL_DIR_NAME);
+            spill_file(
+                run,
+                alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME,
+            );
+        }
+
+        // What `execute_run` grants: the run's own directories, then the
+        // earlier ones.
+        let mut granted: Vec<std::path::PathBuf> = [
+            alms_runtime::spill::SPILL_DIR_NAME,
+            alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME,
+        ]
+        .iter()
+        .map(|kind| dir.path().join(kind).join(current.0.to_string()))
+        .collect();
+        granted.extend(earlier_run_spill_dirs(&state, session, agent, current));
+
+        use alms_runtime::protected::refuses_with;
+        for kind in [
+            alms_runtime::spill::SPILL_DIR_NAME,
+            alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME,
+        ] {
+            let file = |run: RunId| {
+                dir.path()
+                    .join(kind)
+                    .join(run.0.to_string())
+                    .join("out.txt")
+            };
+            assert!(!refuses_with(&file(current), &granted), "own {kind}");
+            assert!(!refuses_with(&file(earlier), &granted), "earlier {kind}");
+            assert!(refuses_with(&file(peers), &granted), "the DM peer's {kind}");
+            assert!(
+                refuses_with(&file(elsewhere), &granted),
+                "another session's {kind}"
+            );
+        }
+        assert!(refuses_with(&dir.path().join("settings.json"), &granted));
     }
 
     #[test]

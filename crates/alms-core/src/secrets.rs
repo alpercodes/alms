@@ -116,27 +116,37 @@ impl SecretsNotice {
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
                 // `mv` is POSIX; cmd.exe calls it `move`. The paths are what
-                // the operator needs, whatever their shell.
+                // the operator needs, whatever their shell. `-n`: with
+                // several projects upgraded at once, each one's notice names
+                // the same per-user file, and a second `mv` must not
+                // overwrite the keys the first one moved there.
                 format!(
-                    "Reading API keys from {legacy}, where secrets.json lived before v0.2.4. That \
-                     is inside the data directory, which is usually inside the project root that \
-                     agents' tools work in. The secrets file now belongs at {preferred}, outside \
-                     any project. ALMS does not move it for you. Stop the gateway, then run: \
-                     mkdir -p \"{parent}\" && mv \"{legacy}\" \"{preferred}\". Until then, key \
-                     changes keep going to {legacy}.",
+                    "Reading API keys from {legacy}, where secrets.json lived before v0.2.4: \
+                     beside the database, which is usually inside the project root that agents' \
+                     tools work in. The secrets file now belongs at {preferred}. ALMS does not \
+                     move it for you. Stop the gateway, then run: mkdir -m 700 -p \"{parent}\" \
+                     && mv -n \"{legacy}\" \"{preferred}\". If `mv -n` leaves the file where it \
+                     is, {preferred} already holds another project's keys: either set the keys \
+                     you need there with `alms auth set <provider>`, or give this project its own \
+                     file by setting [server].secrets_path (or {SECRETS_PATH_ENV}) and moving \
+                     {legacy} there. Until then, key changes keep going to {legacy}.",
                     legacy = legacy.display(),
                     preferred = preferred.display(),
                 )
             }
             Self::LegacyIgnored { legacy, in_use } => format!(
                 "{legacy} is not read: {in_use} is the secrets file in use, and the two are not \
-                 merged. Set any key you still need from {legacy} with `alms auth set \
-                 <provider>`, then delete {legacy}, which agents' tools may be able to reach.",
+                 merged. If this project's keys belong in {in_use}, set any you still need with \
+                 `alms auth set <provider>`, then delete {legacy}, which agents' tools may be \
+                 able to reach. {in_use} may be shared with other projects, so setting a key \
+                 there changes it for them too. If this project needs its own keys instead, set \
+                 [server].secrets_path (or {SECRETS_PATH_ENV}) to a file of its own and move \
+                 {legacy} there.",
                 legacy = legacy.display(),
                 in_use = in_use.display(),
             ),
             Self::NoUserConfigDir { fallback } => format!(
-                "Neither HOME nor USERPROFILE is set, so the per-user secrets file \
+                "Neither HOME nor USERPROFILE is set to an absolute path, so the per-user secrets file \
                  (~/.config/alms/secrets.json) cannot be located. Using {}. Set {} to choose \
                  the file.",
                 fallback.display(),
@@ -495,24 +505,63 @@ impl SecretsStore {
 
     /// Set an API key for a provider and persist to disk.
     ///
-    /// Re-reads the file first ([`Self::refresh_from_disk`]), so a key
-    /// another process saved since this store loaded is kept.
+    /// Under the file's advisory lock ([`Self::lock_file`]), re-reads the
+    /// file first ([`Self::refresh_from_disk`]), so a key another process
+    /// saved since this store loaded is kept. Fails, changing nothing, when
+    /// the file exists but cannot be read, decrypted or parsed.
     pub fn set_key(&mut self, provider: &str, key: &str) -> AlmsResult<()> {
-        self.refresh_from_disk();
+        let _lock = self.lock_file()?;
+        self.refresh_from_disk()?;
         self.keys.insert(provider.to_string(), key.to_string());
         self.save()
     }
 
     /// Remove an API key for a provider and persist to disk.
     ///
-    /// Re-reads the file first, like [`Self::set_key`].
+    /// Locks and re-reads the file first, and fails closed, like
+    /// [`Self::set_key`].
     pub fn remove_key(&mut self, provider: &str) -> AlmsResult<bool> {
-        self.refresh_from_disk();
+        let _lock = self.lock_file()?;
+        self.refresh_from_disk()?;
         let existed = self.keys.remove(provider).is_some();
         if existed {
             self.save()?;
         }
         Ok(existed)
+    }
+
+    /// Take the advisory lock that serialises read-modify-write cycles on
+    /// this store's file between processes: `<file>.lock` beside it, held
+    /// until the returned handle drops. `None` for a store with no file.
+    ///
+    /// Advisory only: it orders ALMS processes (gateways for several
+    /// projects and `alms auth`), not an editor.
+    fn lock_file(&self) -> AlmsResult<Option<std::fs::File>> {
+        if self.path.as_os_str().is_empty() {
+            return Ok(None);
+        }
+        create_private_parent(&self.path)?;
+        let lock_path = sibling(&self.path, ".lock");
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&lock_path).map_err(|e| {
+            crate::AlmsError::Runtime(format!(
+                "Failed to open the secrets lock file {}: {e}",
+                lock_path.display()
+            ))
+        })?;
+        file.lock().map_err(|e| {
+            crate::AlmsError::Runtime(format!(
+                "Failed to lock the secrets file {}: {e}",
+                lock_path.display()
+            ))
+        })?;
+        Ok(Some(file))
     }
 
     /// Replace the in-memory keys with the file's before a change is saved.
@@ -524,19 +573,26 @@ impl SecretsStore {
     /// key removed elsewhere. The file is the record; this process's map is
     /// a cache of it.
     ///
-    /// A file that is missing or can't be read leaves the map as it is, so
-    /// the save that follows still writes what this process knows.
-    fn refresh_from_disk(&mut self) {
+    /// A missing file leaves the map as it is: the save that follows creates
+    /// it. A file that exists but cannot be read, decrypted or parsed is an
+    /// error, and the caller must not save. Writing this process's map over
+    /// it would drop keys another process stored there, and could undo its
+    /// encryption: a process without `ALMS_MASTER_KEY` would write plaintext
+    /// over a file another process encrypted, and one with a different key
+    /// would re-encrypt it so its owner can no longer read it.
+    fn refresh_from_disk(&mut self) -> AlmsResult<()> {
         if self.path.as_os_str().is_empty() || !self.path.exists() {
-            return;
+            return Ok(());
         }
-        match Self::read_keys(&self.path, self.master_key.as_deref()) {
-            Ok(keys) => self.keys = keys,
-            Err(e) => tracing::warn!(
-                path = %self.path.display(),
-                "Could not re-read the secrets file before saving; writing this process's keys: {e}"
-            ),
-        }
+        let keys = Self::read_keys(&self.path, self.master_key.as_deref()).map_err(|e| {
+            crate::AlmsError::Runtime(format!(
+                "Not saving: the secrets file {} could not be re-read ({e}). Every process \
+                 sharing it needs the same {MASTER_KEY_ENV}.",
+                self.path.display()
+            ))
+        })?;
+        self.keys = keys;
+        Ok(())
     }
 
     /// The keys in `path`, decrypted with `master_key` when the file is
@@ -635,12 +691,7 @@ impl SecretsStore {
         let json = serde_json::to_string_pretty(&file)
             .map_err(|e| crate::AlmsError::Runtime(format!("Failed to serialize secrets: {e}")))?;
 
-        // Ensure parent directory exists
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                crate::AlmsError::Runtime(format!("Failed to create secrets directory: {e}"))
-            })?;
-        }
+        create_private_parent(&self.path)?;
 
         let data = if let Some(ref mk) = self.master_key {
             encrypt_data(json.as_bytes(), mk)?
@@ -658,7 +709,12 @@ impl SecretsStore {
         //
         // On Unix, the temp file is created with mode 0600 to prevent any
         // window where the secrets file is world-readable (TOCTOU fix).
-        let tmp_path = self.path.with_extension("tmp");
+        // Unique per save: two processes saving at once must not write, or
+        // rename, each other's half-written temp file.
+        let tmp_path = sibling(
+            &self.path,
+            &format!(".tmp-{}-{:016x}", std::process::id(), rand::random::<u64>()),
+        );
         let atomic_ok = (|| -> std::io::Result<()> {
             {
                 use std::io::Write;
@@ -708,6 +764,37 @@ impl SecretsStore {
 
         Ok(())
     }
+}
+
+/// `path` with `suffix` appended to its file name: `secrets.json` becomes
+/// `secrets.json.lock`. The file tools refuse every such sibling of a
+/// protected secrets file.
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Create `path`'s parent directory if it is missing, mode 0700 on Unix for
+/// every directory created: the per-user default puts the file in a
+/// directory ALMS may be the first to create.
+fn create_private_parent(path: &Path) -> AlmsResult<()> {
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    if parent.is_dir() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(parent)
+        .map_err(|e| crate::AlmsError::Runtime(format!("Failed to create secrets directory: {e}")))
 }
 
 #[cfg(test)]
@@ -790,7 +877,7 @@ mod tests {
             }]
         );
         let message = location.notices[0].message();
-        assert!(message.contains("mv \""), "{message}");
+        assert!(message.contains("mv -n \""), "{message}");
         assert!(message.contains("Stop the gateway"), "{message}");
         assert!(!l.new_file().exists(), "nothing was moved or copied");
     }
@@ -900,6 +987,176 @@ mod tests {
     }
 
     // -- two gateways, one per-user file ------------------------------------
+
+    // -- Tim's review of #218 ------------------------------------------------
+
+    /// B1: a process that cannot read the shared file must not save over it.
+    /// Project B (no master key) loaded the file while it was plaintext;
+    /// project A then encrypted it and set a key.
+    #[test]
+    fn a_save_fails_closed_when_the_file_is_encrypted_without_this_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        std::fs::write(&path, r#"{"api_keys":{"openrouter":"sk-or-shared"}}"#).unwrap();
+        let mut b = SecretsStore::load_with_key(&path, None).unwrap();
+        let mut a = SecretsStore::load_with_key(&path, Some(b"key-a".to_vec())).unwrap();
+        a.set_key("anthropic", "sk-ant-from-a").unwrap();
+        let encrypted = std::fs::read(&path).unwrap();
+        assert!(!is_plaintext_json(&encrypted), "A encrypted it");
+
+        let err = b
+            .set_key("gemini", "gm-from-b")
+            .expect_err("B must not save");
+        assert!(err.to_string().contains(MASTER_KEY_ENV), "{err}");
+        assert!(b.remove_key("openrouter").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), encrypted, "untouched");
+        assert_eq!(
+            b.get_key("gemini"),
+            None,
+            "a refused change is not kept in memory either"
+        );
+
+        // A different key is refused the same way.
+        let mut c = SecretsStore::load_with_key(&path, Some(b"key-a".to_vec())).unwrap();
+        c.master_key = Some(b"key-c".to_vec());
+        assert!(c.set_key("gemini", "gm-from-c").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), encrypted);
+        let a_again = SecretsStore::load_with_key(&path, Some(b"key-a".to_vec())).unwrap();
+        assert_eq!(a_again.get_key("anthropic"), Some("sk-ant-from-a"));
+    }
+
+    #[test]
+    fn a_save_fails_closed_when_the_file_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let mut store = SecretsStore::load_with_key(&path, None).unwrap();
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(store.set_key("openrouter", "sk-or-x").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+    }
+
+    /// S1: concurrent savers, each with its own stale map, all land, and no
+    /// temp file is left behind.
+    #[test]
+    fn concurrent_saves_from_separate_stores_lose_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut store = SecretsStore::load_with_key(&path, None).unwrap();
+                    for i in 0..10 {
+                        store.set_key(&format!("p{t}-{i}"), "k").unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let store = SecretsStore::load_with_key(&path, None).unwrap();
+        for t in 0..4 {
+            for i in 0..10 {
+                assert!(
+                    store.get_key(&format!("p{t}-{i}")).is_some(),
+                    "p{t}-{i} lost"
+                );
+            }
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    /// S2: the directory ALMS creates for the file is private.
+    #[cfg(unix)]
+    #[test]
+    fn the_secrets_directory_is_created_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config").join("alms").join("secrets.json");
+        let mut store = SecretsStore::load_with_key(&path, None).unwrap();
+        store.set_key("openrouter", "sk-or-x").unwrap();
+        for d in [
+            path.parent().unwrap(),
+            path.parent().unwrap().parent().unwrap(),
+        ] {
+            let mode = std::fs::metadata(d).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", d.display());
+        }
+    }
+
+    /// S3: the move the notice gives never overwrites a file already there,
+    /// and both notices offer a file of the project's own.
+    #[test]
+    fn the_notices_never_overwrite_and_offer_a_file_of_its_own() {
+        let reading = SecretsNotice::ReadingLegacy {
+            legacy: PathBuf::from("/p/.alms/secrets.json"),
+            preferred: PathBuf::from("/h/.config/alms/secrets.json"),
+        }
+        .message();
+        assert!(reading.contains("mv -n \""), "{reading}");
+        assert!(reading.contains("mkdir -m 700 -p"), "{reading}");
+        assert!(reading.contains("beside the database"), "{reading}");
+        let ignored = SecretsNotice::LegacyIgnored {
+            legacy: PathBuf::from("/p/.alms/secrets.json"),
+            in_use: PathBuf::from("/h/.config/alms/secrets.json"),
+        }
+        .message();
+        for message in [&reading, &ignored] {
+            assert!(message.contains("secrets_path"), "{message}");
+            assert!(message.contains(SECRETS_PATH_ENV), "{message}");
+        }
+    }
+
+    /// S4: an empty or relative HOME would put the "per-user" file inside
+    /// the working directory, the project root. It counts as no home.
+    #[test]
+    fn an_empty_or_relative_home_is_no_home() {
+        for home in ["", "relative/home"] {
+            let l = layout();
+            let _home = VarGuard::set("HOME", home);
+            let _profile = VarGuard::remove("USERPROFILE");
+            let location = l.resolve(None);
+            assert!(location.path.is_absolute(), "{}", location.path.display());
+            assert!(
+                matches!(
+                    location.notices.as_slice(),
+                    [SecretsNotice::NoUserConfigDir { .. }]
+                ),
+                "HOME={home:?}: {:?}",
+                location.notices
+            );
+        }
+    }
+
+    /// S4: `~` in an explicit path is the home directory.
+    #[test]
+    fn a_tilde_in_secrets_path_is_the_home_directory() {
+        let l = layout();
+        let config = crate::config::ServerConfig {
+            secrets_path: "~/keys/work.json".into(),
+            data_dir: l.data_dir.display().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            config.configured_secrets_path(),
+            Some(l.home.join("keys").join("work.json"))
+        );
+        let untouched = crate::config::ServerConfig {
+            secrets_path: "~other/keys.json".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            untouched.configured_secrets_path(),
+            Some(PathBuf::from("~other/keys.json"))
+        );
+    }
 
     /// The per-user default means projects share one file, so a store must
     /// not overwrite a key another process saved since it loaded.
