@@ -1354,6 +1354,9 @@ async fn run_subagent(
     // the loop's own `Err(Cancelled)` / `Err(CancelledWithToolCalls)` from
     // a checkpoint, which `subagent_error_status` classifies as `Cancelled`
     // rather than `Failed` so the labelling is poll-order-independent).
+    // Set only for a failed run's error: the user-facing label for the
+    // subagent's run record and own `run_error` (see the `Err(e)` arm).
+    let mut run_error_label: Option<String> = None;
     let (mut new_status, mut result_value, tokens_used, run_output, mut typed_error) = if let Some(
         error,
     ) =
@@ -1434,7 +1437,19 @@ async fn run_subagent(
                             error = %e,
                             "Subagent run failed"
                         );
-                        let err_text = e.to_string();
+                        // Two redactions of the same error (#214):
+                        // - `result["error"]` is parent-facing: the background
+                        //   completion notification and the JSON fallback of
+                        //   `dispatch()`. It is `tool_result_error_string`, the
+                        //   text a foreground `invoke_agent` result shows, so
+                        //   both modes give the parent the provider's message
+                        //   without the raw envelope.
+                        // - `run_error_label` feeds the subagent's run record
+                        //   and its own session's live `run_error`, which must
+                        //   match the `[Run failed: …]` bubble that session
+                        //   reloads with: `audit_error_string`.
+                        let err_text = alms_core::tool_result_error_string(&e);
+                        run_error_label = Some(alms_core::audit_error_string(&e));
                         (
                             TaskStatus::Failed,
                             serde_json::json!({"error": err_text}),
@@ -1471,10 +1486,12 @@ async fn run_subagent(
                 }
             }
             TaskStatus::Failed => {
-                let error = result_value["error"]
-                    .as_str()
-                    .unwrap_or("unknown error")
-                    .to_string();
+                let error = run_error_label.clone().unwrap_or_else(|| {
+                    result_value["error"]
+                        .as_str()
+                        .unwrap_or("unknown error")
+                        .to_string()
+                });
                 let _ = run.mark_failed(error);
             }
             TaskStatus::Cancelled => {
@@ -1492,6 +1509,7 @@ async fn run_subagent(
             let message = format!("Failed to persist subagent lifecycle transition: {error}");
             new_status = TaskStatus::Failed;
             result_value = serde_json::json!({ "error": message });
+            run_error_label = None;
             typed_error = Some(AlmsError::Runtime(message));
         }
     }
@@ -1517,10 +1535,12 @@ async fn run_subagent(
                     .unwrap_or_default(),
             },
             TaskStatus::Failed => alms_tools::SubagentRunOutcome::Failed {
-                error: result_value["error"]
-                    .as_str()
-                    .unwrap_or("unknown error")
-                    .to_string(),
+                error: run_error_label.clone().unwrap_or_else(|| {
+                    result_value["error"]
+                        .as_str()
+                        .unwrap_or("unknown error")
+                        .to_string()
+                }),
             },
             _ => alms_tools::SubagentRunOutcome::Cancelled,
         };
@@ -5310,6 +5330,66 @@ mod tests {
             message.contains("removed-provider") && message.contains("not configured"),
             "got: {message}"
         );
+    }
+
+    /// A subagent's provider rejection (#214): the task result's `error` —
+    /// what a background subagent's completion notification and
+    /// `dispatch()`'s JSON fallback hand the parent — is the label plus the
+    /// provider's message, the same string a foreground `invoke_agent`
+    /// result shows. The subagent's run record keeps the bare label its own
+    /// session's `[Run failed: …]` bubble carries. Neither has the raw
+    /// envelope. The typed error is still sent, for the foreground path.
+    #[tokio::test]
+    async fn test_subagent_provider_rejection_redacts_task_result_error() {
+        const BODY: &str = r#"{"error":{"message":"m is not a valid model ID","code":400},"user_id":"user_2dTsecretAccount"}"#;
+        let llm_server = ScriptedLlm::always(Canned::json(400, BODY)).await;
+        let llm = LlmClient::new(LlmConfig {
+            base_url: llm_server.base_url(),
+            api_key: "dummy-key".to_string(),
+            provider: "openrouter".to_string(),
+            default_model: "test-model".to_string(),
+            timeout_secs: 5,
+            stream_chunk_timeout_secs: 5,
+            ..LlmConfig::default()
+        })
+        .unwrap();
+        let session_manager = Arc::new(SessionManager::new(alms_session::SessionConfig::default()));
+        let coord = Coordinator::new(session_manager, llm);
+        let request = SubagentRequest {
+            task: "anything".to_string(),
+            parent_session: test_session_id(),
+            parent_agent_id: test_parent_agent_id(),
+            parent_run_id: None,
+            subagent_name: None,
+            parent_tool_invocation_id: None,
+        };
+        let (task_id, _) = coord
+            .spawn_subagent(request, None, false, None)
+            .await
+            .expect("spawn_subagent should succeed");
+        let error_rx = coord.take_error_rx(task_id).expect("error receiver");
+        let result_rx = coord.take_result_rx(task_id).expect("result receiver");
+
+        let typed = error_rx.await.expect("a failed run sends its typed error");
+        let result = result_rx.await.expect("the task reports a result");
+        assert_eq!(result.status, TaskStatus::Failed);
+        assert_eq!(
+            result.result["error"].as_str(),
+            Some("LLM request rejected (openrouter, HTTP 400): m is not a valid model ID"),
+            "task result error: {:?}",
+            result.result
+        );
+        assert!(
+            !result.result.to_string().contains("user_2dT"),
+            "{:?}",
+            result.result
+        );
+        assert_eq!(
+            alms_core::tool_result_error_string(&typed),
+            result.result["error"].as_str().unwrap(),
+            "foreground and background give the parent the same string"
+        );
+        assert!(llm_server.calls() >= 1, "the scripted provider was called");
     }
 
     #[tokio::test]

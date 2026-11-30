@@ -885,6 +885,96 @@ async fn execute_run_failed_arm_persists_no_lifecycle_error_marker() {
     shutdown_token.cancel();
 }
 
+/// A provider rejection must reach the live `run_error` and the run record
+/// with the same redacted label as the persisted `[Run failed: …]` bubble —
+/// never the provider's raw response body. The body below mirrors
+/// OpenRouter's 400 for an unknown model, account `user_id` included; before
+/// the fix the live event read `LLM error (openrouter 400): {"error":…,
+/// "user_id":"user_…"}` while a reload showed `[Run failed: LLM request
+/// rejected]`.
+#[tokio::test]
+async fn provider_rejection_live_error_carries_no_raw_body() {
+    use alms_test_support::{Canned, ScriptedLlm};
+
+    const BODY: &str = r#"{"error":{"message":"anthropic/claude-does-not-exist is not a valid model ID","code":400},"user_id":"user_2dTsecretAccount"}"#;
+    let llm = ScriptedLlm::always(Canned::json(400, BODY)).await;
+    let (state, shutdown_token, _cr, _tr, _dr) = crate::test_support::TestAppState::new()
+        .llm_config(alms_runtime::LlmConfig {
+            base_url: llm.base_url(),
+            api_key: "fake-key-for-test".to_string(),
+            provider: "openrouter".to_string(),
+            timeout_secs: 5,
+            stream_chunk_timeout_secs: 5,
+            ..alms_runtime::LlmConfig::default()
+        })
+        .build_with_channels();
+
+    let agent_id = AgentId::new();
+    let context_id = "test-live-error-redaction";
+    let session_id = state.session_manager.get_or_create(agent_id, context_id).id;
+    let run = Run::new(session_id, agent_id, "hello".into());
+    let run_id = run.run_id;
+    let _ = state.run_manager.insert_run(run.clone());
+    let cancel_token = CancellationToken::new();
+    state
+        .run_manager
+        .register_cancel_token(run_id, cancel_token.clone());
+    let mut session_rx = subscribe_session(&state, session_id);
+
+    crate::runs::lifecycle::execute_run(
+        state.clone(),
+        crate::runs::RunParams {
+            run_id,
+            session_id,
+            agent_id,
+            input: run.input,
+            context_id: context_id.to_string(),
+            cancel_token,
+            is_peer_message: false,
+            is_system_triggered: false,
+            input_pre_persisted: false,
+            dm_ended_peer: None,
+        },
+    )
+    .await;
+
+    let events = super::drain_events(&mut session_rx);
+    let run_error = events
+        .iter()
+        .find(|e| e.event_type == "run_error")
+        .unwrap_or_else(|| panic!("a run_error must be emitted; got {events:?}"));
+    let live = run_error.data["error"]["message"]
+        .as_str()
+        .expect("run_error carries a message");
+    assert_eq!(live, "LLM request rejected", "live run_error text");
+    for event in &events {
+        let wire = serde_json::to_string(event).unwrap();
+        assert!(
+            !wire.contains("user_2dT") && !wire.contains("not a valid model ID"),
+            "no live event may carry the provider body: {wire}"
+        );
+    }
+
+    let final_run = state.run_manager.get_run(run_id).unwrap();
+    assert_eq!(final_run.status(), RunStatus::Failed);
+    assert_eq!(
+        final_run.error.as_deref(),
+        Some("LLM request rejected"),
+        "the run record gets the same redacted text"
+    );
+
+    let history = state.session_manager.get_history(session_id).unwrap();
+    assert!(
+        history.iter().any(|m| matches!(
+            &m.content,
+            alms_session::Content::Text(t) if t == &format!("[Run failed: {live}]")
+        )),
+        "the live text matches the persisted bubble"
+    );
+
+    shutdown_token.cancel();
+}
+
 /// `GET /agents/{agent_id}/events` returns 404 when the `agent_id` does
 /// not resolve to a record in the registry, and crucially does NOT
 /// register a sender for the unknown agent (#887).

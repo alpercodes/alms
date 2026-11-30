@@ -16,7 +16,9 @@ pub use channel::{Channel, ChannelConfig, IncomingMessage, OutgoingMessage};
 
 pub use audit::{AuditDecision, AuditEvent};
 pub use config::AlmsConfig;
-pub use error::{AlmsError, AlmsResult, audit_error_string, sanitize_error_for_session};
+pub use error::{
+    AlmsError, AlmsResult, audit_error_string, sanitize_error_for_session, tool_result_error_string,
+};
 pub use job::{
     CreateJobRequest, Job, JobId, JobSchedule, JobStatus, JobTerminalReason, JobTransition,
 };

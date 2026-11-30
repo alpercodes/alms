@@ -2,7 +2,10 @@
 
 use crate::events::{PHASE_CALLING_LLM, PHASE_EXECUTING_TOOLS, RuntimeEvent, RuntimeEventSender};
 use crate::llm_types::*;
-use alms_core::{AlmsError, AlmsResult, AuditDecision, AuditEvent, TokenUsage, audit_error_string};
+use alms_core::{
+    AlmsError, AlmsResult, AuditDecision, AuditEvent, TokenUsage, audit_error_string,
+    tool_result_error_string,
+};
 use alms_session::{
     Content as SessionContent, Message as SessionMessage, Role as SessionRole, SessionManager,
 };
@@ -1933,7 +1936,10 @@ impl AgentRuntime {
                 let ok = tool_result_ok(&value);
                 (value.to_string(), ok)
             }
-            Err(e) => (format!("Error: {}", e), false),
+            // `tool_result_error_string`: a subagent's `LlmApiError` is
+            // reduced to its label plus the provider's message, without the
+            // raw response envelope (#214). Same text as the live `tool_end`.
+            Err(e) => (format!("Error: {}", tool_result_error_string(&e)), false),
         };
 
         // Apply the shared in-loop truncation policy. When the policy
@@ -2874,12 +2880,17 @@ impl AgentRuntime {
                     // Include the structured `target` field in the tool_end
                     // payload so the web UI can render it prominently next
                     // to the error message without string-parsing.
+                    //
+                    // The error text is `tool_result_error_string`, the same
+                    // as the persisted tool-result row, so the UI's tool
+                    // block reads the same live and after a reload (#214).
+                    let error_text = tool_result_error_string(e);
                     let result_json = match &blocked_target {
                         Some(t) => serde_json::json!({
-                            "error": e.to_string(),
+                            "error": error_text,
                             "target": t,
                         }),
-                        None => serde_json::json!({"error": e.to_string()}),
+                        None => serde_json::json!({"error": error_text}),
                     };
                     let _ = sender.send(RuntimeEvent::ToolEnd {
                         invocation_id,

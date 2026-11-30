@@ -3007,3 +3007,94 @@ async fn interrupted_end_record_at_shutdown_never_splits_the_tool_pair() {
         "with the queue closed, the record is dropped"
     );
 }
+
+/// #214 (Tim's S2): a peer-triggered DM run that dies on a provider 400
+/// ends the conversation with the same label the DM session's
+/// `[Run failed: …]` bubble carries — classified from the typed error, not
+/// from keywords in the raw body (which matched none and read "Runtime
+/// error"). The body itself never reaches the DM-ended marker.
+#[tokio::test]
+async fn dm_run_provider_rejection_ends_with_the_bubble_label() {
+    use alms_test_support::{Canned, ScriptedLlm};
+
+    const BODY: &str = r#"{"error":{"message":"m is not a valid model ID","code":400},"user_id":"user_2dTsecret"}"#;
+    let llm = ScriptedLlm::always(Canned::json(400, BODY)).await;
+    let (state, shutdown_token, _cr, mut tr, _dr) = crate::test_support::TestAppState::new()
+        .in_memory_sqlite()
+        .llm_config(alms_runtime::LlmConfig {
+            base_url: llm.base_url(),
+            api_key: "fake-key-for-test".to_string(),
+            provider: "openrouter".to_string(),
+            timeout_secs: 5,
+            stream_chunk_timeout_secs: 5,
+            ..alms_runtime::LlmConfig::default()
+        })
+        .build_with_channels();
+    let (alice_id, bob_id) = seed_alice_bob(&state);
+    let _ = state
+        .message_bus
+        .send("alice", alice_id, "bob", bob_id, "ping", None)
+        .await
+        .unwrap();
+    let _ = tr.try_recv();
+
+    let dm_context = "dm:alice:bob";
+    let dm_session_id = SessionId::deterministic_dm("alice", "bob");
+    let run = Run::new(dm_session_id, bob_id, "received a DM".into());
+    let run_id = run.run_id;
+    let _ = state.run_manager.insert_run(run.clone());
+    let cancel_token = CancellationToken::new();
+    state
+        .run_manager
+        .register_cancel_token(run_id, cancel_token.clone());
+
+    crate::runs::lifecycle::execute_run(
+        state.clone(),
+        crate::runs::RunParams {
+            run_id,
+            session_id: dm_session_id,
+            agent_id: bob_id,
+            input: run.input,
+            context_id: dm_context.to_string(),
+            cancel_token,
+            is_peer_message: true,
+            is_system_triggered: false,
+            input_pre_persisted: false,
+            dm_ended_peer: None,
+        },
+    )
+    .await;
+
+    let final_run = state.run_manager.get_run(run_id).unwrap();
+    assert_eq!(
+        final_run.status(),
+        RunStatus::Failed,
+        "error: {:?}; calls: {}",
+        final_run.error,
+        llm.calls()
+    );
+    let mut reasons = Vec::new();
+    while let Ok(trigger) = tr.try_recv() {
+        if let MessageSource::ConversationEnded { reason, .. } = trigger.source {
+            reasons.push(reason);
+        }
+    }
+    match reasons.as_slice() {
+        [ConversationEndReason::Errored { message, .. }] => assert_eq!(
+            message, "LLM request rejected",
+            "the DM-ended reason carries the bubble's label"
+        ),
+        other => panic!(
+            "expected one Errored end; got {other:?} (run error {:?})",
+            final_run.error
+        ),
+    }
+    let history = state.session_manager.get_history(dm_session_id).unwrap();
+    let wire = serde_json::to_string(&history).unwrap();
+    assert!(
+        !wire.contains("user_2dT"),
+        "no provider body in the DM session"
+    );
+
+    shutdown_token.cancel();
+}

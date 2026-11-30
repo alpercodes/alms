@@ -19,6 +19,7 @@ mod fs_read_roots_accumulator;
 mod loop_limits;
 mod persistence;
 mod sandbox;
+mod subagent_error_result;
 mod tool_output_truncate_integration;
 mod types;
 mod usage;

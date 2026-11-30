@@ -1945,6 +1945,36 @@ mod tests {
         assert_eq!(generic_event.data["error"]["code"], "INTERNAL");
     }
 
+    /// #214: a provider failure's live `run_error` carries the redacted
+    /// `audit_error_string` label, so the code is picked from that label —
+    /// one code per HTTP status class, never from words in the body.
+    #[test]
+    fn test_run_error_classifies_redacted_llm_labels_by_status() {
+        let run_id = RunId::new();
+        for (status, code) in [
+            (400, "INTERNAL"),
+            (401, "AUTH"),
+            (403, "AUTH"),
+            (408, "TIMEOUT"),
+            (429, "RATE_LIMIT"),
+            (500, "INTERNAL"),
+            (504, "TIMEOUT"),
+        ] {
+            // The body names other classes on purpose: it must not matter.
+            let err = alms_core::AlmsError::llm_api_error(
+                "openrouter",
+                status,
+                r#"{"error":{"message":"rate limit 401 timed out"},"user_id":"user_429"}"#,
+            );
+            let label = alms_core::audit_error_string(&err);
+            let event = SseEventData::run_error(run_id, &label);
+            assert_eq!(
+                event.data["error"]["code"], code,
+                "status {status}: {label}"
+            );
+        }
+    }
+
     #[test]
     fn test_dm_conversation_ended_event() {
         let session_id = alms_core::SessionId::new();
