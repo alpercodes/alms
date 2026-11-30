@@ -242,6 +242,14 @@ impl Tool for ReadSessionTool {
         // bodies, tool calls/results, synthetic notifications) so the
         // output only contains real conversational messages. Apply last_n
         // AFTER filtering so the count reflects actual messages.
+        //
+        // In a DM every row is stored as `Role::User`, the caller's own turns
+        // included, and most of those were written by system-triggered DM
+        // runs rather than the run reading them. So the caller's rows are
+        // shown the way `read_messages` and the context perspective mapping
+        // (`alms_runtime::context::perspective`) show them: `from: "you"`,
+        // role `assistant`. Matched on `from_agent`, as both of those are.
+        let self_name = self.agent_name.as_deref();
         let format_msg = |m: &alms_session::Message| {
             let mut entry = serde_json::json!({
                 "role": format!("{:?}", m.role).to_lowercase(),
@@ -254,7 +262,12 @@ impl Tool for ReadSessionTool {
                     .and_then(|meta| meta.get("from_agent"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown");
-                entry["from"] = Value::String(from_agent.to_string());
+                if self_name == Some(from_agent) {
+                    entry["from"] = Value::String("you".to_string());
+                    entry["role"] = Value::String("assistant".to_string());
+                } else {
+                    entry["from"] = Value::String(from_agent.to_string());
+                }
             }
             entry
         };
@@ -297,14 +310,20 @@ impl Tool for ReadSessionTool {
         });
         selection.write_contract_fields(&mut result);
 
-        // Add a hint for DM sessions directing agents to read_messages
-        // for proper perspective mapping ("you" vs peer name).
+        // Say what `from: "you"` means: the caller may not remember writing
+        // those turns, because a different run did.
         if is_dm {
-            result["note"] = Value::String(
-                "This is a DM session. For perspective-aware sender labels, \
-                 use the read_messages tool instead."
+            let note = match self_name {
+                Some(name) => format!(
+                    "This is a DM session. Messages with \"from\": \"you\" are yours: you, \
+                     {name}, wrote them, most of them in separate DM runs outside this chat. \
+                     read_messages shows the same conversation by peer name."
+                ),
+                None => "This is a DM session. read_messages shows the same conversation \
+                         by peer name."
                     .to_string(),
-            );
+            };
+            result["note"] = Value::String(note);
         }
 
         Ok(result)
@@ -771,8 +790,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_dm_session_includes_sender_attribution() {
-        // DM sessions should include "from" field with sender name
-        // and a "note" suggesting read_messages for perspective mapping.
+        // DM sessions carry a "from" field: "you" for the reader's own turns
+        // (with the role the perspective mapping gives them), the peer's
+        // name otherwise, plus a note saying what "you" means.
         let mgr = make_session_manager();
         let agent_id = AgentId::new();
         let tool = ReadSessionTool::new(mgr.clone(), agent_id, Some("alice".to_string()));
@@ -793,15 +813,23 @@ mod tests {
 
         // Verify sender attribution is included
         let msgs = result["messages"].as_array().unwrap();
-        assert_eq!(msgs[0]["from"], "alice");
-        assert_eq!(msgs[1]["from"], "bob");
-
-        // Verify the DM note is present
-        assert!(
-            result["note"].as_str().is_some(),
-            "DM sessions should include a note about read_messages"
+        assert_eq!(
+            msgs[0]["from"], "you",
+            "the reader's own turn is marked as its own, not by its bare name"
         );
-        assert!(result["note"].as_str().unwrap().contains("read_messages"));
+        assert_eq!(msgs[0]["role"], "assistant");
+        assert_eq!(msgs[1]["from"], "bob");
+        assert_eq!(msgs[1]["role"], "user");
+
+        let note = result["note"].as_str().expect("DM sessions carry a note");
+        assert!(
+            note.contains("\"from\": \"you\" are yours") && note.contains("alice"),
+            "the note says whose turns \"you\" marks; got: {note}"
+        );
+        assert!(
+            note.contains("separate DM runs"),
+            "and why the reader may not remember them; got: {note}"
+        );
     }
 
     /// Regression test for #558 / S1: DM marker messages (dm_ended, synthetic,
@@ -856,7 +884,7 @@ mod tests {
         assert_eq!(result["showing"], 2);
         let msgs = result["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 2);
-        assert_eq!(msgs[0]["from"], "alice");
+        assert_eq!(msgs[0]["from"], "you");
         assert_eq!(msgs[0]["content"], "Hey Bob!");
         assert_eq!(msgs[1]["from"], "bob");
         assert_eq!(msgs[1]["content"], "Hi Alice!");

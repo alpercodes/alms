@@ -1,6 +1,6 @@
 [DM conversation ended] {reason}
 
-Below is the full conversation history:
+Below is the full conversation history:{own_turns_note}
 
 {history}
 

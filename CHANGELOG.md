@@ -243,6 +243,12 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   in place of `user_denied` and "The user denied this tool call", and the audit row reads
   `denied automatically` in place of `denied by user`. A person's denial is unchanged.
 - A cancelled or failed DM no longer starts a run on the recipient's session.
+- When a DM ends, the transcript in the agent's `[DM conversation ended]` prompt marks
+  the agent's own lines `You (<name>)` in place of its bare name, and says those turns
+  are its own even though separate DM runs wrote them. An agent that started a DM from
+  its chat used to take its own follow-up turns for another session's. `read_session` on
+  a DM now shows the reader's own messages as `from: "you"` with role `assistant`, as
+  `read_messages` does.
 - Agent-to-agent tool descriptions now state which relationship each tool creates and no
   longer teach agents to poll.
 - Subagent sessions are filed under the agent that ran them, with session-keyed cancel

@@ -1909,6 +1909,13 @@ pub(super) const DM_HISTORY_MAX_CHARS: usize = 4000;
 const DM_ENDED_WITH_HISTORY_TEMPLATE: &str =
     include_str!("../../../alms-runtime/prompts/dm_ended_with_history.md");
 
+/// The paragraph [`DM_ENDED_WITH_HISTORY_TEMPLATE`] carries when the reader is
+/// known, telling it which transcript lines it wrote. Loaded at compile time
+/// from `crates/alms-runtime/prompts/dm_ended_own_turns_note.md`; contains a
+/// `{self_name}` placeholder.
+const DM_ENDED_OWN_TURNS_NOTE: &str =
+    include_str!("../../../alms-runtime/prompts/dm_ended_own_turns_note.md");
+
 /// Template for DM-ended notification without history (fallback), loaded at
 /// compile time from `crates/alms-runtime/prompts/dm_ended_no_history.md`.
 const DM_ENDED_NO_HISTORY_TEMPLATE: &str =
@@ -1930,11 +1937,18 @@ const DM_ENDED_NO_HISTORY_TEMPLATE: &str =
 ///   the ender and `from_name` is the PEER, so we must NOT attribute the ending
 ///   to `from_name`. Uses self-appropriate "Your DM conversation with
 ///   {from_name} has ended" phrasing instead.
+///
+/// `reader_name` is the agent the notification is for. When it is known and
+/// the transcript is inlined, the prompt says which lines are the reader's:
+/// [`format_dm_conversation_history`] labels them `You ({reader_name})`, and
+/// without the explanation the reader can mistake its own DM-run replies for
+/// someone else's.
 pub(super) fn format_dm_ended_notification(
     from_name: &str,
     reason: ConversationEndReason,
     conversation_history: Option<&str>,
     self_notification: bool,
+    reader_name: Option<&str>,
 ) -> String {
     let reason_text = if self_notification {
         // The recipient IS the ender — never blame `from_name` (the peer).
@@ -1984,9 +1998,23 @@ pub(super) fn format_dm_ended_notification(
     };
 
     match conversation_history {
-        Some(history) if !history.is_empty() => DM_ENDED_WITH_HISTORY_TEMPLATE
-            .replace("{reason}", &reason_text)
-            .replace("{history}", history),
+        Some(history) if !history.is_empty() => {
+            let own_turns_note = reader_name
+                .map(|name| {
+                    format!(
+                        "\n\n{}",
+                        DM_ENDED_OWN_TURNS_NOTE.replace("{self_name}", name)
+                    )
+                })
+                .unwrap_or_default();
+            // The note goes in first: `reason` and `history` carry text other
+            // agents and providers wrote, which must not be scanned for
+            // placeholders.
+            DM_ENDED_WITH_HISTORY_TEMPLATE
+                .replace("{own_turns_note}", &own_turns_note)
+                .replace("{reason}", &reason_text)
+                .replace("{history}", history)
+        }
         _ => {
             // Fallback: no history available (session already cleaned up,
             // or error reading it). Point the agent at read_messages.
@@ -2008,10 +2036,22 @@ pub(super) fn format_dm_ended_notification(
 /// [HH:MM] agent_name: message text
 /// ```
 ///
+/// `reader_name` is the agent the transcript is shown to. Its own lines are
+/// labelled `You ({reader_name})` instead of the bare name: the "You ({name})"
+/// label the compaction summarizer already uses for DM transcripts, and the
+/// transcript-side counterpart of the role flip in
+/// `alms_runtime::context::perspective` (both match on `from_agent`). Most of
+/// an agent's DM turns are written by system-triggered DM runs, not by the
+/// run reading the transcript, so a bare `Tester:` reads to Tester as
+/// somebody else.
+///
 /// The output is truncated to [`DM_HISTORY_MAX_CHARS`] characters. When
 /// truncation is needed, the oldest messages are dropped and a leading
 /// note indicates how many messages were omitted.
-pub(super) fn format_dm_conversation_history(messages: &[alms_session::Message]) -> String {
+pub(super) fn format_dm_conversation_history(
+    messages: &[alms_session::Message],
+    reader_name: Option<&str>,
+) -> String {
     // Collect renderable lines (only text messages with content).
     let mut lines: Vec<String> = Vec::new();
 
@@ -2043,7 +2083,11 @@ pub(super) fn format_dm_conversation_history(messages: &[alms_session::Message])
             });
 
         let ts = msg.timestamp.0.format("%H:%M");
-        lines.push(format!("[{ts}] {sender}: {text}"));
+        if reader_name.is_some_and(|reader| reader == sender) {
+            lines.push(format!("[{ts}] You ({sender}): {text}"));
+        } else {
+            lines.push(format!("[{ts}] {sender}: {text}"));
+        }
     }
 
     if lines.is_empty() {
@@ -2822,11 +2866,15 @@ pub(crate) async fn run_trigger_loop(
                 // the notification includes the full transcript. This saves
                 // the agent an LLM round-trip that would otherwise be spent
                 // calling read_messages.
+                // `peer_name_resolved` is the RECIPIENT's own name, i.e. the
+                // agent reading this transcript, so its lines are marked as its
+                // own.
                 let conversation_history = peer_name_resolved.as_ref().and_then(|peer_name| {
                     let dm_session_id = SessionId::deterministic_dm(from_name, peer_name);
                     match state.session_manager.get_history(dm_session_id) {
                         Ok(messages) => {
-                            let formatted = format_dm_conversation_history(&messages);
+                            let formatted =
+                                format_dm_conversation_history(&messages, Some(peer_name));
                             if formatted.is_empty() {
                                 None
                             } else {
@@ -2880,6 +2928,7 @@ pub(crate) async fn run_trigger_loop(
                         reason.clone(),
                         conversation_history.as_deref(),
                         *self_notification,
+                        peer_name_resolved.as_deref(),
                     ),
                     None,
                     episode_routes,
