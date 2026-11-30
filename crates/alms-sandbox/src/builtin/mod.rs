@@ -240,13 +240,10 @@ pub(crate) fn check_sandbox_path_with_extras(
         return Ok(canonical);
     }
 
-    // Fall back to checking each extra read-only root. Each root is
-    // canonicalized independently so mismatched UNC prefixes on Windows
-    // don't cause spurious rejections.
+    // Fall back to the extra read-only roots, compared as pinned when they
+    // were granted ([`pin_read_roots`]), never resolved again.
     for extra in extra_read_roots {
-        if let Ok(canon_extra) = canonicalize_best_effort(extra)
-            && canonical.starts_with(&canon_extra)
-        {
+        if canonical.starts_with(extra) {
             crate::protected::reject_protected(&canonical, path, extra_read_roots)?;
             return Ok(canonical);
         }
@@ -272,6 +269,27 @@ pub(crate) async fn check_sandbox_path_with_extras_async(
     })
     .await
     .map_err(|e| SandboxError::SandboxViolation(format!("Sandbox path check task failed: {}", e)))?
+}
+
+/// Resolve extra read roots once, when they are granted, to the canonical
+/// form every later check compares against without resolving them again.
+///
+/// A root resolved on every check would follow whatever it became: on
+/// Linux a sandboxed `shell` can replace a granted spill directory (inside
+/// the project root) with a link to `~`, and the next check would grant
+/// `~`. Pinned, a link swapped in later resolves outside the pinned prefix
+/// and is refused. A root that does not exist yet (a run's own spill
+/// directory, created on first use) pins as its canonical parent plus its
+/// name. A root that cannot be resolved at all (a dangling link) is
+/// dropped: what it would grant cannot be known.
+pub(crate) fn pin_read_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    roots
+        .into_iter()
+        .filter_map(|root| {
+            let absolute = std::path::absolute(&root).unwrap_or(root);
+            canonicalize_best_effort(&absolute).ok()
+        })
+        .collect()
 }
 
 /// Canonicalize a path, walking up to the nearest existing ancestor if the
@@ -427,10 +445,8 @@ pub(crate) fn walk_filtered_files_with_extras(
     // correctly even on Windows where walkdir may return UNC paths
     // (`\\?\C:\...`) while the stored root uses the short form (`C:\...`).
     let canonical_sandbox_root = sandbox_root.and_then(|r| canonicalize_best_effort(r).ok());
-    let canonical_extras: Vec<PathBuf> = extra_read_roots
-        .iter()
-        .filter_map(|r| canonicalize_best_effort(r).ok())
-        .collect();
+    // Pinned when granted ([`pin_read_roots`]).
+    let canonical_extras: Vec<PathBuf> = extra_read_roots.to_vec();
     let canonical_search_root =
         canonicalize_best_effort(search_root).unwrap_or_else(|_| search_root.to_path_buf());
 

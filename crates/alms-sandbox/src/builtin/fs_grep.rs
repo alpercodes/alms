@@ -58,8 +58,11 @@ impl FsGrepTool {
     /// Attach additional read-only roots.  Absolute paths that resolve inside
     /// any of these roots will be searchable in addition to the primary
     /// sandbox root.
+    ///
+    /// Each root is resolved once, here ([`super::pin_read_roots`]), and
+    /// never again.
     pub fn with_extra_read_roots(mut self, roots: Vec<PathBuf>) -> Self {
-        self.extra_read_roots = roots;
+        self.extra_read_roots = super::pin_read_roots(roots);
         self
     }
 }

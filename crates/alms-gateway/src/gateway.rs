@@ -620,8 +620,14 @@ impl Gateway {
         protect_gateway_state(&config, &secrets_location);
         let secrets_store =
             alms_core::secrets::SecretsStore::load(&secrets_path).unwrap_or_else(|e| {
-                warn!("Failed to load secrets: {e}");
-                alms_core::secrets::SecretsStore::empty()
+                warn!(
+                    secrets = %secrets_path.display(),
+                    "Failed to load secrets: {e}. Running with no stored keys; key changes \
+                     are refused until the file can be read."
+                );
+                // Keep the path: a key change then fails on this file with
+                // the reason, and nothing is written anywhere else.
+                alms_core::secrets::SecretsStore::unreadable(&secrets_path)
             });
 
         // Resolve API key. Precedence:

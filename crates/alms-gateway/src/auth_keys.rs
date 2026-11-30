@@ -74,10 +74,13 @@ pub async fn set_key(
     }
 
     let masked = SecretsStore::masked_key(&req.key);
-    state
-        .secrets
-        .write()
-        .set_key(&req.provider, &req.key)
+    // Off the async worker: the change waits (up to its bound) for the
+    // secrets file's cross-process lock and does file I/O.
+    let secrets = std::sync::Arc::clone(&state.secrets);
+    let (provider, key) = (req.provider.clone(), req.key.clone());
+    tokio::task::spawn_blocking(move || secrets.write().set_key(&provider, &key))
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
 
     // The new key may be the fix for a failing summary on this provider. The
@@ -109,10 +112,11 @@ pub async fn remove_key(
             ),
         ));
     }
-    let existed = state
-        .secrets
-        .write()
-        .remove_key(&provider)
+    let secrets = std::sync::Arc::clone(&state.secrets);
+    let to_remove = provider.clone();
+    let existed = tokio::task::spawn_blocking(move || secrets.write().remove_key(&to_remove))
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
 
     Ok(Json(serde_json::json!({
@@ -120,4 +124,80 @@ pub async fn remove_key(
         "removed": existed,
         "provider": provider,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    /// Tim's B1 on the #218 re-review: a gateway that could not load its
+    /// secrets file at boot (encrypted, and this process has no
+    /// `ALMS_MASTER_KEY`) refuses a key change with the reason, and writes
+    /// nothing: not the file, and no plaintext temp file anywhere.
+    #[tokio::test]
+    async fn a_key_change_on_an_unloadable_secrets_file_is_refused_and_writes_nothing() {
+        use alms_test_support::process_env::{CurrentDirGuard, VarGuard, lock};
+        let _env = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let _cwd = CurrentDirGuard::set(cwd.path());
+        let path = dir.path().join("secrets.json");
+        {
+            let _key = VarGuard::set(alms_core::secrets::MASTER_KEY_ENV, "another-projects-key");
+            alms_core::secrets::SecretsStore::load(&path)
+                .unwrap()
+                .set_key("openrouter", "sk-or-encrypted")
+                .unwrap();
+        }
+        let _no_key = VarGuard::remove(alms_core::secrets::MASTER_KEY_ENV);
+        let before = std::fs::read(&path).unwrap();
+        let before_dir: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+
+        let state = crate::test_support::TestAppState::new()
+            .secrets_path(&path)
+            .build();
+        assert_eq!(
+            state.secrets.read().path(),
+            path,
+            "the fallback store keeps the file's path"
+        );
+        let response = crate::server::routes::protected_router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::put("/auth/keys")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "provider": "anthropic", "key": "sk-ant-PLAINTEXT" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("ALMS_MASTER_KEY"), "{body}");
+
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "the file is untouched"
+        );
+        let after_dir: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert!(
+            after_dir.len() <= before_dir.len() + 1,
+            "at most the lock file"
+        );
+        assert_eq!(
+            std::fs::read_dir(cwd.path()).unwrap().count(),
+            0,
+            "nothing written to the working directory"
+        );
+        assert!(state.secrets.read().get_key("anthropic").is_none());
+    }
 }

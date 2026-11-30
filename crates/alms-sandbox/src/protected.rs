@@ -83,15 +83,56 @@ pub fn protect_secrets_file(file: &Path) {
     push_file(file, true);
 }
 
+/// Register `file` under its canonical form and, when that differs, under
+/// its own name in its canonical directory. A secrets file reached through
+/// a link is registered as the link's target, but the store's first save
+/// renames a regular file over the link, and from then on the file lives
+/// at the link's own name.
 fn push_file(file: &Path, with_siblings: bool) {
-    let entry = ProtectedEntry {
-        path: canonical(file),
-        except: Vec::new(),
-        is_file: true,
-        with_siblings,
+    let resolved = canonical(file);
+    let own_name = match (file.parent(), file.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+            canonical(parent).join(name)
+        }
+        _ => resolved.clone(),
     };
-    tracing::debug!(file = %entry.path.display(), with_siblings, "File tools refuse this file");
-    PROTECTED.write().push(entry);
+    let mut spellings = vec![resolved.clone()];
+    if own_name != resolved {
+        spellings.push(own_name);
+    }
+    let mut entries = PROTECTED.write();
+    for path in spellings {
+        tracing::debug!(file = %path.display(), with_siblings, "File tools refuse this file");
+        entries.push(ProtectedEntry {
+            path,
+            except: Vec::new(),
+            is_file: true,
+            with_siblings,
+        });
+    }
+}
+
+/// Whether two path components name the same entry: exact on Linux, and
+/// without case on macOS and Windows. ASCII folding needs no allocation,
+/// so the common case (and every check of a `fs_grep` walk) stays cheap;
+/// only a non-ASCII mismatch is folded through `to_lowercase`.
+fn component_eq(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    name_bytes_eq(a.as_encoded_bytes(), b.as_encoded_bytes())
+}
+
+/// [`component_eq`] on encoded bytes.
+fn name_bytes_eq(x: &[u8], y: &[u8]) -> bool {
+    if cfg!(any(target_os = "macos", windows)) {
+        if x.eq_ignore_ascii_case(y) {
+            return true;
+        }
+        if x.is_ascii() && y.is_ascii() {
+            return false;
+        }
+        String::from_utf8_lossy(x).to_lowercase() == String::from_utf8_lossy(y).to_lowercase()
+    } else {
+        x == y
+    }
 }
 
 /// Component-wise `path.starts_with(base)`. On macOS and Windows, whose
@@ -100,20 +141,11 @@ fn push_file(file: &Path, with_siblings: bool) {
 /// `secrets.json`, before the file exists or after `canonicalize` has
 /// returned the on-disk spelling of a file created under another case.
 fn path_starts_with(path: &Path, base: &Path) -> bool {
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        let mut path = path.components();
-        base.components().all(|b| {
-            path.next().is_some_and(|p| {
-                p.as_os_str().to_string_lossy().to_lowercase()
-                    == b.as_os_str().to_string_lossy().to_lowercase()
-            })
-        })
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        path.starts_with(base)
-    }
+    let mut path = path.components();
+    base.components().all(|b| {
+        path.next()
+            .is_some_and(|p| component_eq(p.as_os_str(), b.as_os_str()))
+    })
 }
 
 /// Whether `path` is `file` or, with `with_siblings`, a sibling named
@@ -133,17 +165,14 @@ fn is_file_or_sibling(path: &Path, file: &Path, with_siblings: bool) -> bool {
     ) else {
         return false;
     };
-    let fold = |s: &std::ffi::OsStr| {
-        let s = s.to_string_lossy().into_owned();
-        if cfg!(any(target_os = "macos", windows)) {
-            s.to_lowercase()
-        } else {
-            s
-        }
-    };
+    // `<file name>.` as a prefix of `name`, compared like a component.
+    let (name, file_name) = (name.as_encoded_bytes(), file_name.as_encoded_bytes());
+    let is_sibling_name = name.len() > file_name.len()
+        && name[file_name.len()] == b'.'
+        && name_bytes_eq(&name[..file_name.len()], file_name);
     path_starts_with(parent, file_parent)
         && path_starts_with(file_parent, parent)
-        && fold(name).starts_with(&format!("{}.", fold(file_name)))
+        && is_sibling_name
 }
 
 /// Protect a SQLite database and the files SQLite keeps beside it.
@@ -191,7 +220,8 @@ pub fn refuses_with(path: &Path, granted: &[PathBuf]) -> bool {
 }
 
 /// Refuse `resolved` (canonical) if it is protected. `requested` is what the
-/// agent asked for, for the message.
+/// agent asked for, for the message. `granted` are the tool's extra read
+/// roots, already pinned.
 pub(crate) fn reject_protected(
     resolved: &Path,
     requested: &str,
@@ -200,12 +230,13 @@ pub(crate) fn reject_protected(
     if PROTECTED.read().is_empty() {
         return Ok(());
     }
-    let granted: Vec<PathBuf> = granted.iter().map(|g| canonical(g)).collect();
-    if is_protected(resolved, &granted) {
+    // `granted` was pinned when granted (`builtin::pin_read_roots`); it is
+    // not resolved again here.
+    if is_protected(resolved, granted) {
         return Err(SandboxError::SandboxViolation(format!(
-            "Path '{requested}' is ALMS internal state (its database, settings, logs, secrets \
-             or other runs' output) and is not available to tools. Agent workspaces under \
-             .alms/agents/ are."
+            "Path '{requested}' is ALMS internal state (its database, settings, logs, secrets, \
+             config files or other runs' output) and is not available to tools. Agent \
+             workspaces under .alms/agents/ are."
         )));
     }
     Ok(())
@@ -557,6 +588,70 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+    }
+
+    /// Tim's B2 on the #218 re-review: a granted spill directory replaced by
+    /// a link (a sandboxed `shell` on Linux can do it inside the project)
+    /// must not move the grant to the link's target.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_granted_root_swapped_for_a_link_grants_nothing_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let spill = project.join(".alms/shell_output/run-1");
+        let outside = dir.path().join("home");
+        std::fs::create_dir_all(&spill).unwrap();
+        std::fs::create_dir_all(outside.join(".ssh")).unwrap();
+        std::fs::write(outside.join(".ssh/id_rsa"), "PRIVATE KEY").unwrap();
+        std::fs::write(spill.join("shell_1.log"), "spilled").unwrap();
+        protect_dir(&project.join(".alms"), &[]);
+
+        let read =
+            FsReadTool::sandboxed(project.clone()).with_extra_read_roots(vec![spill.clone()]);
+        let ok = read
+            .execute(serde_json::json!({ "path": spill.join("shell_1.log").to_str().unwrap() }))
+            .await
+            .unwrap();
+        assert!(
+            ok.to_string().contains("spilled"),
+            "the grant works before the swap"
+        );
+
+        std::fs::remove_dir_all(&spill).unwrap();
+        std::os::unix::fs::symlink(&outside, &spill).unwrap();
+        for path in [spill.join(".ssh/id_rsa"), outside.join(".ssh/id_rsa")] {
+            let result = read
+                .execute(serde_json::json!({ "path": path.to_str().unwrap() }))
+                .await;
+            assert!(
+                result.is_err(),
+                "{} must be refused: {result:?}",
+                path.display()
+            );
+        }
+    }
+
+    /// A secrets file reached through a link is protected under both
+    /// spellings: the store's first save replaces the link with a regular
+    /// file at the link's own path.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_secrets_file_is_protected_under_both_spellings() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real").join("secrets.json");
+        let link = dir.path().join("link").join("secrets.json");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::write(&real, "{}").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        protect_secrets_file(&link);
+
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "{}").unwrap();
+        let link_dir = canonical(link.parent().unwrap());
+        assert!(is_protected(&link_dir.join("secrets.json"), &[]));
+        assert!(is_protected(&link_dir.join("secrets.json.tmp-1-2"), &[]));
+        assert!(is_protected(&canonical(&real), &[]));
     }
 
     // -- secrets siblings and case ----------------------------------------

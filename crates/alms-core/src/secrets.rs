@@ -27,6 +27,10 @@ pub const VALID_PROVIDERS: &[&str] = &["openai", "anthropic", "openrouter", "gem
 /// Environment variable name for the master encryption key.
 pub const MASTER_KEY_ENV: &str = "ALMS_MASTER_KEY";
 
+/// How long a key change waits for another process's lock on the secrets
+/// file before giving up.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Magic byte that identifies an encrypted secrets file (version 1).
 const ENCRYPTED_V1: u8 = 0x01;
 
@@ -388,12 +392,40 @@ impl SecretsStore {
     }
 
     /// Create an empty in-memory secrets store with no file backing.
+    ///
+    /// It holds no keys and refuses every change ([`Self::set_key`],
+    /// [`Self::remove_key`]): with no file there is nowhere to persist one.
     pub fn empty() -> Self {
         Self {
             path: PathBuf::new(),
             keys: HashMap::new(),
             master_key: None,
         }
+    }
+
+    /// A store for `path` whose file exists but could not be loaded: no keys,
+    /// but the path kept. What a gateway falls back to when the boot load
+    /// fails. A key change then takes the file's lock, fails to re-read it
+    /// ([`Self::refresh_from_disk`]) and reports why, instead of writing
+    /// anything, and the file is left as it is.
+    pub fn unreadable(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            keys: HashMap::new(),
+            master_key: read_master_key(),
+        }
+    }
+
+    /// Refuse a change on a store with no file ([`Self::empty`]).
+    fn require_file(&self) -> AlmsResult<()> {
+        if self.path.as_os_str().is_empty() {
+            return Err(crate::AlmsError::Runtime(
+                "This secrets store has no file, so the key change cannot be saved. The \
+                 secrets file could not be loaded when this process started; its log says why."
+                    .to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Load secrets from a file path.
@@ -488,11 +520,22 @@ impl SecretsStore {
             master_key,
         };
 
-        // If we loaded plain text and have a master key, encrypt in place (migration).
-        // Uses the `was_plaintext` flag from the initial parse — no re-read needed.
+        // If we loaded plain text and have a master key, encrypt in place
+        // (migration). Under the file's lock and after a re-read, like any
+        // other save, so a key another process saved since the read above is
+        // kept. If the re-read fails (another process encrypted the file
+        // meanwhile, say), the migration is skipped and the store keeps the
+        // keys it read.
+        let mut store = store;
         if was_plaintext && store.master_key.is_some() && !store.keys.is_empty() {
-            tracing::info!("Migrating secrets file to encrypted format");
-            store.save()?;
+            let _lock = store.lock_file()?;
+            match store.refresh_from_disk() {
+                Ok(()) => {
+                    tracing::info!("Migrating secrets file to encrypted format");
+                    store.save()?;
+                }
+                Err(e) => tracing::warn!("Secrets file not encrypted in place: {e}"),
+            }
         }
 
         Ok(store)
@@ -510,6 +553,7 @@ impl SecretsStore {
     /// saved since this store loaded is kept. Fails, changing nothing, when
     /// the file exists but cannot be read, decrypted or parsed.
     pub fn set_key(&mut self, provider: &str, key: &str) -> AlmsResult<()> {
+        self.require_file()?;
         let _lock = self.lock_file()?;
         self.refresh_from_disk()?;
         self.keys.insert(provider.to_string(), key.to_string());
@@ -521,6 +565,7 @@ impl SecretsStore {
     /// Locks and re-reads the file first, and fails closed, like
     /// [`Self::set_key`].
     pub fn remove_key(&mut self, provider: &str) -> AlmsResult<bool> {
+        self.require_file()?;
         let _lock = self.lock_file()?;
         self.refresh_from_disk()?;
         let existed = self.keys.remove(provider).is_some();
@@ -547,7 +592,11 @@ impl SecretsStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            // Not through a link: where the secrets file is inside the
+            // project, a sandboxed `shell` could plant `secrets.json.lock` as
+            // a link, and opening it with `create` would make an empty file
+            // at the link's target.
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         let file = options.open(&lock_path).map_err(|e| {
             crate::AlmsError::Runtime(format!(
@@ -555,13 +604,31 @@ impl SecretsStore {
                 lock_path.display()
             ))
         })?;
-        file.lock().map_err(|e| {
-            crate::AlmsError::Runtime(format!(
-                "Failed to lock the secrets file {}: {e}",
-                lock_path.display()
-            ))
-        })?;
-        Ok(Some(file))
+        // Bounded: callers hold the gateway's in-memory store while they
+        // wait, and every run start reads it.
+        let deadline = std::time::Instant::now() + LOCK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(crate::AlmsError::Runtime(format!(
+                        "Another ALMS process is changing keys in {}: its lock was still held \
+                         after {}s. Try again; if it persists, look for a stuck `alms auth`.",
+                        self.path.display(),
+                        LOCK_WAIT.as_secs()
+                    )));
+                }
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(crate::AlmsError::Runtime(format!(
+                        "Failed to lock the secrets file {}: {e}",
+                        lock_path.display()
+                    )));
+                }
+            }
+        }
     }
 
     /// Replace the in-memory keys with the file's before a change is saved.
@@ -685,6 +752,7 @@ impl SecretsStore {
     /// cannot corrupt the secrets file.  On Windows, where rename-over-existing
     /// may fail, we fall back to a direct write.
     fn save(&self) -> AlmsResult<()> {
+        self.require_file()?;
         let file = SecretsFile {
             api_keys: self.keys.clone(),
         };
@@ -719,19 +787,24 @@ impl SecretsStore {
             {
                 use std::io::Write;
 
+                // `create_new`: the name is unique, so anything already
+                // there (a planted link included) is refused, not written
+                // through.
                 #[cfg(unix)]
                 let mut f = {
                     use std::os::unix::fs::OpenOptionsExt;
                     std::fs::OpenOptions::new()
                         .write(true)
-                        .create(true)
-                        .truncate(true)
+                        .create_new(true)
                         .mode(0o600)
                         .open(&tmp_path)?
                 };
 
                 #[cfg(not(unix))]
-                let mut f = std::fs::File::create(&tmp_path)?;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp_path)?;
 
                 f.write_all(&data)?;
                 f.sync_all()?;
@@ -987,6 +1060,38 @@ mod tests {
     }
 
     // -- two gateways, one per-user file ------------------------------------
+
+    // -- Tim's re-review of #218 ---------------------------------------------
+
+    /// B1: a store with no file refuses a change and writes nothing, not
+    /// even a temp file in the working directory.
+    #[test]
+    fn a_store_with_no_file_refuses_changes_and_writes_nothing() {
+        let _env = lock();
+        let cwd = tempfile::tempdir().unwrap();
+        let _cwd = alms_test_support::process_env::CurrentDirGuard::set(cwd.path());
+        let mut store = SecretsStore::empty();
+        let err = store
+            .set_key("anthropic", "sk-ant-PLAINTEXT")
+            .expect_err("nowhere to save");
+        assert!(err.to_string().contains("no file"), "{err}");
+        assert!(store.remove_key("anthropic").is_err());
+        assert!(store.get_key("anthropic").is_none());
+        assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
+    }
+
+    /// NB3: a lock file planted as a link is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_planted_as_a_link_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let target = dir.path().join("elsewhere.json");
+        std::os::unix::fs::symlink(&target, dir.path().join("secrets.json.lock")).unwrap();
+        let mut store = SecretsStore::load_with_key(&path, None).unwrap();
+        assert!(store.set_key("openrouter", "sk-or-x").is_err());
+        assert!(!target.exists(), "nothing created at the link's target");
+    }
 
     // -- Tim's review of #218 ------------------------------------------------
 
