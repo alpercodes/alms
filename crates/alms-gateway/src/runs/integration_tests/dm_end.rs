@@ -472,7 +472,8 @@ async fn an_interrupted_dm_end_still_has_a_transcript() {
         .session_manager
         .get_history(receipt.session_id)
         .expect("DM session must exist");
-    let transcript = crate::runs::notifications::format_dm_conversation_history(&messages);
+    let transcript =
+        crate::runs::notifications::format_dm_conversation_history(&messages, Some("alice")).text;
     assert!(
         !transcript.is_empty(),
         "an interrupted DM still has a transcript, so `conversation_history` \
@@ -481,6 +482,139 @@ async fn an_interrupted_dm_end_still_has_a_transcript() {
     assert!(
         transcript.contains("please review X"),
         "the initiating message is what makes it non-empty; got {transcript:?}"
+    );
+
+    shutdown_token.cancel();
+}
+
+/// The ended-conversation prompt marks the reader's own turns as its own.
+///
+/// Found in a browser test: the initiator's chat run got the transcript with
+/// its own DM-run replies labelled by its bare name, did not recognise them
+/// (only the opening message was sent from that chat), and told the user they
+/// were probably "from a different session". Drives the real trigger loop so
+/// the reader's name is the one the gateway resolves from the registry.
+#[tokio::test]
+async fn dm_ended_prompt_marks_the_readers_own_turns() {
+    let (state, shutdown_token, _cr, mut trigger_rx, _dr) = test_app_state_with_sqlite();
+    let (alice_id, bob_id) = seed_alice_bob(&state);
+
+    // Alice opens from her chat; the rest is two DM runs talking.
+    for (from, from_id, to, to_id, text) in [
+        (
+            "alice",
+            alice_id,
+            "bob",
+            bob_id,
+            "one fun fact about octopuses?",
+        ),
+        ("bob", bob_id, "alice", alice_id, "They have three hearts."),
+        (
+            "alice",
+            alice_id,
+            "bob",
+            bob_id,
+            "And nine brains, I think.",
+        ),
+    ] {
+        state
+            .message_bus
+            .send(from, from_id, to, to_id, text, None)
+            .await
+            .expect("send must succeed");
+        let _ = trigger_rx.try_recv(); // drain the DM-delivery trigger
+    }
+
+    let web_session = state.session_manager.get_or_create(alice_id, "web");
+    let (test_tx, test_rx) = mpsc::channel(8);
+    test_tx
+        .send(RunTrigger {
+            agent_id: alice_id,
+            session_id: web_session.id,
+            input: "DM ended".to_string(),
+            source: MessageSource::ConversationEnded {
+                from_agent: bob_id,
+                from_name: "bob".to_string(),
+                reason: ConversationEndReason::Ignored,
+                self_notification: false,
+                source_session_id: Some(web_session.id),
+            },
+            context_id: web_session.context_id.clone(),
+        })
+        .await
+        .unwrap();
+    drop(test_tx);
+    crate::runs::notifications::run_trigger_loop(test_rx, state.clone()).await;
+
+    let runs = state.run_manager.list_by_session(web_session.id, 10);
+    assert_eq!(runs.len(), 1, "the end is relayed as one run; got {runs:?}");
+    let prompt = &runs[0].input;
+    assert!(
+        prompt.contains("] You (alice): one fun fact about octopuses?")
+            && prompt.contains("] You (alice): And nine brains, I think."),
+        "alice's own lines are marked as hers; got: {prompt}"
+    );
+    assert!(
+        !prompt.contains("] alice:"),
+        "none of alice's lines keeps the bare name; got: {prompt}"
+    );
+    assert!(
+        prompt.contains("] bob: They have three hearts."),
+        "bob's line keeps his name; got: {prompt}"
+    );
+    assert!(
+        prompt.contains("Lines marked \"You (alice)\" are yours"),
+        "the prompt explains the label; got: {prompt}"
+    );
+
+    shutdown_token.cancel();
+}
+
+/// The other side of the same gate: a participant with no line of its own
+/// in the transcript (it ended the DM without replying) gets no own-turns
+/// note, which would describe replies that aren't there.
+#[tokio::test]
+async fn dm_ended_prompt_has_no_own_turns_note_for_a_reader_with_no_lines() {
+    let (state, shutdown_token, _cr, mut trigger_rx, _dr) = test_app_state_with_sqlite();
+    let (alice_id, bob_id) = seed_alice_bob(&state);
+    state
+        .message_bus
+        .send("alice", alice_id, "bob", bob_id, "are you there?", None)
+        .await
+        .expect("send must succeed");
+    let _ = trigger_rx.try_recv();
+
+    let web_session = state.session_manager.get_or_create(bob_id, "web");
+    let (test_tx, test_rx) = mpsc::channel(8);
+    test_tx
+        .send(RunTrigger {
+            agent_id: bob_id,
+            session_id: web_session.id,
+            input: "DM ended".to_string(),
+            source: MessageSource::ConversationEnded {
+                from_agent: alice_id,
+                from_name: "alice".to_string(),
+                reason: ConversationEndReason::Ignored,
+                self_notification: true,
+                source_session_id: Some(web_session.id),
+            },
+            context_id: web_session.context_id.clone(),
+        })
+        .await
+        .unwrap();
+    drop(test_tx);
+    crate::runs::notifications::run_trigger_loop(test_rx, state.clone()).await;
+
+    let runs = state.run_manager.list_by_session(web_session.id, 10);
+    assert_eq!(runs.len(), 1, "the end is relayed as one run; got {runs:?}");
+    let prompt = &runs[0].input;
+    assert!(
+        prompt.contains("] alice: are you there?"),
+        "the transcript is there; got: {prompt}"
+    );
+    assert!(
+        !prompt.contains("You (bob)") && !prompt.contains("are yours"),
+        "no own-turns note without an own line; got: {prompt}"
     );
 
     shutdown_token.cancel();

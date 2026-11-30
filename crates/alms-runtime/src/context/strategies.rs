@@ -120,6 +120,11 @@ pub(super) fn build_truncate(
 /// available headroom. If the verbatim tail underspends `retain_budget`
 /// the residual flows back to the summary block via the `budget`-shaped
 /// outer cap, matching pre-#869 token accounting.
+///
+/// `reader` is the agent reading a shared (DM) session, as for
+/// [`super::perspective::apply_perspective`]. A DM's rolling summary is
+/// stored once for both participants and written in third person, so the
+/// block tells the reader which name is its own.
 pub(super) fn build_compact(
     history: &[Message],
     budget: usize,
@@ -127,17 +132,22 @@ pub(super) fn build_compact(
     summary: Option<&str>,
     retain_budget: usize,
     workspace_root: Option<&Path>,
+    reader: Option<&str>,
 ) {
     let mut used = 0;
 
     // 1. Inject summary block if present.
     if let Some(text) = summary.filter(|s| !s.is_empty()) {
-        let tokens = estimate_tokens(text) + 4;
+        let block = match reader {
+            Some(name) => format!(
+                "[Context summary of earlier conversation]\n\
+                 (\"{name}\" in this summary is you.)\n{text}"
+            ),
+            None => format!("[Context summary of earlier conversation]\n{text}"),
+        };
+        let tokens = estimate_tokens(&block) + 4;
         if tokens < budget {
-            messages.push(LlmMessage::system(format!(
-                "[Context summary of earlier conversation]\n{}",
-                text
-            )));
+            messages.push(LlmMessage::system(block));
             used += tokens;
         }
     }

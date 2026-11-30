@@ -1,0 +1,1 @@
+Lines marked "You ({self_name})" are yours: you, {self_name}, wrote them. Your replies were written by separate DM runs outside this session, so they may not appear earlier in it, but they are your own turns, not another agent's.

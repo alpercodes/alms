@@ -258,6 +258,22 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   in place of `user_denied` and "The user denied this tool call", and the audit row reads
   `denied automatically` in place of `denied by user`. A person's denial is unchanged.
 - A cancelled or failed DM no longer starts a run on the recipient's session.
+- When a DM ends, the transcript in the agent's `[DM conversation ended]` prompt marks
+  the agent's own lines `You (<name>)` in place of its bare name. When at least one line
+  is marked, the prompt also says those turns are the agent's own even though separate DM
+  runs wrote them. An agent that started a DM from its chat used to take its own
+  follow-up turns for another session's. `read_session` on a DM now shows the reader's
+  own messages as `from: "you"` with role `assistant`, as `read_messages` does.
+- A DM's rolling compaction summary no longer carries one agent's "you". Both participants
+  share that summary, and the compacting agent's lines reached the summarizer as
+  `You (<name>)`, so its "you" could end up in text the peer read as its own. The
+  summarizer now sees every sender by name and is told never to write "you". Each agent
+  is told which name is its own when the summary block goes into its context. A summary
+  written before this change keeps its wording until the next compaction extends it.
+  DM compaction also no longer summarises either agent's reasoning or tool rows: the
+  shared summary is built only from the DM messages both agents see, so a peer's tool
+  output can no longer reach an agent through it. The compacting agent's own tool history
+  in the compressed range is not kept in the summary either.
 - Agent-to-agent tool descriptions now state which relationship each tool creates and no
   longer teach agents to poll.
 - Subagent sessions are filed under the agent that ran them, with session-keyed cancel
