@@ -542,18 +542,18 @@ are case-insensitive, protected names compare without case.
   `.alms/worktrees/` (worktree mode). Everything else under it is refused:
   `alms.db*`, `settings.json`, `logs/`, `agent_id`, Telegram offsets, a
   legacy `secrets.json`, and `shell_output/` and `tool-output/`.
-- **A run's spill directories stay readable to it.** The gateway grants
-  each run its own `shell_output/<run>/` and `tool-output/<run>/`, and those
-  of the same agent's earlier runs on the same session (whose recovery
-  hints are in its history), as extra read roots (§ 4.5a). A path inside a
-  granted root is allowed. Every other run's spill files are refused,
-  including the DM peer's on a shared session. Extra read roots are
-  resolved once, when they are granted, and never again: on Linux a
-  sandboxed `shell` can replace a spill directory inside the project with a
-  link, and a root resolved on every check would follow it. An earlier
-  run's spill directory that is a link is not granted at all. Before v0.2.4 the § 4.5a
-  claim that agent B cannot read agent A's spills did not hold for the
-  default layout, since both lived inside B's primary root.
+- **A run's spill directories stay readable to it.** The gateway grants each
+  run its own `shell_output/<run>/` and `tool-output/<run>/`, and those of
+  the same agent's earlier runs on the same session (whose recovery hints
+  are in its history), as extra read roots (§ 4.5a). A path inside a granted
+  root is allowed. Every other run's spill files are refused, including the
+  DM peer's on a shared session. Extra read roots are resolved once, when
+  they are granted, and never again: on Linux a sandboxed `shell` can
+  replace a spill directory inside the project with a link, and a root
+  resolved on every check would follow it. An earlier run's spill directory
+  that is a link is not granted at all. Before v0.2.4 the § 4.5a claim that
+  agent B cannot read agent A's spills did not hold for the default layout,
+  since both lived inside B's primary root.
 - **The database, secrets and config files, wherever they are.**
   `ALMS_DB_PATH` and `ALMS_SECRETS_PATH` can put them anywhere, including
   inside the project. They are refused by path even inside a granted root,

@@ -32,7 +32,7 @@ landlock = "0.4"
 [target.'cfg(unix)'.dependencies]
 # `EOPNOTSUPP` for the Landlock `pre_exec` closure's not-enforced error, and
 # `O_NOFOLLOW` for the file tools' writes.
-libc = "0.2"
+libc.workspace = true
 
 [dev-dependencies]
 # Pulls tokio's `test-util` feature (paused-clock test helpers) — see #1158.

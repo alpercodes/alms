@@ -74,13 +74,9 @@ pub async fn set_key(
     }
 
     let masked = SecretsStore::masked_key(&req.key);
-    // Off the async worker: the change waits (up to its bound) for the
-    // secrets file's cross-process lock and does file I/O.
-    let secrets = std::sync::Arc::clone(&state.secrets);
     let (provider, key) = (req.provider.clone(), req.key.clone());
-    tokio::task::spawn_blocking(move || secrets.write().set_key(&provider, &key))
+    change_keys(&state, move |store| store.set_key(&provider, &key))
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
 
     // The new key may be the fix for a failing summary on this provider. The
@@ -94,6 +90,33 @@ pub async fn set_key(
         "provider": req.provider,
         "key": masked,
     })))
+}
+
+/// Apply one key change to the gateway's secrets store.
+///
+/// Off the async workers (`spawn_blocking`): the change waits, up to its
+/// bound, for the secrets file's cross-process lock and does file I/O. It
+/// runs on a clone of the store under [`AppState::secrets_change`], which
+/// serialises this process's changes, and the shared store's write lock is
+/// taken only to swap the result in. So a slow change never blocks the
+/// readers of `state.secrets`, and a failed one leaves the store as it was.
+async fn change_keys<T: Send + 'static>(
+    state: &AppState,
+    change: impl FnOnce(&mut alms_core::secrets::SecretsStore) -> alms_core::AlmsResult<T>
+    + Send
+    + 'static,
+) -> Result<T, String> {
+    let secrets = std::sync::Arc::clone(&state.secrets);
+    let serialise = std::sync::Arc::clone(&state.secrets_change);
+    tokio::task::spawn_blocking(move || {
+        let _one_at_a_time = serialise.lock();
+        let mut store = secrets.read().clone();
+        let result = change(&mut store).map_err(|e| e.to_string())?;
+        *secrets.write() = store;
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// DELETE /auth/keys/{provider} — remove a stored API key.
@@ -112,11 +135,9 @@ pub async fn remove_key(
             ),
         ));
     }
-    let secrets = std::sync::Arc::clone(&state.secrets);
     let to_remove = provider.clone();
-    let existed = tokio::task::spawn_blocking(move || secrets.write().remove_key(&to_remove))
+    let existed = change_keys(&state, move |store| store.remove_key(&to_remove))
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
 
     Ok(Json(serde_json::json!({
@@ -199,5 +220,54 @@ mod tests {
             "nothing written to the working directory"
         );
         assert!(state.secrets.read().get_key("anthropic").is_none());
+    }
+
+    /// While a key change waits for another process's lock on the secrets
+    /// file, readers of the in-memory store (every run start) are not
+    /// blocked, and the change lands once the lock is released.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_change_waiting_on_the_file_lock_does_not_block_readers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let state = crate::test_support::TestAppState::new()
+            .secrets_path(&path)
+            .build();
+        let other_process = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.path().join("secrets.json.lock"))
+            .unwrap();
+        other_process.lock().unwrap();
+
+        let router = crate::server::routes::protected_router().with_state(state.clone());
+        let change = tokio::spawn(async move {
+            router
+                .oneshot(
+                    Request::put("/auth/keys")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({ "provider": "anthropic", "key": "sk-ant-waits" })
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!change.is_finished(), "the change waits for the file lock");
+        assert!(
+            state.secrets.try_read().is_some(),
+            "readers are not blocked while it waits"
+        );
+
+        other_process.unlock().unwrap();
+        let response = change.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            state.secrets.read().get_key("anthropic"),
+            Some("sk-ant-waits")
+        );
     }
 }

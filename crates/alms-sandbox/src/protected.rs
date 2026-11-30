@@ -631,6 +631,48 @@ mod tests {
         }
     }
 
+    /// The order production uses: a run's own spill directory is granted
+    /// before it exists and created on its first spill. It must be readable
+    /// once created; one created as a link instead grants nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_spill_dir_granted_before_it_exists_is_readable_once_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let shell_output = project.join(".alms/shell_output");
+        std::fs::create_dir_all(&project).unwrap();
+        protect_dir(&project.join(".alms"), &[]);
+        let real = shell_output.join("run-real");
+        let linked = shell_output.join("run-linked");
+        let outside = dir.path().join("home");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("private.txt"), "PRIVATE").unwrap();
+
+        // Granted while neither directory (nor `shell_output/`) exists.
+        let read = FsReadTool::sandboxed(project.clone())
+            .with_extra_read_roots(vec![real.clone(), linked.clone()]);
+
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("shell_1.log"), "spilled").unwrap();
+        let ok = read
+            .execute(serde_json::json!({ "path": real.join("shell_1.log").to_str().unwrap() }))
+            .await
+            .expect("the run's own spill file, created after the grant");
+        assert!(ok.to_string().contains("spilled"));
+
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        for path in [linked.join("private.txt"), outside.join("private.txt")] {
+            let result = read
+                .execute(serde_json::json!({ "path": path.to_str().unwrap() }))
+                .await;
+            assert!(
+                result.is_err(),
+                "{} must be refused: {result:?}",
+                path.display()
+            );
+        }
+    }
+
     /// A secrets file reached through a link is protected under both
     /// spellings: the store's first save replaces the link with a regular
     /// file at the link's own path.

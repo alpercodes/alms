@@ -21,6 +21,8 @@ license = "Apache-2.0"
 repository = "https://github.com/alpercodes/alms"
 
 [workspace.dependencies]
+# `O_NOFOLLOW` and other Unix constants (alms-core, alms-sandbox; cfg(unix) there)
+libc = "0.2"
 # Async runtime
 tokio = { version = "1.43", features = ["full", "tracing"] }
 tokio-util = { version = "0.7", features = ["codec", "time"] }

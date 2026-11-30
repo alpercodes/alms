@@ -416,6 +416,22 @@ impl SecretsStore {
         }
     }
 
+    /// The boot-time encryption of a plaintext file: under the file's lock,
+    /// after a re-read, like any other save. On error the in-memory keys
+    /// are the ones read before, and the file is as it was.
+    fn encrypt_in_place(&mut self) -> AlmsResult<()> {
+        let _lock = self.lock_file()?;
+        let read = self.keys.clone();
+        if let Err(e) = self.refresh_from_disk().and_then(|()| {
+            tracing::info!("Migrating secrets file to encrypted format");
+            self.save()
+        }) {
+            self.keys = read;
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// Refuse a change on a store with no file ([`Self::empty`]).
     fn require_file(&self) -> AlmsResult<()> {
         if self.path.as_os_str().is_empty() {
@@ -526,16 +542,21 @@ impl SecretsStore {
         // kept. If the re-read fails (another process encrypted the file
         // meanwhile, say), the migration is skipped and the store keeps the
         // keys it read.
+        //
+        // The encryption is an upgrade of a file that loaded fine. Any
+        // failure on the way (the lock, the re-read, the save) is a WARN:
+        // the file stays plaintext and the store keeps the keys it read,
+        // rather than failing the load and leaving the gateway with none.
         let mut store = store;
-        if was_plaintext && store.master_key.is_some() && !store.keys.is_empty() {
-            let _lock = store.lock_file()?;
-            match store.refresh_from_disk() {
-                Ok(()) => {
-                    tracing::info!("Migrating secrets file to encrypted format");
-                    store.save()?;
-                }
-                Err(e) => tracing::warn!("Secrets file not encrypted in place: {e}"),
-            }
+        if was_plaintext
+            && store.master_key.is_some()
+            && !store.keys.is_empty()
+            && let Err(e) = store.encrypt_in_place()
+        {
+            tracing::warn!(
+                path = %store.path.display(),
+                "Secrets file left unencrypted for now: {e}"
+            );
         }
 
         Ok(store)
@@ -1078,6 +1099,32 @@ mod tests {
         assert!(store.remove_key("anthropic").is_err());
         assert!(store.get_key("anthropic").is_none());
         assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
+    }
+
+    /// A failure while encrypting a plaintext file at boot (here a lock
+    /// file planted as a link) leaves the file plaintext and keeps the keys
+    /// it read, instead of failing the load.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_boot_encryption_keeps_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let plaintext = r#"{"api_keys":{"anthropic":"sk-ant-readable"}}"#;
+        std::fs::write(&path, plaintext).unwrap();
+        std::os::unix::fs::symlink(
+            dir.path().join("elsewhere"),
+            dir.path().join("secrets.json.lock"),
+        )
+        .unwrap();
+
+        let store = SecretsStore::load_with_key(&path, Some(b"new-master-key".to_vec()))
+            .expect("a readable file must load");
+        assert_eq!(store.get_key("anthropic"), Some("sk-ant-readable"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            plaintext,
+            "left plaintext"
+        );
     }
 
     /// NB3: a lock file planted as a link is not followed.
