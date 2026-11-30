@@ -5,7 +5,10 @@ use crate::{SandboxError, Tool};
 use serde_json::Value;
 use std::path::PathBuf;
 
-use super::{check_sandbox_path_async, check_sandbox_path_with_extras_async, reject_unc_path};
+use super::{
+    check_sandbox_path_async, check_sandbox_path_with_extras_async, normalize_unsandboxed_path,
+    reject_unc_path,
+};
 
 /// List directory contents.
 #[derive(Debug, Clone, Default)]
@@ -30,8 +33,11 @@ impl FsListTool {
     /// Attach additional read-only roots.  Absolute paths that resolve inside
     /// any of these roots will be listable in addition to the primary sandbox
     /// root.
+    ///
+    /// Each root is resolved once, here ([`super::pin_read_roots`]), and
+    /// never again.
     pub fn with_extra_read_roots(mut self, roots: Vec<PathBuf>) -> Self {
-        self.extra_read_roots = roots;
+        self.extra_read_roots = super::pin_read_roots(roots);
         self
     }
 }
@@ -75,6 +81,7 @@ impl Tool for FsListTool {
                 check_sandbox_path_with_extras_async(path, root, &self.extra_read_roots).await?
             }
         } else {
+            normalize_unsandboxed_path(path).await?;
             PathBuf::from(path)
         };
 

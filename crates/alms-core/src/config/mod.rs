@@ -7,8 +7,9 @@
 //! 2. Config file (alms.toml)
 //! 3. Environment variables (`ALMS_*` prefix)
 //!
-//! LLM API keys and the global Telegram bot token live in the secrets file
-//! beside the database (`.alms/secrets.json` by default), written by
+//! LLM API keys and the global Telegram bot token live in the secrets file,
+//! per user outside the project (`~/.config/alms/secrets.json` by default;
+//! `[server].secrets_path` or `ALMS_SECRETS_PATH` choose another), written by
 //! `alms auth set` or `PUT /auth/keys`. No env var is read for an LLM key
 //! unless a provider entry names one in `api_key_env`. An entry can also hold
 //! a literal `api_key`, and the store outranks both (`docs/config.md`). The
@@ -55,6 +56,10 @@ pub struct AlmsConfig {
     /// mutable via `PATCH /settings` (#947). See [`SecurityConfig`] for
     /// the threat model.
     pub security: SecurityConfig,
+    /// The config file this configuration was read from, if any: what
+    /// [`Self::from_file`] read. Not part of the file format.
+    #[serde(skip)]
+    pub config_file: Option<PathBuf>,
 }
 
 impl Default for AlmsConfig {
@@ -73,6 +78,7 @@ impl Default for AlmsConfig {
             channels: ChannelsConfig::default(),
             logging: LoggingConfig::default(),
             security: SecurityConfig::default(),
+            config_file: None,
         }
     }
 }
@@ -254,11 +260,23 @@ impl AlmsConfig {
             AlmsError::InvalidConfig(format!("cannot read {}: {}", path.display(), e))
         })?;
 
-        let config: Self = toml::from_str(&content).map_err(|e| {
+        let mut config: Self = toml::from_str(&content).map_err(|e| {
             AlmsError::InvalidConfig(format!("cannot parse {}: {}", path.display(), e))
         })?;
+        config.config_file = Some(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
 
         Ok(config)
+    }
+
+    /// Every place a config file is looked for, in lookup order:
+    /// `./alms.toml`, then `~/.config/alms/config.toml`. A file created at
+    /// either is read at the next start, so the gateway keeps the file tools
+    /// away from both, not only from the one in use.
+    pub fn config_file_candidates() -> Vec<PathBuf> {
+        let local = std::path::absolute("alms.toml").unwrap_or_else(|_| PathBuf::from("alms.toml"));
+        std::iter::once(local)
+            .chain(user_config_dir().map(|dir| dir.join("config.toml")))
+            .collect()
     }
 
     /// Find config file in standard locations
@@ -277,8 +295,8 @@ impl AlmsConfig {
         }
 
         // 2. Home config directory
-        if let Some(home) = dirs_path() {
-            let home_config = home.join(".config").join("alms").join("config.toml");
+        if let Some(dir) = user_config_dir() {
+            let home_config = dir.join("config.toml");
             if present(&home_config) {
                 return Some(home_config);
             }
@@ -343,6 +361,11 @@ impl AlmsConfig {
         }
         if let Ok(data_dir) = std::env::var("ALMS_DATA_DIR") {
             self.server.data_dir = data_dir;
+        }
+        if let Ok(path) = std::env::var(crate::secrets::SECRETS_PATH_ENV)
+            && !path.trim().is_empty()
+        {
+            self.server.secrets_path = path;
         }
         // Project root (#945) — the workspace v2 sandbox boundary.
         // Stored as the raw string here; the gateway resolves it to an
@@ -753,10 +776,39 @@ impl AlmsConfig {
     }
 }
 
-/// Get home directory path (cross-platform)
-fn dirs_path() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()
+/// The per-user ALMS config directory, `~/.config/alms`, on every platform:
+/// `alms.toml`'s home fallback (`config.toml`) and, since v0.2.4, the
+/// default secrets file live here. `None` when neither `HOME` nor
+/// `USERPROFILE` is set.
+pub fn user_config_dir() -> Option<PathBuf> {
+    dirs_path().map(|home| home.join(".config").join("alms"))
+}
+
+/// Get home directory path (cross-platform): `HOME`, else `USERPROFILE`.
+///
+/// An empty or relative value is ignored. A relative "home" would resolve
+/// against the working directory, which is the project root, and so put the
+/// per-user secrets file inside the project.
+pub(crate) fn dirs_path() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(std::env::var_os)
         .map(PathBuf::from)
+        .find(|path| path.is_absolute())
+}
+
+/// Expand a leading `~` (alone, or followed by a path separator) to the home
+/// directory. Anything else, including `~user`, is returned unchanged, as is
+/// everything when there is no usable home directory.
+pub fn expand_tilde(path: &str) -> PathBuf {
+    let rest = if path == "~" {
+        Some("")
+    } else {
+        path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\"))
+    };
+    match (rest, dirs_path()) {
+        (Some(""), Some(home)) => home,
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
+    }
 }

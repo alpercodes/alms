@@ -111,15 +111,19 @@ decisions, and you should know them before deploying:
 
 - **Single-operator trust model.** No multi-user support, no privilege separation between
   agents and the operator. Do not expose the gateway to untrusted users.
-- **Agents can read the secrets store.** The sandbox root is the project root, and
-  `.alms/` lives inside it — so `.alms/secrets.json` is reachable via `fs_read`. Set
-  `ALMS_MASTER_KEY` to encrypt that file at rest (AES-256-GCM); shell children do not
-  inherit that variable, so an agent that reads the file gets ciphertext. Where `shell` has
-  no filesystem boundary (the next two items), an agent can still read the key with the
-  daemon OS user's access: from the daemon's environment, which any process of that OS user
-  can read on every platform (on Linux, at `/proc/<pid>/environ`), or from any file you keep
-  it in. Without the key, treat any secret an agent can reach as disclosed to your model
-  provider.
+- **Agents may be able to read the secrets store.** Since v0.2.4 it lives outside the
+  project, at `~/.config/alms/secrets.json`, and the `fs_*` tools refuse it and the rest
+  of ALMS's own state under `.alms/`. On Linux, Landlock keeps a sandboxed `shell` out of
+  the home directory too, unless the project root is or contains your home directory. On
+  macOS and Windows `shell` can read the file, and an upgraded install still using the old
+  `.alms/secrets.json` keeps it inside the project until you move it (see
+  `docs/config.md`). Set `ALMS_MASTER_KEY` to encrypt that file at rest (AES-256-GCM);
+  shell children do not inherit that variable, so an agent that reads the file gets
+  ciphertext. Where `shell` has no filesystem boundary (the next two items), an agent can
+  still read the key with the daemon OS user's access: from the daemon's environment,
+  which any process of that OS user can read on every platform (on Linux, at
+  `/proc/<pid>/environ`), or from any file you keep it in. Without the key, treat any
+  secret an agent can reach as disclosed to your model provider.
 - **Sandboxing is not equal across platforms, and the gap is in `shell`.** The `fs_*` tools
   enforce the project-root boundary identically everywhere. The `shell` tool does not check
   paths in the command at all. On **Linux 5.13+** Landlock gives each shell child a

@@ -25,6 +25,10 @@ hkdf.workspace = true
 sha2.workspace = true
 rand.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# `O_NOFOLLOW` for the secrets lock file.
+libc.workspace = true
+
 [dev-dependencies]
 # Pulls tokio's `test-util` feature (paused-clock test helpers) — see #1158.
 tokio-test.workspace = true

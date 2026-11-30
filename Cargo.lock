@@ -146,6 +146,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "hkdf",
+ "libc",
  "rand 0.8.6",
  "serde",
  "serde_json",

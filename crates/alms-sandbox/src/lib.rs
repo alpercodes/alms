@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub mod builtin;
 pub mod error;
 pub mod file_state_cache;
+pub mod protected;
 pub mod registry;
 pub mod retention;
 pub mod shell;

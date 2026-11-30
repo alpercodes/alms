@@ -1,7 +1,7 @@
 # ALMS Configuration
 # Copy to alms.toml and customize. All values shown are defaults.
-# LLM API keys and the global Telegram bot token are stored in secrets.json beside the
-# SQLite database (.alms/secrets.json by default; ALMS_DB_PATH moves it with the database)
+# LLM API keys and the global Telegram bot token are stored in secrets.json, outside the
+# project (~/.config/alms/secrets.json by default; see [server].secrets_path below)
 # via `alms auth set` or PUT /auth/keys; the web UI can set the LLM keys. A
 # [llm.providers.<name>] entry can instead name an env var in `api_key_env` or hold a
 # literal `api_key`, and the stored key outranks both (docs/config.md). A per-agent
@@ -11,11 +11,15 @@
 
 [server]
 bind = "127.0.0.1:8080"
-# Data directory for SQLite DB, secrets, workspace files. ALMS_DB_PATH moves the
-# database, and secrets.json with it, out of this directory.
+# Data directory for the SQLite DB, settings, logs and agent workspaces.
+# ALMS_DB_PATH moves the database out of this directory.
 # Follows the CWD-as-workspace model (like .git/ or .cargo/).
 # Override with ALMS_DATA_DIR env var.
 # data_dir = "./.alms"
+# API keys live outside the project, per user, in ~/.config/alms/secrets.json.
+# Name another file here (ALMS_SECRETS_PATH overrides it), e.g. to give this
+# project its own keys.
+# secrets_path = "/home/me/.config/alms/this-project-secrets.json"
 
 [llm]
 # LLM provider: "openrouter" (default), "openai", or "anthropic"

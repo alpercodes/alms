@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     check_sandbox_path_async, check_sandbox_path_with_extras_async, is_blocked_device_path,
-    reject_unc_path, relativize, walk_filtered_files_with_extras,
+    normalize_unsandboxed_path, reject_unc_path, relativize, walk_filtered_files_with_extras,
 };
 
 /// Maximum number of files returned by `fs_glob`.
@@ -46,8 +46,11 @@ impl FsGlobTool {
     /// Attach additional read-only roots.  Absolute paths that resolve inside
     /// any of these roots will be searchable in addition to the primary
     /// sandbox root.
+    ///
+    /// Each root is resolved once, here ([`super::pin_read_roots`]), and
+    /// never again.
     pub fn with_extra_read_roots(mut self, roots: Vec<PathBuf>) -> Self {
-        self.extra_read_roots = roots;
+        self.extra_read_roots = super::pin_read_roots(roots);
         self
     }
 }
@@ -126,6 +129,7 @@ impl Tool for FsGlobTool {
                     check_sandbox_path_with_extras_async(path, root, &self.extra_read_roots).await?
                 }
             } else {
+                normalize_unsandboxed_path(path).await?;
                 PathBuf::from(path)
             }
         } else if let Some(ref root) = self.sandbox_root {

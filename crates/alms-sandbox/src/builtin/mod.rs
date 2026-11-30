@@ -174,6 +174,7 @@ pub(crate) fn check_sandbox_path(path: &str, sandbox_root: &Path) -> SandboxResu
             path
         )));
     }
+    crate::protected::reject_protected(&canonical, path, &[])?;
 
     Ok(canonical)
 }
@@ -235,16 +236,15 @@ pub(crate) fn check_sandbox_path_with_extras(
         .map_err(|e| SandboxError::SandboxViolation(format!("Cannot resolve '{}': {}", path, e)))?;
 
     if canonical.starts_with(&canonical_root) {
+        crate::protected::reject_protected(&canonical, path, extra_read_roots)?;
         return Ok(canonical);
     }
 
-    // Fall back to checking each extra read-only root. Each root is
-    // canonicalized independently so mismatched UNC prefixes on Windows
-    // don't cause spurious rejections.
+    // Fall back to the extra read-only roots, compared as pinned when they
+    // were granted ([`pin_read_roots`]), never resolved again.
     for extra in extra_read_roots {
-        if let Ok(canon_extra) = canonicalize_best_effort(extra)
-            && canonical.starts_with(&canon_extra)
-        {
+        if canonical.starts_with(extra) {
+            crate::protected::reject_protected(&canonical, path, extra_read_roots)?;
             return Ok(canonical);
         }
     }
@@ -269,6 +269,27 @@ pub(crate) async fn check_sandbox_path_with_extras_async(
     })
     .await
     .map_err(|e| SandboxError::SandboxViolation(format!("Sandbox path check task failed: {}", e)))?
+}
+
+/// Resolve extra read roots once, when they are granted, to the canonical
+/// form every later check compares against without resolving them again.
+///
+/// A root resolved on every check would follow whatever it became: on
+/// Linux a sandboxed `shell` can replace a granted spill directory (inside
+/// the project root) with a link to `~`, and the next check would grant
+/// `~`. Pinned, a link swapped in later resolves outside the pinned prefix
+/// and is refused. A root that does not exist yet (a run's own spill
+/// directory, created on first use) pins as its canonical parent plus its
+/// name. A root that cannot be resolved at all (a dangling link) is
+/// dropped: what it would grant cannot be known.
+pub(crate) fn pin_read_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    roots
+        .into_iter()
+        .filter_map(|root| {
+            let absolute = std::path::absolute(&root).unwrap_or(root);
+            canonicalize_best_effort(&absolute).ok()
+        })
+        .collect()
 }
 
 /// Canonicalize a path, walking up to the nearest existing ancestor if the
@@ -297,9 +318,22 @@ pub(crate) fn canonicalize_best_effort(path: &Path) -> std::io::Result<PathBuf> 
             }
             Component::Normal(c) => {
                 let candidate = resolved.join(c);
-                if candidate.exists() {
-                    // Resolve symlinks for the segment that exists
-                    resolved = std::fs::canonicalize(&candidate)?;
+                // `symlink_metadata`, not `exists`: `exists` follows links,
+                // so a link whose target is missing read as "not there" and
+                // was kept as a plain path. A write through it then followed
+                // the link to wherever it points, outside the sandbox root
+                // or onto a protected file not created yet. Any entry that
+                // is there, link or not, must resolve.
+                if std::fs::symlink_metadata(&candidate).is_ok() {
+                    resolved = std::fs::canonicalize(&candidate).map_err(|e| {
+                        std::io::Error::new(
+                            e.kind(),
+                            format!(
+                                "'{}' is a symbolic link whose target does not resolve: {e}",
+                                candidate.display()
+                            ),
+                        )
+                    })?;
                 } else {
                     resolved = candidate;
                 }
@@ -309,19 +343,51 @@ pub(crate) fn canonicalize_best_effort(path: &Path) -> std::io::Result<PathBuf> 
     Ok(resolved)
 }
 
+/// Write `data` to `path`, truncating or appending, without following a
+/// symbolic link at the final component (`O_NOFOLLOW` on Unix).
+///
+/// The path checks resolve links before a write, but a link swapped in
+/// between the check and the write would otherwise still be followed.
+/// Windows has no `O_NOFOLLOW`; there the check alone applies.
+pub(crate) async fn write_file_nofollow(
+    path: &Path,
+    data: &[u8],
+    append: bool,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true);
+    if append {
+        options.append(true);
+    } else {
+        options.write(true).truncate(true);
+    }
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(path).await?;
+    file.write_all(data).await?;
+    file.flush().await
+}
+
 /// Normalize a path when no sandbox root is configured.
 ///
 /// Uses `canonicalize_best_effort` so that `./foo.txt` and `foo.txt` resolve to
-/// the same cache key. Falls back to `PathBuf::from(path)` if canonicalization
-/// fails (e.g. the drive root is inaccessible).
-pub(crate) async fn normalize_unsandboxed_path(path: &str) -> PathBuf {
+/// the same cache key. A path that exists but does not resolve (a symbolic
+/// link to a missing target, or an entry that can't be resolved) is refused,
+/// as under a sandbox root: what such a path names cannot be checked.
+///
+/// Without a sandbox root ALMS's own state is still refused
+/// ([`crate::protected`]): `allow_full_os_access` opens the machine to the
+/// agent, not the gateway's secrets and database.
+pub(crate) async fn normalize_unsandboxed_path(path: &str) -> SandboxResult<PathBuf> {
     let path_owned = path.to_owned();
-    match tokio::task::spawn_blocking(move || canonicalize_best_effort(Path::new(&path_owned)))
-        .await
-    {
-        Ok(Ok(p)) => p,
-        _ => PathBuf::from(path),
-    }
+    let resolved =
+        tokio::task::spawn_blocking(move || canonicalize_best_effort(Path::new(&path_owned)))
+            .await
+            .map_err(|e| SandboxError::SandboxViolation(format!("Path check task failed: {e}")))?
+            .map_err(|e| SandboxError::SandboxViolation(format!("Cannot resolve '{path}': {e}")))?;
+    crate::protected::reject_protected(&resolved, path, &[])?;
+    Ok(resolved)
 }
 
 /// Truncate a string to at most `max_bytes` bytes, respecting UTF-8 char boundaries.
@@ -379,10 +445,10 @@ pub(crate) fn walk_filtered_files_with_extras(
     // correctly even on Windows where walkdir may return UNC paths
     // (`\\?\C:\...`) while the stored root uses the short form (`C:\...`).
     let canonical_sandbox_root = sandbox_root.and_then(|r| canonicalize_best_effort(r).ok());
-    let canonical_extras: Vec<PathBuf> = extra_read_roots
-        .iter()
-        .filter_map(|r| canonicalize_best_effort(r).ok())
-        .collect();
+    // Pinned when granted ([`pin_read_roots`]).
+    let canonical_extras: Vec<PathBuf> = extra_read_roots.to_vec();
+    let canonical_search_root =
+        canonicalize_best_effort(search_root).unwrap_or_else(|_| search_root.to_path_buf());
 
     let walker = WalkDir::new(search_root)
         .max_depth(MAX_WALK_DEPTH)
@@ -406,6 +472,19 @@ pub(crate) fn walk_filtered_files_with_extras(
         }
 
         let path = entry.path();
+
+        // ALMS's own state never shows up in a walk, sandboxed or not.
+        // walkdir yields paths under the search root as given and does not
+        // follow links, so rebasing onto the canonical search root (resolved
+        // once, above) gives the canonical path the registry compares with,
+        // without a syscall per file.
+        let canonical_path = path
+            .strip_prefix(search_root)
+            .map(|rel| canonical_search_root.join(rel))
+            .unwrap_or_else(|_| path.to_path_buf());
+        if crate::protected::is_protected(&canonical_path, &canonical_extras) {
+            continue;
+        }
 
         // Enforce sandbox root on each discovered file.  When extras are
         // configured, the file may live inside any of them too (read-only).
@@ -750,8 +829,8 @@ mod tests {
     /// while it ran, including the `ShellTool`s that start from it.
     #[tokio::test]
     async fn test_normalize_unsandboxed_path_dot_prefix() {
-        let a = normalize_unsandboxed_path("./Cargo.toml").await;
-        let b = normalize_unsandboxed_path("Cargo.toml").await;
+        let a = normalize_unsandboxed_path("./Cargo.toml").await.unwrap();
+        let b = normalize_unsandboxed_path("Cargo.toml").await.unwrap();
         assert_eq!(
             a, b,
             "./Cargo.toml and Cargo.toml should normalize to the same path"
@@ -765,7 +844,9 @@ mod tests {
         let file = dir.path().join("abs.txt");
         std::fs::write(&file, b"data").unwrap();
 
-        let result = normalize_unsandboxed_path(file.to_str().unwrap()).await;
+        let result = normalize_unsandboxed_path(file.to_str().unwrap())
+            .await
+            .unwrap();
         assert!(result.is_absolute());
         assert!(
             result.ends_with("abs.txt"),
@@ -776,7 +857,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_normalize_unsandboxed_path_nonexistent_fallback() {
-        let result = normalize_unsandboxed_path("/unlikely/path/qwerty12345.txt").await;
+        let result = normalize_unsandboxed_path("/unlikely/path/qwerty12345.txt")
+            .await
+            .unwrap();
         assert!(
             result.to_str().unwrap().contains("qwerty12345.txt"),
             "expected filename preserved, got {}",

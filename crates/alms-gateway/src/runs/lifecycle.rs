@@ -1115,6 +1115,91 @@ pub(super) fn apply_send_message_fold(
     }
 }
 
+/// How many of a session's most recent runs [`earlier_run_spill_dirs`]
+/// looks at.
+const EARLIER_SPILL_RUNS: usize = 200;
+
+/// The spill directories (`shell_output/<run>/`, `tool-output/<run>/`) of
+/// `agent_id`'s earlier runs on `session_id` that still exist, for the file
+/// tools to read.
+///
+/// A run's own spill directories are granted by `with_shell_spill` and
+/// `with_tool_output_truncate`. Its history also carries the recovery hints
+/// of earlier runs on the session, and without this the agent following
+/// one would be refused. Only this agent's runs count: a DM session is
+/// shared with the peer, whose spills stay out of reach, as do other
+/// sessions' and subagents' (`sub-<task>`). Retention removes old
+/// directories, which then no longer exist and are skipped.
+pub(super) fn earlier_run_spill_dirs(
+    state: &AppState,
+    session_id: SessionId,
+    agent_id: AgentId,
+    run_id: RunId,
+) -> Vec<std::path::PathBuf> {
+    let spill_roots = [
+        state.data_dir.join(alms_runtime::spill::SPILL_DIR_NAME),
+        state
+            .data_dir
+            .join(alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME),
+    ];
+    state
+        .run_manager
+        .list_by_session(session_id, EARLIER_SPILL_RUNS)
+        .into_iter()
+        .filter(|run| run.agent_id == agent_id && run.run_id != run_id)
+        .flat_map(|run| {
+            spill_roots
+                .iter()
+                .map(move |root| root.join(run.run_id.0.to_string()))
+        })
+        // A real directory only, never a link to one: on Linux a sandboxed
+        // `shell` can replace a spill directory (inside the project root)
+        // with a link, and `is_dir` would follow it and grant the target.
+        .filter(|dir| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir()))
+        .collect()
+}
+
+/// The spill directories a run's file tools may read, as `execute_run`
+/// grants them.
+pub(super) struct SpillReadRoots {
+    /// `{data_dir}/shell_output/<run>/`, created on the run's first spill.
+    pub(super) shell_run_dir: std::path::PathBuf,
+    /// `{data_dir}/tool-output/<run>/`, created on the run's first spill.
+    pub(super) tool_output_run_dir: std::path::PathBuf,
+    /// [`earlier_run_spill_dirs`].
+    pub(super) earlier: Vec<std::path::PathBuf>,
+}
+
+impl SpillReadRoots {
+    /// Every root, in the order `execute_run` grants them.
+    #[cfg(test)]
+    pub(super) fn all(&self) -> Vec<std::path::PathBuf> {
+        let mut all = vec![self.shell_run_dir.clone(), self.tool_output_run_dir.clone()];
+        all.extend(self.earlier.iter().cloned());
+        all
+    }
+}
+
+/// The one place `execute_run` gets the spill directories it grants.
+pub(super) fn spill_read_roots(
+    state: &AppState,
+    session_id: SessionId,
+    agent_id: AgentId,
+    run_id: RunId,
+) -> SpillReadRoots {
+    SpillReadRoots {
+        shell_run_dir: state
+            .data_dir
+            .join(alms_runtime::spill::SPILL_DIR_NAME)
+            .join(run_id.0.to_string()),
+        tool_output_run_dir: state
+            .data_dir
+            .join(alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME)
+            .join(run_id.0.to_string()),
+        earlier: earlier_run_spill_dirs(state, session_id, agent_id, run_id),
+    }
+}
+
 /// RAII guard that calls [`crate::server::RunManager::untrack_in_flight`] on drop.
 ///
 /// This ensures the in-flight counter is always decremented even when the
@@ -2357,13 +2442,13 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
     // live `tools_config.shell_spill` so operators can tweak the TOML and
     // restart, but values are NOT PATCH-mutable (consistent with
     // shell_permissions).
+    //
+    // Every spill directory this run may read comes from one helper,
+    // `spill_read_roots`, which the grant tests use too.
+    let spill_roots = spill_read_roots(&state, session_id, agent_id, run_id);
     {
         let spill_cfg = state.tools_config.read().shell_spill.clone();
-        let run_dir = state
-            .data_dir
-            .join(alms_runtime::spill::SPILL_DIR_NAME)
-            .join(run_id.0.to_string());
-        runtime = runtime.with_shell_spill(run_dir, spill_cfg.enabled);
+        runtime = runtime.with_shell_spill(spill_roots.shell_run_dir.clone(), spill_cfg.enabled);
     }
 
     // Wire the shared in-loop tool-output truncation policy (issue #851).
@@ -2373,16 +2458,20 @@ pub(super) async fn execute_run(state: AppState, params: RunParams) {
     // the per-run spill dir is included in the agent's extra_read_roots.
     {
         let trunc_cfg = state.tools_config.read().tool_output_truncate.clone();
-        let run_dir = state
-            .data_dir
-            .join(alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME)
-            .join(run_id.0.to_string());
         runtime = runtime.with_tool_output_truncate(
-            run_dir,
+            spill_roots.tool_output_run_dir.clone(),
             trunc_cfg.enabled,
             trunc_cfg.max_bytes,
             trunc_cfg.max_lines,
         );
+    }
+
+    // The same agent's earlier runs on this session left spill files whose
+    // recovery hints are still in the history this run reads. The data
+    // directory is refused to the file tools (v0.2.4), so grant those
+    // directories as well, and only those.
+    for dir in spill_roots.earlier {
+        runtime = runtime.with_extra_fs_read_root(dir);
     }
 
     // Pin the agent's filesystem-sandbox boundary at the project root
@@ -3819,6 +3908,98 @@ mod tests {
     /// Helper to create a basic run for testing.
     fn test_run() -> Run {
         Run::new(SessionId::new(), AgentId::new(), "test".into())
+    }
+
+    /// Tim's S5/S8 on #218, through the gateway's own wiring: the data
+    /// directory is refused to the file tools, a run reads its own spill
+    /// files and those of its agent's earlier runs on the session, and
+    /// nobody else's.
+    #[tokio::test]
+    async fn a_run_reads_its_sessions_earlier_spills_and_no_one_elses() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::TestAppState::new()
+            .data_dir(dir.path())
+            .build();
+        let (agent, peer) = (AgentId::new(), AgentId::new());
+        let (session, other_session) = (SessionId::new(), SessionId::new());
+        let run_on = |session_id, agent_id| {
+            let run = Run::new(session_id, agent_id, "x".into());
+            state.run_manager.insert_run(run.clone()).unwrap();
+            run.run_id
+        };
+        let earlier = run_on(session, agent);
+        let current = run_on(session, agent);
+        let peers = run_on(session, peer);
+        let elsewhere = run_on(other_session, agent);
+        let spill_file = |run: RunId, kind: &str| {
+            let file = dir
+                .path()
+                .join(kind)
+                .join(run.0.to_string())
+                .join("out.txt");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "spilled").unwrap();
+            file
+        };
+        for run in [earlier, current, peers, elsewhere] {
+            spill_file(run, alms_runtime::spill::SPILL_DIR_NAME);
+            spill_file(
+                run,
+                alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME,
+            );
+        }
+
+        // What `execute_run` grants, from the helper it uses.
+        let granted = spill_read_roots(&state, session, agent, current).all();
+
+        use alms_runtime::protected::refuses_with;
+        for kind in [
+            alms_runtime::spill::SPILL_DIR_NAME,
+            alms_runtime::tool_output_truncate::TOOL_OUTPUT_DIR_NAME,
+        ] {
+            let file = |run: RunId| {
+                dir.path()
+                    .join(kind)
+                    .join(run.0.to_string())
+                    .join("out.txt")
+            };
+            assert!(!refuses_with(&file(current), &granted), "own {kind}");
+            assert!(!refuses_with(&file(earlier), &granted), "earlier {kind}");
+            assert!(refuses_with(&file(peers), &granted), "the DM peer's {kind}");
+            assert!(
+                refuses_with(&file(elsewhere), &granted),
+                "another session's {kind}"
+            );
+        }
+        assert!(refuses_with(&dir.path().join("settings.json"), &granted));
+    }
+
+    /// Tim's B2 on the #218 re-review: an earlier run's spill directory
+    /// replaced by a link is not granted, so a link planted in one run
+    /// cannot become a later run's read root.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_earlier_spill_dir_that_is_a_link_is_not_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let state = crate::test_support::TestAppState::new()
+            .data_dir(dir.path())
+            .build();
+        let (agent, session) = (AgentId::new(), SessionId::new());
+        let earlier = Run::new(session, agent, "x".into());
+        let current = Run::new(session, agent, "y".into());
+        state.run_manager.insert_run(earlier.clone()).unwrap();
+        state.run_manager.insert_run(current.clone()).unwrap();
+        let shell_root = dir.path().join(alms_runtime::spill::SPILL_DIR_NAME);
+        std::fs::create_dir_all(&shell_root).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path(),
+            shell_root.join(earlier.run_id.0.to_string()),
+        )
+        .unwrap();
+
+        let granted = earlier_run_spill_dirs(&state, session, agent, current.run_id);
+        assert!(granted.is_empty(), "a link is never granted: {granted:?}");
     }
 
     #[test]
