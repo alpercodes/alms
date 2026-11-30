@@ -265,7 +265,8 @@ impl ToolRegistry {
             // and propagate the inner variant verbatim so the
             // parent agent's `tool_result` reads as one tractable
             // line (`tool_result_error_string`, e.g. `LLM request
-            // rejected (HTTP 400): prompt is too long: ...`, #214)
+            // rejected (anthropic, HTTP 400): prompt is too long: ...`,
+            // #214)
             // instead of the legacy 4-prefix
             // `Tool execution failed: IO error: Subagent error:
             // Runtime error: Runtime error: ...` wrap. Issue #920.
@@ -365,7 +366,7 @@ mod tests {
         let parent_visible = format!("Error: {}", alms_core::tool_result_error_string(&err));
         assert_eq!(
             parent_visible,
-            "Error: LLM request rejected (HTTP 400): prompt is too long: 270000 tokens > 262144 maximum",
+            "Error: LLM request rejected (anthropic, HTTP 400): prompt is too long: 270000 tokens > 262144 maximum",
             "parent's tool_result message must be a single tractable line"
         );
         for forbidden in [

@@ -5375,7 +5375,7 @@ mod tests {
         assert_eq!(result.status, TaskStatus::Failed);
         assert_eq!(
             result.result["error"].as_str(),
-            Some("LLM request rejected (HTTP 400): m is not a valid model ID"),
+            Some("LLM request rejected (openrouter, HTTP 400): m is not a valid model ID"),
             "task result error: {:?}",
             result.result
         );

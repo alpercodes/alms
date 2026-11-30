@@ -419,21 +419,22 @@ Each item below changes behaviour for a deployment that has not set the knob exp
 ### LLM errors
 
 - A failed LLM call is labelled with the provider you configured and no longer claims a
-  subagent was involved. The run record's `error` and the live `run_error` SSE message now
-  read `LLM error (openrouter 401): …` where they read `Subagent LLM error (openai 401): …`
-  before: `Subagent` was wrong on every top-level run (the same error is raised for every
-  LLM call), and `openai` was the wire-protocol family — wrong for OpenRouter and every
-  other OpenAI-compatible entry. The persisted session marker keeps its status-class labels
-  minus that prefix (`LLM request rejected`, `LLM rate limit exceeded`, `LLM server
-  error`), and a 401/403 now says which key and where — "LLM authentication error:
-  openrouter rejected the API key (HTTP 401). Check the openrouter key in the dashboard
-  Settings." A custom `[llm.providers.<name>]` entry is pointed at its own `api_key_env` /
-  `api_key` instead, since Settings does not accept its name. The audit log is unchanged in
-  shape — it has carried the redacted status-class label since #997, which for a 401/403 is
-  now the hint above — and only sees this at all when the failing call was a subagent's,
-  since audit rows are tool-scoped. The provider's response body is still never persisted.
-  Grep queries on `Subagent LLM` need updating; the `AlmsError` variant is renamed
-  `SubagentLlmError` → `LlmApiError`.
+  subagent was involved. The gateway log now reads `LLM error (openrouter 401): …` where it
+  read `Subagent LLM error (openai 401): …` before: `Subagent` was wrong on every top-level
+  run (the same error is raised for every LLM call), and `openai` was the wire-protocol
+  family — wrong for OpenRouter and every other OpenAI-compatible entry. (The run record's
+  `error` and the live `run_error` no longer carry that form at all; they carry the label
+  or the 401/403 hint below, see the next entry.) The persisted session marker keeps its
+  status-class labels minus that prefix (`LLM request rejected`, `LLM rate limit exceeded`,
+  `LLM server error`), and a 401/403 now says which key and where — "LLM authentication
+  error: openrouter rejected the API key (HTTP 401). Check the openrouter key in the
+  dashboard Settings." A custom `[llm.providers.<name>]` entry is pointed at its own
+  `api_key_env` / `api_key` instead, since Settings does not accept its name. The audit log
+  is unchanged in shape — it has carried the redacted status-class label since #997, which
+  for a 401/403 is now the hint above — and only sees this at all when the failing call was
+  a subagent's, since audit rows are tool-scoped. The provider's response body is still
+  never persisted. Grep queries on `Subagent LLM` need updating; the `AlmsError` variant is
+  renamed `SubagentLlmError` → `LlmApiError`.
 
 - **A provider's error response (HTTP 4xx/5xx) no longer shows its raw body live.** The
   live `run_error` SSE message and the run record's `error` (`GET /runs/{id}`, job
@@ -445,22 +446,25 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   error`, the 401/403 key hint above, or the new `LLM request timed out` for a 408 or 504.
   (For auth, rate-limit and timeout errors the chat still shows its own friendlier copy
   live, as before.) A failed subagent's run record and its own session's `run_error` are
-  redacted the same way. The DM-ended reason a peer and the banner see is now that label too, where a provider error used to
-  read `Runtime error`. The body is still logged by the gateway at `error` level; read the
-  log to see why a provider rejected a request.
+  redacted the same way. The DM-ended reason a peer and the banner see is now that label
+  too, where a provider error used to read `Runtime error`. The body is still logged by
+  the gateway at `error` level; read the log to see why a provider rejected a request.
 
-  **A subagent's provider error now reaches the parent agent without the raw body
-  (#920 revisited).** A foreground `invoke_agent` result and a background subagent's
-  completion notification both read `<label> (HTTP <status>): <provider message>`, for
-  example `LLM request rejected (HTTP 400): prompt is too long: 210000 tokens > 200000
-  maximum`, so the parent can still act on it. Only the provider's `error.message` is kept
-  (the OpenAI, OpenRouter, Anthropic and Gemini shapes, plus `{"error": "…"}` and
-  `{"message": "…"}`), on one line and capped at 300 characters. The rest of the response
-  (OpenRouter's `user_id`, `metadata`) is dropped, and a body with no recognisable message
-  gives the bare label. Before, the result carried `LLM error (openrouter 400): {…}`
-  verbatim, account id included, into the tool block, the parent's context on every later
-  turn, and whatever provider the parent runs on. The tool block shows the same string live
-  and after a reload.
+  **A subagent's provider error now reaches the parent agent without the raw body (#920
+  revisited).** A foreground `invoke_agent` result and a background subagent's completion
+  notification both read `<label> (<provider>, HTTP <status>): <provider message>`, for
+  example `LLM request rejected (anthropic, HTTP 400): prompt is too long: 210000 tokens >
+  200000 maximum`, so the parent can still act on it. Only the provider's `error.message`
+  is kept (the OpenAI, OpenRouter, Anthropic and Gemini shapes, plus `{"error": "…"}` and
+  `{"message": "…"}`), on one line, with control and bidi characters replaced by spaces,
+  and capped at 300 characters. The rest of the response (OpenRouter's `user_id`,
+  `metadata`) is dropped. A proxy's message that echoes the upstream response (LiteLLM) is
+  cut at that echo, keeping the upstream message when it parses. A body with no
+  recognisable message gives the bare label. A 401/403 gives the parent the key hint above
+  instead of the provider's message, which can carry a masked key. Before, the result
+  carried `LLM error (openrouter 400): {…}` verbatim, account id included, into the tool
+  block, the parent's context on every later turn, and whatever provider the parent runs
+  on. The tool block shows the same string live and after a reload.
 
   The `run_error` `code` now follows the status rather than words in the body: 408/504
   are `TIMEOUT`, and any other 5xx is `INTERNAL` even when its body mentioned a timeout.
@@ -468,9 +472,11 @@ Each item below changes behaviour for a deployment that has not set the knob exp
 
   **Still open:** a 2xx response whose body fails to parse (an error envelope sent with
   HTTP 200, an HTML proxy page, a changed schema) still puts up to 512 bytes of that body
-  (`body_prefix=`) into the live `run_error` and the run record. **After upgrading**, run
-  records, `run_error` events in the event log, job completion cards, and subagent tool
-  results written before this release keep the body they were stored with; they are not rewritten.
+  (`body_prefix=`) into the live `run_error`, the run record, and a parent agent's
+  `invoke_agent` result and background notification. **After upgrading**, run records,
+  `run_error` events in the event log, job completion cards, and subagent tool results
+  written before this release keep the body they were stored with; they are not
+  rewritten.
 
 ### CLI
 

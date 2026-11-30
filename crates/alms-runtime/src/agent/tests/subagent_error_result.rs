@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! #214 (#920 decision): a subagent's provider error reaches the parent's
-//! tool result as `<label> (HTTP <status>): <provider message>` — the same
+//! tool result as `<label> (<provider>, HTTP <status>): <provider message>` — the same
 //! text in the live `tool_end`, the persisted tool-result row and the next
 //! LLM request — and never the provider's raw envelope.
 
@@ -18,8 +18,7 @@ use alms_test_support::{Canned, ScriptedLlm};
 use serde_json::Value;
 
 const OPENROUTER_400: &str = r#"{"error":{"message":"anthropic/claude-does-not-exist is not a valid model ID","code":400},"user_id":"user_2dTsecretAccount"}"#;
-const EXPECTED: &str =
-    "LLM request rejected (HTTP 400): anthropic/claude-does-not-exist is not a valid model ID";
+const EXPECTED: &str = "LLM request rejected (openrouter, HTTP 400): anthropic/claude-does-not-exist is not a valid model ID";
 
 /// Stands in for `invoke_agent` whose subagent's LLM call was rejected:
 /// the typed error crosses the sandbox boundary exactly as in production.
