@@ -32,6 +32,20 @@ pub(crate) struct BuiltContext {
     pub(crate) workspace_budget_bytes: usize,
 }
 
+/// Whether a DM-session row is one both participants see: text that is
+/// not a reasoning row. See the compaction transcript in
+/// `AgentRuntime::maybe_summarize`.
+fn is_shared_dm_message(msg: &alms_session::Message) -> bool {
+    let is_text = matches!(msg.content, alms_session::Content::Text(_));
+    let is_reasoning = msg
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("message_type"))
+        .and_then(|v| v.as_str())
+        == Some("reasoning");
+    is_text && !is_reasoning
+}
+
 impl AgentRuntime {
     /// [`Self::assemble_system_prompt_with_budget`] at the budget a run with
     /// no input, history or episodic block would get. Test-only: the runtime
@@ -625,9 +639,23 @@ impl AgentRuntime {
         // pollution, the worse half of #1204). The predicate matches only
         // `synthetic: true` non-error `Role::System` markers, so real
         // content is never filtered.
+        //
+        // A DM session's rolling summary is one row both participants read.
+        // So it is built only from what both of them see: the DM messages
+        // themselves. Each agent's reasoning rows (mid-run text, tool calls,
+        // tool results, persisted with `message_type: "reasoning"`) and any
+        // non-text content are left out. The context builder already keeps a
+        // peer's reasoning rows out of an agent's context
+        // (`is_peer_reasoning_message`), and a summary of them would carry
+        // them across anyway. The cost: the compacting agent's own tool
+        // history in the compressed range does not survive in the summary.
+        let is_dm = session_manager
+            .get(session_id)
+            .is_ok_and(|session| session.context_id.starts_with("dm:"));
         let transcript_sources: Vec<&alms_session::Message> = to_compress
             .iter()
             .filter(|m| !is_stripped_display_marker(m))
+            .filter(|m| !is_dm || is_shared_dm_message(m))
             .collect();
         if transcript_sources.is_empty() {
             // The compress range is exclusively display-only markers.
@@ -1158,6 +1186,62 @@ mod tests {
             "no reader's \"you\" in the shared summary: {:?}",
             result.text
         );
+    }
+
+    /// Tim's re-review of #215: the shared DM summary is built only from
+    /// what both participants see. Neither agent's reasoning rows nor any
+    /// non-text row reach the summarizer.
+    #[tokio::test]
+    async fn a_dm_compaction_leaves_out_reasoning_and_tool_rows() {
+        let mut runtime = compact_runtime();
+        runtime.agent_name = Some("alice".into());
+        let session_manager = SessionManager::new(SessionConfig::default());
+        let session = session_manager.get_or_create(runtime.agent_id, "dm:alice:bob");
+
+        let mut history: Vec<Message> = (0..10)
+            .map(|i| {
+                let mut msg = make_msg(Role::User, &real_turn(i));
+                let from = if i % 2 == 0 { "alice" } else { "bob" };
+                msg.metadata = Some(serde_json::json!({"from_agent": from, "message_type": "dm"}));
+                msg
+            })
+            .collect();
+        let mut peer_thinking = make_msg(Role::User, "PEER-REASONING-SENTINEL");
+        peer_thinking.metadata =
+            Some(serde_json::json!({"from_agent": "bob", "message_type": "reasoning"}));
+        let mut own_thinking = make_msg(Role::User, "OWN-REASONING-SENTINEL");
+        own_thinking.metadata =
+            Some(serde_json::json!({"from_agent": "alice", "message_type": "reasoning"}));
+        let peer_tool = Message {
+            content: Content::ToolResult {
+                tool_id: "t1".into(),
+                result: serde_json::json!({"out": "PEER-TOOL-SENTINEL"}),
+            },
+            metadata: Some(serde_json::json!({"from_agent": "bob"})),
+            ..make_msg(Role::User, "")
+        };
+        history.insert(1, peer_thinking);
+        history.insert(2, own_thinking);
+        history.insert(3, peer_tool);
+
+        let result = runtime
+            .maybe_summarize(&session_manager, session.id, &history, empty_summary(), 0)
+            .await
+            .expect("maybe_summarize must succeed");
+
+        assert!(result.messages_covered > 0, "sanity: compaction fired");
+        assert!(result.text.contains("real turn 0"), "{:?}", result.text);
+        for sentinel in [
+            "PEER-REASONING-SENTINEL",
+            "OWN-REASONING-SENTINEL",
+            "PEER-TOOL-SENTINEL",
+        ] {
+            assert!(
+                !result.text.contains(sentinel),
+                "{sentinel} reached the shared summary: {:?}",
+                result.text
+            );
+        }
     }
 
     /// One compaction against a summarizer that answers with `message` and

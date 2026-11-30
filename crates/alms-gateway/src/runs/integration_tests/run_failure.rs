@@ -55,6 +55,37 @@ fn format_completion_notification_for_failed_subagent() {
     );
 }
 
+/// A subagent's reply is not a template: a `{follow_up}` it contains stays
+/// as written instead of being expanded.
+#[test]
+fn format_completion_notification_does_not_expand_placeholders_in_the_summary() {
+    let completion = SubagentCompletion {
+        task_id: TaskId::new(),
+        subagent_name: Some("researcher".to_string()),
+        status: TaskStatus::Completed,
+        cancelled_directly: false,
+        summary: "literally {follow_up} and {label}".to_string(),
+        parent_session_id: SessionId::new(),
+        parent_agent_id: AgentId::new(),
+        subagent_session_id: SessionId::new(),
+        task_description: None,
+        tool_count: None,
+        duration_ms: None,
+        token_usage: None,
+        parent_tool_invocation_id: None,
+    };
+    let notification = crate::runs::notifications::format_completion_notification(&completion);
+    assert!(
+        notification.contains("literally {follow_up} and {label}"),
+        "{notification}"
+    );
+    assert_eq!(
+        notification.matches("read_subagent_session").count(),
+        1,
+        "the follow-up went in once, at its own placeholder: {notification}"
+    );
+}
+
 /// Test that the `format_completion_notification` function handles
 /// cancelled subagents (another form of partial execution).
 #[test]

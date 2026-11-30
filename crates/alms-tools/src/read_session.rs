@@ -323,8 +323,8 @@ impl Tool for ReadSessionTool {
             let note = match self_name {
                 Some(name) => format!(
                     "This is a DM session. Messages with \"from\": \"you\" are yours: you, \
-                     {name}, wrote them, most of them in separate DM runs outside this \
-                     session.{same_conversation}"
+                     {name}, wrote them, most of them in separate DM runs, so you may not \
+                     remember writing them.{same_conversation}"
                 ),
                 None => "This is a DM session.".to_string(),
             };
@@ -832,7 +832,7 @@ mod tests {
             "the note says whose turns \"you\" marks; got: {note}"
         );
         assert!(
-            note.contains("separate DM runs outside this session"),
+            note.contains("in separate DM runs, so you may not remember writing them."),
             "and why the reader may not remember them; got: {note}"
         );
         assert!(

@@ -1842,11 +1842,17 @@ pub(super) fn format_completion_notification(c: &alms_coordinator::SubagentCompl
         ),
     };
 
-    SUBAGENT_COMPLETED_TEMPLATE
-        .replace("{label}", &label)
-        .replace("{status}", status)
-        .replace("{summary}", &c.summary)
-        .replace("{follow_up}", &follow_up)
+    // One pass: `{summary}` is what the subagent wrote, and must not be
+    // scanned for `{follow_up}` or any other placeholder.
+    fill_template(
+        SUBAGENT_COMPLETED_TEMPLATE,
+        &[
+            ("label", &label),
+            ("status", status),
+            ("summary", &c.summary),
+            ("follow_up", &follow_up),
+        ],
+    )
 }
 
 /// Template for the notification run a directly cancelled subagent starts,

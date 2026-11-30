@@ -570,6 +570,56 @@ async fn dm_ended_prompt_marks_the_readers_own_turns() {
     shutdown_token.cancel();
 }
 
+/// The other side of the same gate: a participant with no line of its own
+/// in the transcript (it ended the DM without replying) gets no own-turns
+/// note, which would describe replies that aren't there.
+#[tokio::test]
+async fn dm_ended_prompt_has_no_own_turns_note_for_a_reader_with_no_lines() {
+    let (state, shutdown_token, _cr, mut trigger_rx, _dr) = test_app_state_with_sqlite();
+    let (alice_id, bob_id) = seed_alice_bob(&state);
+    state
+        .message_bus
+        .send("alice", alice_id, "bob", bob_id, "are you there?", None)
+        .await
+        .expect("send must succeed");
+    let _ = trigger_rx.try_recv();
+
+    let web_session = state.session_manager.get_or_create(bob_id, "web");
+    let (test_tx, test_rx) = mpsc::channel(8);
+    test_tx
+        .send(RunTrigger {
+            agent_id: bob_id,
+            session_id: web_session.id,
+            input: "DM ended".to_string(),
+            source: MessageSource::ConversationEnded {
+                from_agent: alice_id,
+                from_name: "alice".to_string(),
+                reason: ConversationEndReason::Ignored,
+                self_notification: true,
+                source_session_id: Some(web_session.id),
+            },
+            context_id: web_session.context_id.clone(),
+        })
+        .await
+        .unwrap();
+    drop(test_tx);
+    crate::runs::notifications::run_trigger_loop(test_rx, state.clone()).await;
+
+    let runs = state.run_manager.list_by_session(web_session.id, 10);
+    assert_eq!(runs.len(), 1, "the end is relayed as one run; got {runs:?}");
+    let prompt = &runs[0].input;
+    assert!(
+        prompt.contains("] alice: are you there?"),
+        "the transcript is there; got: {prompt}"
+    );
+    assert!(
+        !prompt.contains("You (bob)") && !prompt.contains("are yours"),
+        "no own-turns note without an own line; got: {prompt}"
+    );
+
+    shutdown_token.cancel();
+}
+
 /// #1215: when a `ConversationEnded` trigger carries a `source_session_id`
 /// (the agent initiated/ended from a user-facing session), the notification
 /// RUN is routed to that source session and is itself the visible

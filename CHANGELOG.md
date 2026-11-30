@@ -255,6 +255,10 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   summarizer now sees every sender by name and is told never to write "you". Each agent
   is told which name is its own when the summary block goes into its context. A summary
   written before this change keeps its wording until the next compaction extends it.
+  DM compaction also no longer summarises either agent's reasoning or tool rows: the
+  shared summary is built only from the DM messages both agents see, so a peer's tool
+  output can no longer reach an agent through it. The compacting agent's own tool history
+  in the compressed range is not kept in the summary either.
 - Agent-to-agent tool descriptions now state which relationship each tool creates and no
   longer teach agents to poll.
 - Subagent sessions are filed under the agent that ran them, with session-keyed cancel
