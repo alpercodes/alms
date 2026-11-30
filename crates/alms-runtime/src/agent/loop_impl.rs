@@ -361,6 +361,45 @@ pub(crate) struct AgentLoopOutput {
     pub reasoning: Option<String>,
 }
 
+/// What an LLM call has streamed so far: the visible text and the reasoning
+/// trace, in the order the deltas went out to the UI.
+///
+/// `stream_llm_call` appends to it alongside its own accumulators. It exists
+/// for one reader, the agent loop's cancel arm: a Stop that lands mid-stream
+/// drops the streaming future and its accumulators with it, but the user
+/// has already seen these deltas, so the loop persists them before the
+/// cancel marker. Without that, a reload showed only `[Run cancelled by
+/// user]` where the live chat had shown the half-written answer.
+#[derive(Default)]
+pub(crate) struct StreamedPartial {
+    content: Mutex<String>,
+    reasoning: Mutex<String>,
+}
+
+impl StreamedPartial {
+    fn push_content(&self, text: &str) {
+        self.content
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_str(text);
+    }
+
+    fn push_reasoning(&self, text: &str) {
+        self.reasoning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_str(text);
+    }
+
+    /// Take the text and the reasoning streamed so far, leaving both empty.
+    pub(crate) fn take(&self) -> (String, String) {
+        let take = |m: &Mutex<String>| {
+            std::mem::take(&mut *m.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+        };
+        (take(&self.content), take(&self.reasoning))
+    }
+}
+
 /// Output of a single LLM call (streaming or buffered fallback).
 ///
 /// Carries the user-visible `content`, any accumulated extended-thinking
@@ -788,13 +827,28 @@ impl AgentRuntime {
                 .with_gemini_cache_ttl(self.config.gemini_cache_ttl_seconds)
                 .with_session_id(session_id);
 
+            let streamed = StreamedPartial::default();
             let StreamCallResult {
                 content,
                 reasoning,
                 tool_calls,
                 usage,
-            } = match self.call_llm_with_cancellation(request, &activity).await {
+            } = match self
+                .call_llm_with_cancellation(request, &activity, &streamed)
+                .await
+            {
                 Ok(result) => result,
+                Err(AlmsError::Cancelled) => {
+                    // A Stop mid-stream: keep what the user already saw. It is
+                    // persisted in the shape a mid-run turn's text takes, ahead
+                    // of the cancel marker `finish_run` appends, so a reload
+                    // shows the partial answer above `[Run cancelled by user]`
+                    // and the next turn's context reads the truncated answer
+                    // followed by the marker (the two merge into one assistant
+                    // turn in `normalize`).
+                    self.persist_cancelled_partial(session_manager, session_id, &streamed, is_dm);
+                    return (tool_call_records, Err(AlmsError::Cancelled));
+                }
                 Err(e) => return (tool_call_records, Err(e)),
             };
 
@@ -1193,10 +1247,14 @@ impl AgentRuntime {
     /// `activity` is the run's [`ActivityClock`] (#1150): the streaming path
     /// bumps it on every visible delta so a long-but-productive stream keeps
     /// the phase-aware inactivity timer from tripping at the next checkpoint.
+    ///
+    /// `streamed` collects the deltas the streaming attempt emits, so the
+    /// caller can persist them when this returns `Err(Cancelled)`.
     async fn call_llm_with_cancellation(
         &self,
         request: CompletionRequest,
         activity: &ActivityClock,
+        streamed: &StreamedPartial,
     ) -> AlmsResult<StreamCallResult> {
         self.emit_status(PHASE_CALLING_LLM, None);
 
@@ -1210,11 +1268,11 @@ impl AgentRuntime {
         // Try streaming first.
         let stream_result = if let Some(ref token) = self.cancel_token {
             tokio::select! {
-                result = self.stream_llm_call(request.clone(), &emitted, activity) => result,
+                result = self.stream_llm_call(request.clone(), &emitted, activity, streamed) => result,
                 _ = token.cancelled() => return Err(AlmsError::Cancelled),
             }
         } else {
-            self.stream_llm_call(request.clone(), &emitted, activity)
+            self.stream_llm_call(request.clone(), &emitted, activity, streamed)
                 .await
         };
 
@@ -1668,6 +1726,40 @@ impl AgentRuntime {
     /// Never replayed back into future LLM context — per Anthropic's
     /// standard mode, prior thinking blocks are not required for
     /// subsequent tool-use turns.
+    /// Persist the text (and reasoning) a cancelled LLM call had streamed.
+    ///
+    /// Written as the assistant text of a turn with no tool calls, through
+    /// [`Self::persist_assistant_tool_calls`], so it takes the same shape as
+    /// any mid-run text: `Role::Assistant` with `reasoning_blocks` metadata,
+    /// or the DM reasoning shape in a DM session. Tool-call deltas are not
+    /// persisted: those calls never ran, and a `tool_use` with no result
+    /// would be rebuilt as an interrupted call. Nothing is written when
+    /// nothing was streamed, which leaves a cancel before the first delta
+    /// as it was.
+    fn persist_cancelled_partial(
+        &self,
+        session_manager: &SessionManager,
+        session_id: alms_core::SessionId,
+        streamed: &StreamedPartial,
+        is_dm: bool,
+    ) {
+        let (content, reasoning) = streamed.take();
+        let content = Some(content).filter(|t| !t.trim().is_empty());
+        let reasoning = Some(reasoning).filter(|t| !t.trim().is_empty());
+        if content.is_none() && reasoning.is_none() {
+            return;
+        }
+        self.persist_assistant_tool_calls(
+            session_manager,
+            session_id,
+            content.as_deref(),
+            reasoning.as_deref(),
+            &[],
+            &[],
+            is_dm,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)] // Private helper; grouping into a struct would add indirection.
     pub(crate) fn persist_assistant_tool_calls(
         &self,
@@ -2110,11 +2202,16 @@ impl AgentRuntime {
     /// as progress and never trips mid-reply. A *stalled* stream (no chunk
     /// for `stream_chunk_timeout_secs`) is already faulted by the per-chunk
     /// guard above, so this timer does not need to police it.
+    ///
+    /// `streamed` receives every text and reasoning delta as it arrives, so a
+    /// cancel that drops this future still leaves the caller what was shown
+    /// (see [`StreamedPartial`]).
     pub(crate) async fn stream_llm_call(
         &self,
         request: CompletionRequest,
         emitted: &std::sync::atomic::AtomicBool,
         activity: &ActivityClock,
+        streamed: &StreamedPartial,
     ) -> AlmsResult<StreamCallResult> {
         use futures::StreamExt;
 
@@ -2195,6 +2292,7 @@ impl AgentRuntime {
                 && !text.is_empty()
             {
                 content.push_str(&text);
+                streamed.push_content(&text);
                 // Progress signal for the inactivity timer (#1150). Touched
                 // unconditionally — a streaming reply with no UI subscriber is
                 // still making forward progress and must reset the timer.
@@ -2222,6 +2320,7 @@ impl AgentRuntime {
                 && !text.is_empty()
             {
                 reasoning_content.push_str(&text);
+                streamed.push_reasoning(&text);
                 // Progress signal for the inactivity timer (#1150) — reasoning
                 // deltas count as activity too, so a long extended-thinking
                 // stretch keeps the timer reset. Touched unconditionally for

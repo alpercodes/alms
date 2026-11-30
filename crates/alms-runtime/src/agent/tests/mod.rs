@@ -8,6 +8,7 @@ use alms_core::AgentId;
 mod allow_full_os_access;
 mod approval;
 mod cancel_during_tool;
+mod cancel_mid_stream;
 mod config;
 mod context;
 mod context_debug;

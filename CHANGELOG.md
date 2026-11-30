@@ -272,6 +272,19 @@ Each item below changes behaviour for a deployment that has not set the knob exp
 
 ### Persistence and durability
 
+- **Stopping a run while the answer streams now keeps the partial answer.** Live, the
+  half-written text stayed on screen above "(run cancelled)". After a reload, only
+  `[Run cancelled by user]` was left, because the streamed text was never saved. The text
+  streamed before the Stop is now stored as an assistant message just before the cancel
+  marker, with the reasoning shown live as its thinking panel, so a reload shows what you
+  saw. The agent's next turn sees the truncated answer followed by `[Run cancelled by
+  user]` and can pick up from it. The same holds when gateway shutdown stops a streaming
+  run (`[Run interrupted by gateway shutdown]`). In a DM session the partial is stored as
+  the agent's reasoning, like any mid-run text, and is not delivered to the peer.
+  Tool calls that were still streaming are not stored, since they never ran. A Stop before
+  any text arrived records the marker alone, as before. Runs cancelled before this release
+  are not backfilled.
+
 - **A whitespace-only model name is no longer stored.** `PATCH /settings` accepted
   `{"model": "  "}`, made it the live server default and wrote it to `settings.json`, so it
   survived a restart and every run sent a blank model. It is now rejected like `""`, with
