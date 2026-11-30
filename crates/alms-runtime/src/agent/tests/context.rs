@@ -32,7 +32,7 @@ async fn test_stream_llm_call_emits_token_deltas() {
             request,
             &emitted,
             &activity,
-            &crate::agent::loop_impl::StreamedPartial::default(),
+            &mut crate::agent::loop_impl::StreamedPartial::default(),
         )
         .await
         .unwrap();
