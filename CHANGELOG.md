@@ -719,6 +719,16 @@ one.
   `<form>` clobbering of every getter 3.4.17 changes, and 21 cases under jsdom are
   byte-identical across the two versions (see `docs/frontend.md`). No operator action. The
   committed `static/ui-dist/` bundle is rebuilt.
+- `dompurify` 3.4.17 -> 3.5.1 to clear GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j (high):
+  with `SAFE_FOR_TEMPLATES`, a nested `<form>` or orphaned end tag lets a template
+  expression reassemble when the sanitized output is parsed again. The UI never sets
+  `SAFE_FOR_TEMPLATES`, so its path is not affected. No operator action. The committed
+  `static/ui-dist/` bundle is rebuilt.
+- Frontend dev tooling: the `minimatch` override (#199) 11.0.1 -> 11.0.9 to clear
+  GHSA-cf2h-pxjq-68xw and GHSA-c859-jr93-m5j4 (high), and `cross-spawn` 7.0.x -> 7.1.2 to
+  clear GHSA-ghv9-86vm-4v8m and GHSA-m6qr-m48x-3xhh (critical, Windows only). Both reach
+  ALMS only through `eslint` / `typescript-eslint` at development time; neither ships in
+  the UI bundle. No operator action. Lockfile and override only.
 - `zod` 4.4.3 -> 4.6.6 to clear GHSA-mrhx-c7xc-m3w5 (high; CVE-2023-54404). A
   size-bounded array, set or map parsed every element before checking its bound, so an
   oversized input could exhaust memory building issues. `zod` ships in the web UI and
