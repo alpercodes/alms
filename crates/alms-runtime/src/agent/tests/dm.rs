@@ -402,6 +402,29 @@ fn test_dm_addendum_contains_peer_name() {
     );
 }
 
+/// The recipient sees only the DM session -- not the sender's chat with the
+/// user or the briefs it was given -- so the addendum says so, and asks for a
+/// check before irreversible or shared-state actions (a user's "do not
+/// commit" that was never forwarded must not be ignored silently).
+#[test]
+fn test_dm_addendum_says_recipient_sees_only_the_dm_and_checks_before_shared_state() {
+    let addendum = AgentRuntime::dm_addendum("alice");
+    assert!(
+        addendum.contains("You see only what \"alice\" wrote here"),
+        "DM addendum should say the recipient sees only the DM. Got: {addendum}"
+    );
+    for action in ["committing", "staging", "pushing", "deleting files"] {
+        assert!(
+            addendum.contains(action),
+            "DM addendum should name '{action}' as a check-first action. Got: {addendum}"
+        );
+    }
+    assert!(
+        addendum.contains("check it was asked for"),
+        "DM addendum should ask the recipient to check first. Got: {addendum}"
+    );
+}
+
 #[test]
 fn test_dm_addendum_substitutes_different_peers() {
     let addendum_alice = AgentRuntime::dm_addendum("alice");
