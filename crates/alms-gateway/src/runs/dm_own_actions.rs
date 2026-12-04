@@ -119,15 +119,16 @@ pub(crate) fn format_own_dm_actions(
         if is_read_only(tool) {
             match &mut open_reads {
                 Some((idx, prefix, names)) => {
-                    if !names.iter().any(|n| n == tool) {
-                        names.push(tool.to_string());
+                    let name = excerpt(tool, NAME_EXCERPT_CHARS);
+                    if !names.contains(&name) {
+                        names.push(name);
                     }
                     let line = &mut lines[*idx];
                     line.1 += 1;
                     line.0 = read_group_line(prefix, line.1, names);
                 }
                 None => {
-                    let names = vec![tool.to_string()];
+                    let names = vec![excerpt(tool, NAME_EXCERPT_CHARS)];
                     lines.push((read_group_line(&ts, 1, &names), 1));
                     open_reads = Some((lines.len() - 1, ts, names));
                 }
@@ -194,7 +195,10 @@ pub(crate) fn format_own_dm_actions(
     out
 }
 
-/// A read-only group's line.
+/// A read-only group's line. `names` are already cut with [`excerpt`]: a
+/// call row stores the tool name as the model emitted it, before unknown
+/// tools are rejected, so an invented `read_*` name can hold newlines or
+/// run long.
 fn read_group_line(ts: &str, count: usize, names: &[String]) -> String {
     let noun = if count == 1 { "lookup" } else { "lookups" };
     format!("[{ts}] {count} read-only {noun} ({})", names.join(", "))
@@ -365,8 +369,8 @@ fn with_failure(line: String, result: Option<&str>) -> String {
 /// Success is decided by [`alms_runtime::tool_result_ok`], the rule behind
 /// the `ok` flag in the tool-result message's metadata and on the
 /// `tool_end` event (`run_tool_calls` rows have no such column); a reason
-/// is pulled out only once it says the call failed. A tool that returned `Err` is
-/// persisted as `Error: <text>`.
+/// is pulled out only once it says the call failed. A tool that returned
+/// `Err` is persisted as `Error: <text>`.
 fn failure_reason(result: &str) -> Option<String> {
     if let Some(rest) = result.strip_prefix("Error: ") {
         return Some(format!("failed: {}", excerpt(rest, REASON_EXCERPT_CHARS)));
@@ -1014,6 +1018,27 @@ mod tests {
             format_own_dm_actions(&one.rows, "Lead", 50),
             "Your actions there:\n[10:00] ended the conversation"
         );
+    }
+
+    /// Tool names in a read-only line are cut and flattened like any other
+    /// field: a call row keeps the name as the model emitted it, so an
+    /// invented `read_*` name can contain a newline or run long.
+    #[test]
+    fn own_dm_actions_read_only_names_stay_on_one_line() {
+        let long_name = format!("list_{}", "x".repeat(100));
+        let run = Run::new("Lead")
+            .call("read_evil\nname", serde_json::json!({}), None, 0)
+            .call(&long_name, serde_json::json!({}), None, 0)
+            .call("ignore_message", serde_json::json!({}), None, 1);
+        let out = format_own_dm_actions(&run.rows, "Lead", DM_OWN_ACTIONS_MAX_CHARS);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3, "one line per entry: {out}");
+        let cut = format!("list_{}…", "x".repeat(NAME_EXCERPT_CHARS - 5));
+        assert_eq!(
+            lines[1],
+            format!("[10:00] 2 read-only lookups (read_evil name, {cut})")
+        );
+        assert_eq!(lines[2], "[10:01] ended the conversation");
     }
 
     /// A collapsed read-only line counts every call it stands for in the
