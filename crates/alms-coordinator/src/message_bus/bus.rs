@@ -114,6 +114,40 @@ pub struct MessageBus {
     /// end before the end that releases it. Synchronous and never held
     /// across an await: the section only touches maps and reserved permits.
     end_report_lock: parking_lot::Mutex<()>,
+    /// Test-only callback run inside the `end_report_lock` section, after
+    /// the siblings are computed and before any trigger is emitted.
+    #[cfg(test)]
+    pub(super) end_report_hook: EndReportHook,
+}
+
+/// A synchronous callback a test can install into the end-report section
+/// ([`MessageBus::end_report_hook`]). Absent by default.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct EndReportHook(parking_lot::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>);
+
+#[cfg(test)]
+impl std::fmt::Debug for EndReportHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EndReportHook")
+    }
+}
+
+#[cfg(test)]
+impl EndReportHook {
+    /// Install `hook`, replacing any earlier one.
+    pub(super) fn set(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.0.lock() = Some(Arc::new(hook));
+    }
+
+    /// Run the installed hook, if any, without holding this lock while it
+    /// runs.
+    fn run(&self) {
+        let hook = self.0.lock().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }
 
 impl MessageBus {
@@ -132,6 +166,8 @@ impl MessageBus {
             expired_pairs: DashMap::new(),
             transactions: DashMap::new(),
             end_report_lock: parking_lot::Mutex::new(()),
+            #[cfg(test)]
+            end_report_hook: EndReportHook::default(),
         }
     }
 
@@ -820,6 +856,10 @@ impl MessageBus {
         let sender_open_siblings = sender_source_session
             .map(|source| self.open_sibling_dms(sender_name, source, &dm_context))
             .unwrap_or_default();
+        // Test seam: lets a test stop an end here, siblings computed and
+        // nothing emitted yet, to pin what `end_report_lock` excludes.
+        #[cfg(test)]
+        self.end_report_hook.run();
 
         // --- Emit RunTrigger for the peer agent ---
 

@@ -67,6 +67,20 @@ async fn deliver_end_triggers(
     ended
 }
 
+/// The `source` of every `run_created` event received so far.
+fn run_created_sources(events: &mut crate::server::ManagedSubscription<SessionId>) -> Vec<String> {
+    drain_events(events)
+        .into_iter()
+        .filter(|e| e.event_type == "run_created")
+        .filter_map(|e| {
+            e.data
+                .get("source")
+                .and_then(|s| s.as_str())
+                .map(String::from)
+        })
+        .collect()
+}
+
 /// A hold registry whose clock the test advances by hand.
 fn manual_clock_holds() -> (Arc<HeldDmEnds>, Arc<AtomicU64>) {
     let base = Instant::now();
@@ -95,6 +109,17 @@ struct Chain {
 
 impl Chain {
     async fn start(holds: Option<Arc<HeldDmEnds>>) -> Self {
+        Self::start_with(holds, false).await
+    }
+
+    /// [`Self::start`], optionally after an earlier Lead<->Reviewer
+    /// conversation from the web chat that has already ended and been
+    /// reported: "an old topic", with Lead sending "an old action" to
+    /// Archivist from inside it.
+    async fn start_with(
+        holds: Option<Arc<HeldDmEnds>>,
+        earlier_reviewer_conversation: bool,
+    ) -> Self {
         let (mut state, shutdown, _cr, mut trigger_rx, _dr) = test_app_state_with_mock_llm();
         if let Some(holds) = holds {
             state.held_dm_ends = holds;
@@ -103,6 +128,49 @@ impl Chain {
         let reviewer = seed_agent(&state, "reviewer");
         let coder = seed_agent(&state, "coder");
         let web = state.session_manager.get_or_create(lead, "web").id;
+
+        if earlier_reviewer_conversation {
+            let pause = || std::thread::sleep(Duration::from_millis(5));
+            let dm = state
+                .message_bus
+                .send(
+                    "lead",
+                    lead,
+                    "reviewer",
+                    reviewer,
+                    "an old topic",
+                    Some(web),
+                )
+                .await
+                .expect("earlier send")
+                .session_id;
+            seed_dm_run(
+                &state,
+                dm,
+                lead,
+                "lead",
+                &[(
+                    "send_message",
+                    serde_json::json!({"to": "archivist", "message": "an old action"}),
+                    Some(serde_json::json!({"delivered": true})),
+                )],
+            );
+            pause();
+            state
+                .message_bus
+                .end_conversation(
+                    "lead",
+                    lead,
+                    "reviewer",
+                    reviewer,
+                    ConversationEndReason::Ignored,
+                )
+                .await
+                .expect("earlier end");
+            deliver_end_triggers(&state, &mut trigger_rx).await;
+            settled_runs(&state, web).await;
+            pause();
+        }
 
         let reviewer_dm = state
             .message_bus
@@ -307,10 +375,10 @@ async fn assert_chain_reports_once(ender: Ender) {
         "one combined report: {input}"
     );
     let reviewer_at = input
-        .find("--- Conversation with \"reviewer\" ---")
+        .find("--- Conversation with \"reviewer\" (ended ")
         .expect("reviewer section");
     let coder_at = input
-        .find("--- Conversation with \"coder\" ---")
+        .find("--- Conversation with \"coder\" (ended ")
         .expect("coder section");
     assert!(reviewer_at < coder_at, "ended first, listed first: {input}");
     assert!(
@@ -326,17 +394,10 @@ async fn assert_chain_reports_once(ender: Ender) {
         "Lead's own send to Coder, made inside the Reviewer DM: {input}"
     );
     assert!(!input.contains("Still in progress"), "{input}");
-    let sources: Vec<String> = drain_events(&mut web_events)
-        .into_iter()
-        .filter(|e| e.event_type == "run_created")
-        .filter_map(|e| {
-            e.data
-                .get("source")
-                .and_then(|s| s.as_str())
-                .map(String::from)
-        })
-        .collect();
-    assert_eq!(sources, ["notification:dm_ended:coder"]);
+    assert_eq!(
+        run_created_sources(&mut web_events),
+        ["notification:dm_ended:coder"]
+    );
 
     let banner_after = chain
         .state
@@ -394,13 +455,20 @@ async fn held_end_released_at_deadline_names_still_open_peer() {
         "not before the deadline"
     );
 
+    let mut web_events = subscribe_session(&chain.state, chain.web);
     clock.store(HOLD_MAX_SECS, Ordering::SeqCst);
     crate::runs::notifications::release_expired_dm_holds(&chain.state).await;
     let web_runs = settled_runs(&chain.state, chain.web).await;
     assert_eq!(web_runs.len(), 1, "{web_runs:?}");
+    // Labelled by the most recently held peer; it folds no peer
+    // (`held_release_target_folds_and_labels`).
+    assert_eq!(
+        run_created_sources(&mut web_events),
+        ["notification:dm_ended:reviewer"]
+    );
     let input = &web_runs[0].input;
     assert!(
-        input.contains("--- Conversation with \"reviewer\" ---")
+        input.contains("--- Conversation with \"reviewer\" (ended ")
             && input.contains("] You (lead): please review calc.py")
             && input.contains("] sent to \"coder\""),
         "{input}"
@@ -452,6 +520,7 @@ async fn interrupted_last_sibling_releases_held_group_and_keeps_1300_record() {
     let reviewer_end = chain.lead_ends_reviewer_dm().await;
     chain.assert_reviewer_end_held(&reviewer_end).await;
 
+    let mut web_events = subscribe_session(&chain.state, chain.web);
     chain
         .coder_dm_ends(
             Ender::Coder,
@@ -468,9 +537,15 @@ async fn interrupted_last_sibling_releases_held_group_and_keeps_1300_record() {
         1,
         "only the released group runs: {web_runs:?}"
     );
+    // Labelled by, and folded toward, the interrupted peer
+    // (`held_release_target_folds_and_labels`).
+    assert_eq!(
+        run_created_sources(&mut web_events),
+        ["notification:dm_ended:coder"]
+    );
     let input = &web_runs[0].input;
     assert!(
-        input.contains("--- Conversation with \"reviewer\" ---")
+        input.contains("--- Conversation with \"reviewer\" (ended ")
             && input.contains("] You (lead): please review calc.py"),
         "{input}"
     );
@@ -616,4 +691,108 @@ async fn single_dm_end_unchanged_routing_and_banner_suppression() {
     assert!(state.held_dm_ends.snapshot(lead, web).is_none());
     assert!(settled_runs(&state, dm).await.is_empty());
     shutdown.cancel();
+}
+
+/// The other side of the window: a held end's section starts after the
+/// pair's PREVIOUS end. Lead already had a conversation with Reviewer from
+/// the web chat, ended and reported; the held Reviewer end of this chain
+/// must not repeat its transcript or its actions in the combined report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn held_end_reports_only_its_own_conversation_not_an_earlier_one() {
+    let mut chain = Chain::start_with(None, true).await;
+    let earlier = settled_runs(&chain.state, chain.web).await;
+    assert_eq!(earlier.len(), 1, "the earlier conversation was reported");
+    assert!(earlier[0].input.contains("an old topic"));
+
+    chain.lead_ends_reviewer_dm().await;
+    assert!(
+        chain
+            .state
+            .held_dm_ends
+            .snapshot(chain.lead, chain.web)
+            .is_some(),
+        "the Reviewer end is held"
+    );
+    chain
+        .coder_dm_ends(Ender::Lead, ConversationEndReason::Ignored)
+        .await;
+
+    let web_runs = settled_runs(&chain.state, chain.web).await;
+    assert_eq!(web_runs.len(), 2, "{web_runs:?}");
+    let combined = web_runs
+        .iter()
+        .find(|run| run.input.starts_with("[DM conversations ended]"))
+        .expect("the combined report");
+    let input = &combined.input;
+    assert!(
+        input.contains("] You (lead): please review calc.py")
+            && input.contains("] sent to \"coder\""),
+        "this conversation is reported: {input}"
+    );
+    assert!(
+        !input.contains("an old topic") && !input.contains("an old action"),
+        "the pair's earlier conversation is not part of the held end: {input}"
+    );
+    chain.shutdown.cancel();
+}
+
+/// An interrupted sibling end that leaves others open keeps the group
+/// waiting, and its peer leaves the still-open list: at the deadline the
+/// note names only the DM that is really still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_sibling_refreshes_the_still_open_list() {
+    let (holds, clock) = manual_clock_holds();
+    let mut chain = Chain::start(Some(holds)).await;
+    let tester = seed_agent(&chain.state, "tester");
+    chain
+        .state
+        .message_bus
+        .send(
+            "lead",
+            chain.lead,
+            "tester",
+            tester,
+            "please run the tests",
+            Some(chain.web),
+        )
+        .await
+        .expect("tester send");
+    while chain.trigger_rx.try_recv().is_ok() {}
+
+    chain.lead_ends_reviewer_dm().await;
+    let group = chain
+        .state
+        .held_dm_ends
+        .snapshot(chain.lead, chain.web)
+        .expect("held");
+    assert_eq!(group.still_open, ["coder", "tester"]);
+
+    chain
+        .coder_dm_ends(
+            Ender::Coder,
+            ConversationEndReason::Errored {
+                message: "429 rate limited".to_string(),
+                interrupted: true,
+            },
+        )
+        .await;
+    assert!(
+        settled_runs(&chain.state, chain.web).await.is_empty(),
+        "Tester is still open: the group keeps waiting"
+    );
+
+    clock.store(HOLD_MAX_SECS, Ordering::SeqCst);
+    crate::runs::notifications::release_expired_dm_holds(&chain.state).await;
+    let web_runs = settled_runs(&chain.state, chain.web).await;
+    assert_eq!(web_runs.len(), 1, "{web_runs:?}");
+    let input = &web_runs[0].input;
+    assert!(
+        input.contains(
+            "Still in progress, not yet reported: conversation with \"tester\". Its outcome \
+             will arrive in a later turn."
+        ),
+        "only Tester is still open: {input}"
+    );
+    assert!(!input.contains("\"coder\" and"), "{input}");
+    chain.shutdown.cancel();
 }

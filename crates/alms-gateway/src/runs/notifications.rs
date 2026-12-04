@@ -785,13 +785,52 @@ pub(crate) async fn job_episode_sweep_loop(state: AppState) {
     }
 }
 
+/// The run that reports a held group on its own, and its source label.
+///
+/// It runs on the chat the group was held for. Its fold (#1299) is
+/// `folded_peer`:
+///
+/// - **Deadline** and **routed elsewhere**: `None`. No peer's message or
+///   end caused this turn, so there is no cap -> end -> re-open loop to stop,
+///   and the report asks the agent to follow up with exactly these peers
+///   (a promised re-review, a DM still open).
+/// - **Cut short**: the interrupted peer. That end is what woke the agent,
+///   like any end that releases a group, and re-opening with a peer whose
+///   run just died is the reflex the fold exists to stop.
+///
+/// The label is `notification:dm_ended:<folded peer>`, or with no fold
+/// `notification:dm_ended:<most recently held peer>`.
+pub(super) fn held_release_target(
+    group: &super::dm_holds::HeldGroup,
+    folded_peer: Option<&str>,
+) -> (TriggeredRunTarget, String) {
+    let label_peer = folded_peer.map(str::to_string).or_else(|| {
+        group
+            .ends
+            .iter()
+            .max_by_key(|end| end.ended_at)
+            .map(|end| end.peer_name.clone())
+    });
+    (
+        TriggeredRunTarget {
+            session_id: group.session_id,
+            context_id: group.context_id.clone(),
+            job_id: None,
+            dm_ended_peer: folded_peer.map(str::to_string),
+        },
+        format!(
+            "notification:dm_ended:{}",
+            label_peer.as_deref().unwrap_or_default()
+        ),
+    )
+}
+
 /// Release every held DM-end group past `dm_holds::HOLD_MAX_SECS` as its own
 /// report run on the chat it was held for, naming the sibling DMs that are
 /// still open (DM-chain PR-D). Called by [`job_episode_sweep_loop`] each
 /// tick; a still-open sibling that ends later is reported on its own.
 ///
-/// The run is folded toward the most recently held peer, like the run of
-/// the end that would have released the group.
+/// The run folds no peer ([`held_release_target`]).
 pub(super) async fn release_expired_dm_holds(state: &AppState) {
     for group in state.held_dm_ends.take_expired() {
         let reader = state
@@ -809,11 +848,7 @@ pub(super) async fn release_expired_dm_holds(state: &AppState) {
             );
             continue;
         };
-        let peer = group
-            .ends
-            .iter()
-            .max_by_key(|end| end.ended_at)
-            .map(|end| end.peer_name.clone());
+        let (target, label) = held_release_target(&group, None);
         warn!(
             agent_id = %group.agent_id.0,
             session_id = %group.session_id.0,
@@ -833,16 +868,13 @@ pub(super) async fn release_expired_dm_holds(state: &AppState) {
         enqueue_triggered_run(
             state,
             group.agent_id,
-            group.session_id,
+            target.session_id,
             input,
-            group.context_id,
-            format!(
-                "notification:dm_ended:{}",
-                peer.as_deref().unwrap_or_default()
-            ),
+            target.context_id,
+            label,
             false,
-            None,
-            peer,
+            target.job_id,
+            target.dm_ended_peer,
         )
         .await;
     }
@@ -2373,9 +2405,7 @@ pub(super) fn format_dm_conversation_history(
 /// earlier conversation with the same peer is not passed off as this one.
 /// A report rendered after the pair may have started a NEW conversation (a
 /// held end, `dm_holds`) also passes `until`, its own end marker's time:
-/// tool calls made after it are not listed. Only call rows are cut there —
-/// a call is stamped before it executes, so the call that ended the
-/// conversation precedes the marker, while its result row may follow it.
+/// tool calls made after it are not listed. See [`retain_in_window`].
 ///
 /// [`OwnActions::None`] when the reader made no calls or there is no SQLite
 /// store; [`OwnActions::Unavailable`] when loading fails (logged).
@@ -2393,15 +2423,7 @@ pub(super) fn load_own_dm_actions(
     };
     match store.load_agent_tool_calls_for_session(dm_session_id, agent_id, reader_name) {
         Ok(mut records) => {
-            if let Some(since) = since {
-                records.retain(|r| r.record.timestamp > since);
-            }
-            if let Some(until) = until {
-                records.retain(|r| {
-                    r.record.role != alms_core::ToolCallRole::Assistant
-                        || r.record.timestamp <= until
-                });
-            }
+            retain_in_window(&mut records, since, until);
             let block = format_own_dm_actions(&records, reader_name, budget);
             if block.is_empty() {
                 OwnActions::None
@@ -2418,6 +2440,32 @@ pub(super) fn load_own_dm_actions(
             );
             OwnActions::Unavailable
         }
+    }
+}
+
+/// Keep the tool-call rows of one conversation: rows after `since`, and
+/// call (`Assistant`) rows at or before `until`.
+///
+/// `until` cuts only call rows. That is a guard, not a timing fix: the end
+/// of a DM is signalled after the run that ended it completes
+/// (`ignore_message` itself ends nothing; `dm_lifecycle` calls
+/// `end_conversation` once the run is over), so a conversation's call and
+/// result rows are all stamped before its end marker. A result row is only
+/// ever shown through its call (`format_own_dm_actions` joins them), so keeping a later
+/// result can add no line, while cutting one whose clock reads late would
+/// strip its call's outcome.
+pub(super) fn retain_in_window(
+    records: &mut Vec<alms_session::SessionToolCall>,
+    since: Option<chrono::DateTime<Utc>>,
+    until: Option<chrono::DateTime<Utc>>,
+) {
+    if let Some(since) = since {
+        records.retain(|r| r.record.timestamp > since);
+    }
+    if let Some(until) = until {
+        records.retain(|r| {
+            r.record.role != alms_core::ToolCallRole::Assistant || r.record.timestamp <= until
+        });
     }
 }
 
@@ -2574,19 +2622,27 @@ pub(super) struct InterruptedEndRecord {
 /// — when it produces none — the record that stands in for the run it did
 /// not get.
 ///
-/// One value rather than two returns because the two halves are a partition,
-/// not a pair: a `ConversationEnded` trigger yields runs XOR a marker. A test
-/// can assert the partition on the returned value instead of asserting each
-/// half separately and hoping they line up.
+/// One value rather than separate returns because the outcomes are a
+/// partition, not a combination: every trigger yields **exactly one** of
+///
+/// - runs (`targets` non-empty),
+/// - the record of an interrupted end (`interrupted_end`), or
+/// - a hold (`held == HeldEndsPlan::Hold`).
+///
+/// A test can assert the partition on the returned value instead of
+/// asserting each part separately and hoping they line up. The partition is
+/// about the trigger's own end. Releasing held ends
+/// ([`HeldEndsPlan::ReleaseCutShort`], [`HeldEndsPlan::ReleaseRoutedElsewhere`])
+/// is a separate run for earlier ends, which rides alongside a record or the
+/// episode runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TriggerPlan {
     pub(super) targets: Vec<TriggeredRunTarget>,
     /// Set exactly when `targets` is empty because the end was interrupted
     /// (#1300).
     pub(super) interrupted_end: Option<InterruptedEndRecord>,
-    /// What the trigger does with held DM ends (`dm_holds`). `Hold` is the
-    /// third way a trigger can produce no run, besides an interrupted end
-    /// and an episode-less non-DM source (which always runs).
+    /// What the trigger does with held DM ends (`dm_holds`). `Hold` exactly
+    /// when `targets` is empty and `interrupted_end` is `None`.
     pub(super) held: HeldEndsPlan,
 }
 
@@ -2606,9 +2662,14 @@ pub(super) enum HeldEndsPlan {
     /// left no sibling open: the held ends are released as their own run,
     /// which notes that this conversation was cut short.
     ReleaseCutShort,
-    /// This end was interrupted with siblings still open: the held ends keep
-    /// waiting, for the siblings this end reports.
+    /// This end produced no report on the chat (interrupted, or resolved to
+    /// a job episode) with siblings still open: the held ends keep waiting,
+    /// for the siblings this end reports.
     RefreshStillOpen,
+    /// This end resolved to a job episode, so its report runs on the job
+    /// session, and it left no sibling open: the held ends are released as
+    /// their own run on the chat instead of waiting for the deadline.
+    ReleaseRoutedElsewhere,
 }
 
 /// The gateway state [`plan_triggered_runs`] decides holds on.
@@ -2697,8 +2758,11 @@ pub(super) fn plan_without_holds(
 /// #1258 / #1300 shape. If it was the last open sibling, the held ends are
 /// released as their own run ([`HeldEndsPlan::ReleaseCutShort`]); if others
 /// remain open, the held ends keep waiting for them
-/// ([`HeldEndsPlan::RefreshStillOpen`]). An episode route (1) leaves held
-/// ends alone: they are keyed by a chat session, never a job session.
+/// ([`HeldEndsPlan::RefreshStillOpen`]). An episode route (1) never holds
+/// or combines either, but when ends are held on the trigger's chat it
+/// releases them ([`HeldEndsPlan::ReleaseRoutedElsewhere`]) or refreshes
+/// their list the same way, so they do not wait for the deadline for an end
+/// that was reported in a job.
 ///
 /// The episode override deliberately beats the suppression: a job
 /// continuation resumes the JOB, not the DM, and dropping it would stall the
@@ -2804,10 +2868,22 @@ pub(super) fn plan_triggered_runs(
         // No `interrupted_end` even when `end_was_interrupted`: these runs
         // carry `format_dm_ended_notification`'s prose, which already states
         // the cancellation / failure to the agent (#1300).
+        //
+        // Held ends on the chat never wait for this end: its report is the
+        // job's. Release them when it was their last open sibling, else keep
+        // their still-open list current.
+        let held = match (
+            is_dm_end && holds.group_waiting && holds.reader_known,
+            open_siblings.is_empty(),
+        ) {
+            (false, _) => HeldEndsPlan::Untouched,
+            (true, true) => HeldEndsPlan::ReleaseRoutedElsewhere,
+            (true, false) => HeldEndsPlan::RefreshStillOpen,
+        };
         return TriggerPlan {
             targets,
             interrupted_end: None,
-            held: HeldEndsPlan::Untouched,
+            held,
         };
     }
 
@@ -3505,7 +3581,7 @@ pub(crate) async fn run_trigger_loop(
         // the plan assumed (the sweep can release a group between the plan
         // and here); a group that is gone leaves the single-end input as is.
         let mut input = input;
-        let mut cut_short_release: Option<(SessionId, String, String, String)> = None;
+        let mut held_release: Option<(TriggeredRunTarget, String, String)> = None;
         match held {
             HeldEndsPlan::Untouched => {}
             HeldEndsPlan::Hold => {
@@ -3557,6 +3633,7 @@ pub(crate) async fn run_trigger_loop(
                         "Last sibling DM was cut short — releasing the held ends as \
                          their own report"
                     );
+                    let (target, label) = held_release_target(&group, Some(from_name));
                     let report = super::dm_holds::build_ends_report(
                         &state,
                         agent_id,
@@ -3568,12 +3645,33 @@ pub(crate) async fn run_trigger_loop(
                             reason,
                         }),
                     );
-                    cut_short_release = Some((
-                        group.session_id,
-                        group.context_id,
-                        report,
-                        from_name.clone(),
-                    ));
+                    held_release = Some((target, label, report));
+                }
+            }
+            HeldEndsPlan::ReleaseRoutedElsewhere => {
+                if let (Some(reader), MessageSource::ConversationEnded { from_name, .. }) =
+                    (end_reader.as_deref(), &trigger.source)
+                    && let Some(group) = state.held_dm_ends.take(agent_id, session_id)
+                {
+                    info!(
+                        session_id = %session_id.0,
+                        agent_id = %agent_id.0,
+                        held = group.ends.len(),
+                        "Last sibling DM resolved to a job episode — releasing the held \
+                         ends as their own report"
+                    );
+                    let (target, label) = held_release_target(&group, None);
+                    let report = super::dm_holds::build_ends_report(
+                        &state,
+                        agent_id,
+                        reader,
+                        group.ends,
+                        &[],
+                        Some(super::dm_holds::EarlyRelease::RoutedToJob {
+                            peer_name: from_name,
+                        }),
+                    );
+                    held_release = Some((target, label, report));
                 }
             }
             HeldEndsPlan::RefreshStillOpen => {
@@ -3618,20 +3716,20 @@ pub(crate) async fn run_trigger_loop(
             queue_interrupted_end_marker(&state, agent_id, record).await;
         }
 
-        // DM-chain PR-D: the held ends an interrupted last sibling released,
-        // queued after its #1300 record. Folded toward the interrupted peer,
-        // the one conversation this turn was told about last.
-        if let Some((release_session, release_context, report, peer)) = cut_short_release {
+        // DM-chain PR-D: the held ends this trigger released on its own run
+        // (an interrupted or job-routed last sibling), queued after its #1300
+        // record. Fold and label: `held_release_target`.
+        if let Some((target, label, report)) = held_release {
             enqueue_triggered_run(
                 &state,
                 agent_id,
-                release_session,
+                target.session_id,
                 report,
-                release_context,
-                source_label.clone(),
+                target.context_id,
+                label,
                 false,
-                None,
-                Some(peer),
+                target.job_id,
+                target.dm_ended_peer,
             )
             .await;
         }
@@ -3788,6 +3886,77 @@ mod tests {
         // A trigger handled before its marker lands (or a test that injects
         // one) still bounds by the previous end.
         assert_eq!(current_conversation_start(&[msg(0), end(1), msg(2)]), at(1));
+    }
+
+    /// `until` cuts call rows only: a call inside the window keeps its
+    /// result even when the result row is stamped after `until`, and a call
+    /// after `until` is dropped with its result never shown.
+    #[test]
+    fn window_bound_cuts_calls_not_their_results() {
+        use alms_core::{ToolCallRecord, ToolCallRole};
+        use chrono::TimeZone;
+        let at = |minute| Utc.with_ymd_and_hms(2026, 12, 1, 10, minute, 0).unwrap();
+        let row = |role, id: &str, minute, params: Option<&str>, result: Option<&str>| {
+            alms_session::SessionToolCall {
+                run_id: alms_core::RunId::new(),
+                record: ToolCallRecord {
+                    seq: 0,
+                    role,
+                    tool_name: Some("send_message".into()),
+                    tool_id: Some(id.into()),
+                    tool_invocation_id: Some(id.into()),
+                    params: params.map(str::to_string),
+                    result: result.map(str::to_string),
+                    timestamp: at(minute),
+                    from_agent: Some("lead".into()),
+                },
+            }
+        };
+        let mut records = vec![
+            row(
+                ToolCallRole::Assistant,
+                "old",
+                0,
+                Some(r#"{"to":"x","message":"before"}"#),
+                None,
+            ),
+            row(
+                ToolCallRole::Assistant,
+                "in",
+                2,
+                Some(r#"{"to":"coder","message":"fix"}"#),
+                None,
+            ),
+            // Its result lands after the end marker at 10:03.
+            row(
+                ToolCallRole::Tool,
+                "in",
+                4,
+                None,
+                Some(r#"{"error":"Agent 'coder' is busy."}"#),
+            ),
+            row(
+                ToolCallRole::Assistant,
+                "next",
+                5,
+                Some(r#"{"to":"y","message":"after"}"#),
+                None,
+            ),
+        ];
+        retain_in_window(&mut records, Some(at(1)), Some(at(3)));
+        let block = super::super::dm_own_actions::format_own_dm_actions(
+            &records,
+            "lead",
+            DM_OWN_ACTIONS_MAX_CHARS,
+        );
+        assert!(
+            block.contains("sent to \"coder\": \"fix\" (not delivered: Agent 'coder' is busy.)"),
+            "the call in the window keeps its late result: {block}"
+        );
+        assert!(
+            !block.contains("before") && !block.contains("after"),
+            "{block}"
+        );
     }
 
     // -- #1299: which peer the post-end turn may not message -------------
@@ -4180,23 +4349,59 @@ mod tests {
     /// runs XOR record, for every reason and both episode states.
     #[test]
     fn plan_never_produces_both_a_run_and_a_record_nor_neither() {
+        // Exactly one of runs, a record, or a hold — over every reason,
+        // episode routing, hold state, sibling list, routing to the
+        // recipient's own source or not, and target kind, through the real
+        // `plan_triggered_runs`.
+        let mut holds_seen = 0;
         for reason in all_end_reasons() {
-            for routes in [Vec::new(), vec![job_route(JobId::new())]] {
-                let plan = plan_without_holds(
-                    &ended_because("alice", reason.clone()),
-                    SessionId::new(),
-                    "web-chat-bob",
-                    routes,
-                    AgentId::new(),
-                    "notification:dm_ended:alice",
-                );
-                assert_ne!(
-                    plan.targets.is_empty(),
-                    plan.interrupted_end.is_none(),
-                    "{reason:?}: an end must yield runs XOR a record, got {plan:?}"
-                );
+            for with_route in [false, true] {
+                for group_waiting in [false, true] {
+                    for reader_known in [false, true] {
+                        for siblings in [&[][..], &["coder"][..]] {
+                            for own_source in [false, true] {
+                                for context in ["web-chat-bob", "telegram_1", "notifications:bob"] {
+                                    let target = SessionId::new();
+                                    let source_session =
+                                        if own_source { target } else { SessionId::new() };
+                                    let routes = if with_route {
+                                        vec![job_route(JobId::new())]
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    let plan = plan_triggered_runs(
+                                        &sibling_end(reason.clone(), source_session, siblings),
+                                        target,
+                                        context,
+                                        routes,
+                                        AgentId::new(),
+                                        "notification:dm_ended:reviewer",
+                                        HoldInputs {
+                                            group_waiting,
+                                            reader_known,
+                                        },
+                                    );
+                                    let outcomes = [
+                                        !plan.targets.is_empty(),
+                                        plan.interrupted_end.is_some(),
+                                        plan.held == HeldEndsPlan::Hold,
+                                    ];
+                                    assert_eq!(
+                                        outcomes.iter().filter(|o| **o).count(),
+                                        1,
+                                        "{reason:?} route={with_route} waiting={group_waiting} \
+                                         reader={reader_known} {siblings:?} own={own_source} \
+                                         {context}: exactly one outcome, got {plan:?}"
+                                    );
+                                    holds_seen += usize::from(outcomes[2]);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+        assert!(holds_seen > 0, "the grid must reach the hold arm");
     }
 
     // -- DM-chain PR-D: holding an end until its sibling DMs end ----------
@@ -4358,18 +4563,74 @@ mod tests {
     fn plan_episode_route_beats_hold() {
         let chat = SessionId::new();
         let job = JobId::new();
-        for waiting in [false, true] {
+        // The end itself always goes to the job, never held or combined. Held
+        // ends on the chat do not wait on it: refreshed while siblings
+        // remain, released when it was the last.
+        for (siblings, waiting, held) in [
+            (&["coder"][..], false, HeldEndsPlan::Untouched),
+            (&["coder"][..], true, HeldEndsPlan::RefreshStillOpen),
+            (&[][..], false, HeldEndsPlan::Untouched),
+            (&[][..], true, HeldEndsPlan::ReleaseRoutedElsewhere),
+        ] {
             let plan = plan_with(
-                &sibling_end(ConversationEndReason::Ignored, chat, &["coder"]),
+                &sibling_end(ConversationEndReason::Ignored, chat, siblings),
                 chat,
                 "web-chat-lead",
                 vec![job_route(job)],
                 holds(waiting),
             );
-            assert_eq!(plan.held, HeldEndsPlan::Untouched);
+            assert_eq!(plan.held, held, "{siblings:?} waiting={waiting}");
             assert_eq!(plan.targets.len(), 1);
             assert_eq!(plan.targets[0].job_id, Some(job));
+            assert!(plan.interrupted_end.is_none());
         }
+    }
+
+    /// Releases a group on its own: deadline and job-routed releases fold no
+    /// peer; a cut-short release folds the interrupted peer. Labels as
+    /// documented in docs/api.md.
+    #[test]
+    fn held_release_target_folds_and_labels() {
+        use super::super::dm_holds::{HeldDmEnds, HeldEnd};
+        let holds = HeldDmEnds::default();
+        let (lead, chat) = (AgentId::new(), SessionId::new());
+        for (peer, minute) in [("tester", 5), ("reviewer", 9), ("auditor", 2)] {
+            holds.hold(
+                lead,
+                chat,
+                "web-chat-lead",
+                HeldEnd {
+                    peer_name: peer.to_string(),
+                    reason: ConversationEndReason::Ignored,
+                    self_notification: true,
+                    dm_session_id: SessionId::deterministic_dm("lead", peer),
+                    ended_marker: None,
+                    ended_at: {
+                        use chrono::TimeZone;
+                        Utc.with_ymd_and_hms(2026, 12, 1, 10, minute, 0).unwrap()
+                    },
+                },
+                vec!["coder".into()],
+            );
+        }
+        let group = holds.take(lead, chat).unwrap();
+
+        let (target, label) = held_release_target(&group, None);
+        assert_eq!(target.session_id, chat);
+        assert_eq!(target.context_id, "web-chat-lead");
+        assert_eq!(target.job_id, None);
+        assert_eq!(
+            target.dm_ended_peer, None,
+            "a deadline release folds no peer"
+        );
+        assert_eq!(
+            label, "notification:dm_ended:reviewer",
+            "most recently held"
+        );
+
+        let (target, label) = held_release_target(&group, Some("coder"));
+        assert_eq!(target.dm_ended_peer.as_deref(), Some("coder"));
+        assert_eq!(label, "notification:dm_ended:coder");
     }
 
     #[test]

@@ -18,12 +18,14 @@
 //! leaves no sibling open runs one report — [`format_dm_ends_report`] —
 //! covering every held end plus its own. A hold is released anyway after
 //! [`HOLD_MAX_SECS`] (swept by `job_episode_sweep_loop`), naming the DMs
-//! still open; an interrupted last end releases the group as its own run.
+//! still open; an interrupted last end, or one reported in a job episode,
+//! releases the group as its own run.
 //!
 //! Holds are in memory only. A restart drops them: those ends keep their
 //! banner, and nothing reports them (`read_messages` still has the
-//! conversations). A user message sent to the chat while an end is held
-//! sees only the banner, not the transcript, until the report runs.
+//! conversations). While an end is held the user sees the banner; the agent
+//! is not told about the held end until the report runs (`read_messages`
+//! has it) — the banner is a display marker, stripped before the provider.
 //!
 //! A held end is rendered later than it happened, when the pair may already
 //! have started a new conversation in the same (per-pair) DM session. Each
@@ -56,7 +58,7 @@ use crate::server::AppState;
 pub(crate) const HOLD_MAX_SECS: u64 = 20 * 60;
 
 /// Total transcript budget, in bytes, a combined report shares between its
-/// ended DMs ([`per_dm_budgets`]).
+/// ended DMs ([`transcript_budget`]).
 const ENDS_REPORT_TOTAL_CHARS: usize = 12_000;
 
 /// The smallest per-DM share of [`ENDS_REPORT_TOTAL_CHARS`].
@@ -214,19 +216,19 @@ impl HeldDmEnds {
 // Rendering
 // ---------------------------------------------------------------------------
 
-/// Per-DM budgets, in bytes, for a report of `n_ends` ended DMs:
-/// `(transcript, actions)`.
+/// Per-DM transcript budget, in bytes, for a report of `n_ends` ended DMs:
+/// the transcripts share [`ENDS_REPORT_TOTAL_CHARS`], at least
+/// [`ENDS_REPORT_MIN_PER_DM`] each.
 ///
-/// The transcripts share [`ENDS_REPORT_TOTAL_CHARS`], at least
-/// [`ENDS_REPORT_MIN_PER_DM`] each. The actions list gets the same share,
-/// capped at the single-end [`DM_OWN_ACTIONS_MAX_CHARS`] and never below
-/// [`OWN_ACTIONS_MIN_BUDGET`], under which a list too long to fit whole
-/// would render as nothing.
-pub(super) fn per_dm_budgets(n_ends: usize) -> (usize, usize) {
-    let share = (ENDS_REPORT_TOTAL_CHARS / n_ends.max(1)).max(ENDS_REPORT_MIN_PER_DM);
-    let actions = share.clamp(OWN_ACTIONS_MIN_BUDGET, DM_OWN_ACTIONS_MAX_CHARS);
-    (share, actions)
+/// Each actions list keeps the single-end [`DM_OWN_ACTIONS_MAX_CHARS`]: the
+/// smallest transcript share already equals it, so there is nothing to
+/// split.
+pub(super) fn transcript_budget(n_ends: usize) -> usize {
+    (ENDS_REPORT_TOTAL_CHARS / n_ends.max(1)).max(ENDS_REPORT_MIN_PER_DM)
 }
+
+// A list that does not fit whole in less than this renders as nothing.
+const _: () = assert!(DM_OWN_ACTIONS_MAX_CHARS >= OWN_ACTIONS_MIN_BUDGET);
 
 /// The part of a DM session that is one ended conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,15 +247,19 @@ pub(super) struct ConversationWindow {
 /// Locate the conversation an end marker closed in a pair's DM session:
 /// from the previous `dm_ended` marker (exclusive) to this one.
 ///
-/// The marker is found by message id, falling back to the first `dm_ended`
-/// marker at or after its time. With no marker (a trigger the bus did not
-/// build) or none found, the window is the session's latest conversation,
-/// as the single-end report reads it — up to the last `dm_ended` marker
-/// after the last message, or the end of the session.
+/// The marker is found by message id. When the trigger carries a marker
+/// that is not in the session (its history was replaced during the hold),
+/// the conversation cannot be told apart from any later one, so the result
+/// is `None` and nothing is rendered from the session: guessing by time or
+/// taking the latest conversation could report another conversation as
+/// this one. With no marker at all (a trigger the bus did not build) the
+/// window is the session's latest conversation, as the single-end report
+/// reads it — up to the last `dm_ended` marker after the last message, or
+/// the end of the session.
 pub(super) fn conversation_window(
     messages: &[alms_session::Message],
     marker: Option<&DmEndMarker>,
-) -> ConversationWindow {
+) -> Option<ConversationWindow> {
     let is_end = |msg: &alms_session::Message| {
         msg.metadata
             .as_ref()
@@ -261,18 +267,8 @@ pub(super) fn conversation_window(
             .and_then(|v| v.as_str())
             == Some("dm_ended")
     };
-    let located = marker.and_then(|marker| {
-        messages
-            .iter()
-            .position(|m| m.id == marker.message_id)
-            .or_else(|| {
-                messages
-                    .iter()
-                    .position(|m| is_end(m) && m.timestamp.0 >= marker.at)
-            })
-    });
-    let end = match located {
-        Some(index) => index,
+    let end = match marker {
+        Some(marker) => messages.iter().position(|m| m.id == marker.message_id)?,
         None => {
             // The latest conversation: the last end marker that follows the
             // last conversational message closes it, if there is one.
@@ -289,15 +285,12 @@ pub(super) fn conversation_window(
         }
     };
     let previous_end = messages[..end].iter().rposition(is_end);
-    ConversationWindow {
+    Some(ConversationWindow {
         start: previous_end.map_or(0, |index| index + 1),
         end,
         since: previous_end.map(|index| messages[index].timestamp.0),
-        until: messages
-            .get(end)
-            .map(|m| m.timestamp.0)
-            .or_else(|| marker.map(|m| m.at)),
-    }
+        until: messages.get(end).map(|m| m.timestamp.0),
+    })
 }
 
 /// One ended DM as a report section.
@@ -318,7 +311,7 @@ fn render_end(
     agent_id: AgentId,
     reader: &str,
     end: &HeldEnd,
-    (transcript_budget, actions_budget): (usize, usize),
+    transcript_budget: usize,
 ) -> RenderedEnd {
     let messages = state
         .session_manager
@@ -331,21 +324,35 @@ fn render_end(
             );
         })
         .unwrap_or_default();
-    let window = conversation_window(&messages, end.ended_marker.as_ref());
-    let transcript = format_dm_conversation_history(
-        &messages[window.start..window.end],
-        Some(reader),
-        transcript_budget,
-    );
-    let actions = load_own_dm_actions(
-        state,
-        end.dm_session_id,
-        agent_id,
-        reader,
-        window.since,
-        window.until,
-        actions_budget,
-    );
+    let (transcript, actions) = match conversation_window(&messages, end.ended_marker.as_ref()) {
+        Some(window) => (
+            format_dm_conversation_history(
+                &messages[window.start..window.end],
+                Some(reader),
+                transcript_budget,
+            ),
+            load_own_dm_actions(
+                state,
+                end.dm_session_id,
+                agent_id,
+                reader,
+                window.since,
+                window.until,
+                DM_OWN_ACTIONS_MAX_CHARS,
+            ),
+        ),
+        // The conversation cannot be located: the section says so and
+        // points at `read_messages` instead of showing another one.
+        None => {
+            tracing::warn!(
+                dm_session = %end.dm_session_id.0,
+                peer = %end.peer_name,
+                "Held DM end's marker is not in the DM session — reporting it without \
+                 transcript or actions"
+            );
+            (DmTranscript::default(), OwnActions::Unavailable)
+        }
+    };
     RenderedEnd {
         peer_name: end.peer_name.clone(),
         reason_text: dm_end_reason_text(&end.peer_name, &end.reason, end.self_notification),
@@ -364,6 +371,9 @@ pub(super) enum EarlyRelease<'a> {
         peer_name: &'a str,
         reason: &'a ConversationEndReason,
     },
+    /// The last sibling's end resolved to a scheduled job's episode, so it
+    /// is reported in the job; the held ends go out on their own.
+    RoutedToJob { peer_name: &'a str },
 }
 
 /// Build the combined report input for `ends` (in any order) on behalf of
@@ -377,10 +387,10 @@ pub(super) fn build_ends_report(
     early: Option<EarlyRelease<'_>>,
 ) -> String {
     ends.sort_by_key(|end| end.ended_at);
-    let budgets = per_dm_budgets(ends.len());
+    let budget = transcript_budget(ends.len());
     let rendered: Vec<RenderedEnd> = ends
         .iter()
-        .map(|end| render_end(state, agent_id, reader, end, budgets))
+        .map(|end| render_end(state, agent_id, reader, end, budget))
         .collect();
     format_dm_ends_report(&rendered, reader, still_open, early)
 }
@@ -413,7 +423,10 @@ pub(super) fn format_dm_ends_report(
     let mut sections = String::new();
     for end in ordered {
         let peer = &end.peer_name;
-        sections.push_str(&format!("--- Conversation with \"{peer}\" ---\n"));
+        let ended = end.ended_at.format("%H:%M UTC");
+        sections.push_str(&format!(
+            "--- Conversation with \"{peer}\" (ended {ended}) ---\n"
+        ));
         sections.push_str(&end.reason_text);
         sections.push_str("\n\n");
         if end.transcript.text.is_empty() {
@@ -442,12 +455,17 @@ pub(super) fn format_dm_ends_report(
     let sections = sections.trim_end().to_string();
 
     let mut notes: Vec<String> = Vec::new();
-    if let Some(EarlyRelease::CutShort { peer_name, reason }) = early {
-        notes.push(format!(
+    match early {
+        Some(EarlyRelease::CutShort { peer_name, reason }) => notes.push(format!(
             "Your conversation with \"{peer_name}\" was cut short before it finished ({}), so \
              it is not reported above. Use read_messages(from: \"{peer_name}\") to review it.",
             interrupted_end_cause(reason)
-        ));
+        )),
+        Some(EarlyRelease::RoutedToJob { peer_name }) => notes.push(format!(
+            "Your conversation with \"{peer_name}\" has also ended; it is reported in the \
+             scheduled job it belongs to, not here."
+        )),
+        None => {}
     }
     if !still_open.is_empty() {
         let (noun, outcome) = if still_open.len() == 1 {
@@ -533,9 +551,11 @@ mod tests {
             None,
         );
         let reviewer = report
-            .find("--- Conversation with \"reviewer\" ---")
+            .find("--- Conversation with \"reviewer\" (ended 10:03 UTC) ---\n")
             .unwrap();
-        let coder = report.find("--- Conversation with \"coder\" ---").unwrap();
+        let coder = report
+            .find("--- Conversation with \"coder\" (ended 10:09 UTC) ---\n")
+            .unwrap();
         assert!(reviewer < coder, "earlier end first: {report}");
         assert!(report.starts_with("[DM conversations ended]"), "{report}");
         assert!(report.contains("lines marked \"You (lead)\""), "{report}");
@@ -606,6 +626,20 @@ mod tests {
             "{cut}"
         );
         assert!(cut.contains("read_messages(from: \"coder\")"), "{cut}");
+
+        let routed = format_dm_ends_report(
+            &[rendered("reviewer", 1, "x")],
+            "lead",
+            &[],
+            Some(EarlyRelease::RoutedToJob { peer_name: "coder" }),
+        );
+        assert!(
+            routed.contains(
+                "Your conversation with \"coder\" has also ended; it is reported in the \
+                 scheduled job it belongs to, not here."
+            ),
+            "{routed}"
+        );
     }
 
     #[test]
@@ -628,14 +662,11 @@ mod tests {
 
     #[test]
     fn per_dm_budget_shares_the_total_with_a_floor() {
-        assert_eq!(per_dm_budgets(1), (12_000, DM_OWN_ACTIONS_MAX_CHARS));
-        assert_eq!(per_dm_budgets(2), (6_000, DM_OWN_ACTIONS_MAX_CHARS));
-        assert_eq!(per_dm_budgets(3), (4_000, DM_OWN_ACTIONS_MAX_CHARS));
-        assert_eq!(per_dm_budgets(20), (1_500, DM_OWN_ACTIONS_MAX_CHARS));
-        assert_eq!(per_dm_budgets(0), per_dm_budgets(1));
-        for n in 1..50 {
-            assert!(per_dm_budgets(n).1 >= OWN_ACTIONS_MIN_BUDGET);
-        }
+        assert_eq!(transcript_budget(1), 12_000);
+        assert_eq!(transcript_budget(2), 6_000);
+        assert_eq!(transcript_budget(3), 4_000);
+        assert_eq!(transcript_budget(20), 1_500);
+        assert_eq!(transcript_budget(0), transcript_budget(1));
     }
 
     #[test]
@@ -698,7 +729,7 @@ mod tests {
             at: at(minute),
         };
         assert_eq!(
-            conversation_window(&messages, Some(&marker("e4", 4))),
+            conversation_window(&messages, Some(&marker("e4", 4))).unwrap(),
             ConversationWindow {
                 start: 2,
                 end: 4,
@@ -707,7 +738,7 @@ mod tests {
             }
         );
         assert_eq!(
-            conversation_window(&messages, Some(&marker("e1", 1))),
+            conversation_window(&messages, Some(&marker("e1", 1))).unwrap(),
             ConversationWindow {
                 start: 0,
                 end: 1,
@@ -715,14 +746,21 @@ mod tests {
                 until: Some(at(1)),
             }
         );
-        // An unknown id falls back to the first end marker at its time.
+        // A marker that is not in the session: nothing, never a guess. A
+        // later end marker at the same time (e6) or the latest conversation
+        // (m7) would be another conversation reported as this one.
         assert_eq!(
-            conversation_window(&messages, Some(&marker("gone", 6))).end,
-            6
+            conversation_window(&messages, Some(&marker("gone", 6))),
+            None
         );
+        assert_eq!(
+            conversation_window(&messages, Some(&marker("gone", 4))),
+            None
+        );
+        assert_eq!(conversation_window(&[], Some(&marker("e4", 4))), None);
         // No marker: the latest conversation, still open here.
         assert_eq!(
-            conversation_window(&messages, None),
+            conversation_window(&messages, None).unwrap(),
             ConversationWindow {
                 start: 7,
                 end: 8,
@@ -732,7 +770,7 @@ mod tests {
         );
         // No marker, latest conversation closed: up to its marker.
         assert_eq!(
-            conversation_window(&messages[..7], None),
+            conversation_window(&messages[..7], None).unwrap(),
             ConversationWindow {
                 start: 5,
                 end: 6,

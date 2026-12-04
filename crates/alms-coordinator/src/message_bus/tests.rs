@@ -3454,3 +3454,73 @@ async fn concurrent_last_ends_never_both_see_siblings() {
         );
     }
 }
+
+/// Deterministic form of the ordering `end_report_lock` guarantees. End A
+/// (alice-bob) is stopped inside the end-report section after computing its
+/// siblings (it sees charlie open) and before emitting. End B
+/// (alice-charlie) is then started. With the lock, B cannot enter its own
+/// section, so nothing of B's is emitted until A is let go, and A's trigger
+/// -- the one that reports a sibling, which the gateway holds -- reaches
+/// the channel first. Without the lock, B would compute no siblings (A's
+/// entries are gone) and emit its releasing trigger while A is stopped,
+/// ahead of the end it should release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn end_report_lock_orders_a_held_end_before_its_release() {
+    let (bus, mut rx) = setup();
+    let [alice, bob, charlie] = ["alice", "bob", "charlie"].map(|name| (name, AgentId::new()));
+    let web = chat_session(&bus, "web-chat-alice");
+    for peer in [bob, charlie] {
+        bus.send(alice.0, alice.1, peer.0, peer.1, "work", Some(web))
+            .await
+            .unwrap();
+    }
+    while rx.try_recv().is_ok() {}
+
+    // The first end to reach the hook reports that it is inside, then
+    // waits to be let go. Later calls pass straight through.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let first = Arc::new(parking_lot::Mutex::new(Some((entered_tx, release_rx))));
+    bus.end_report_hook.set(move || {
+        let taken = first.lock().take();
+        if let Some((entered, release)) = taken {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+    });
+
+    let end_a = {
+        let bus = Arc::clone(&bus);
+        tokio::spawn(async move { end(&bus, alice, bob).await })
+    };
+    tokio::task::spawn_blocking(move || {
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("end A reaches the end-report section")
+    })
+    .await
+    .unwrap();
+
+    let end_b = {
+        let bus = Arc::clone(&bus);
+        tokio::spawn(async move { end(&bus, alice, charlie).await })
+    };
+    // Give B every chance to run as far as it can.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        rx.try_recv().is_err(),
+        "no trigger may be emitted while end A is inside the section"
+    );
+
+    release_tx.send(()).unwrap();
+    end_a.await.unwrap();
+    end_b.await.unwrap();
+
+    let alice_triggers = triggers_for(&mut rx, alice.1);
+    let siblings: Vec<Vec<String>> = alice_triggers.iter().map(open_siblings).collect();
+    assert_eq!(
+        siblings,
+        [vec!["charlie".to_string()], Vec::new()],
+        "the held end first, then the end that releases it"
+    );
+}

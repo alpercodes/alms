@@ -342,19 +342,30 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   answered. Now an end whose report would run on the agent's own web chat or Telegram
   chat, while another DM it started from that chat is still open, is held: the banner
   shows, no run starts. The last end runs one `[DM conversations ended]` report with a
-  section per conversation, oldest first, each with its transcript and the agent's
-  `Your actions there:` list, bounded to that conversation even if the pair has started a
-  new one since. The transcripts share 12,000 bytes, at least 1,500 each. The report asks
-  the agent to check the current state before stating it, and to follow up on anything a
-  peer said it would still do. A hold lasts at most 20 minutes; after that the held ends
-  are reported with a note naming the conversations still open, which report on their
-  own when they end. If the last one is cut short, it keeps its `[Error] … was cut short`
-  record and the held ends are reported on their own, saying so. Ends routed to a
-  `notifications:` or job session, ends that resume a scheduled job, and interrupted ends
-  are never held. Holds are kept in memory: a restart drops them, leaving those ends with
-  their banner and no report (`read_messages` still has the conversations). A message the
-  user sends while an end is held is answered without that conversation's transcript.
-  No stored state changes; nothing is left over from v0.2.3.
+  section per conversation, oldest first, each headed with the peer and the time it
+  ended, with its transcript and the agent's `Your actions there:` list, bounded to that
+  conversation: not an earlier one with the same peer, and not one the pair has started
+  since. The transcripts share 12,000 bytes, at least 1,500 each; each actions list keeps
+  its 1,500 bytes. The report asks the agent to check the current state before stating
+  it, and to follow up on anything a peer said it would still do. That report may not
+  message the peer whose end released it, as for a single end; the earlier peers can be
+  messaged again. A hold lasts at most 20 minutes; after that the held ends are reported
+  with a note naming the conversations still open, which report on their own when they
+  end. That deadline report may message any peer. If the last one is cut short, it keeps
+  its `[Error] … was cut short` record and the held ends are reported on their own,
+  saying so; that report may not message the peer that was cut short. If the last one's
+  end resumes a scheduled job, it is reported in the job and the held ends are reported
+  on the chat on their own. Ends routed to a `notifications:` or job session, ends that
+  resume a scheduled job, and interrupted ends are never held. A conversation that goes
+  quiet for 30 minutes without ending is not waited for once it has expired; one that
+  expires during a hold still keeps that hold until the deadline and is named in its
+  note. Holds are kept in memory: a restart drops them, leaving those ends with their
+  banner and no report (`read_messages` still has the conversations). While an end is
+  held the user sees the banner, but the agent is not told about that conversation until
+  the report runs, so a message the user sends meanwhile is answered without it. The
+  banner says the conversation ended, not that a report will follow; saying so needs a
+  web UI change, left for v0.2.5. No stored state changes; nothing is left over from
+  v0.2.3.
 - Deleting an agent now removes its tool-call records from the DM sessions its partners
   keep. The delete matched them by the agent's id, but they carry its name, so none were
   removed. Records left behind by agents deleted before this release stay in the
