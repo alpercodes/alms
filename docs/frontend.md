@@ -289,8 +289,10 @@ with `javascript:`, `data:`, `matrix:` and `xmpp:`; `onerror` / `<script>`;
 `<style>`, `<textarea>`, `<title>`, `<xmp>` and `<plaintext>`; attribute
 breakouts (`-->`, `</script>`, `</title>`, `]]>`); comments; SVG and MathML
 mutation-XSS shapes; SMIL `attributeName`; `<template>`; custom elements and
-`is=`; `<form>` controls named after every clobberable getter, including one
-joined with `form="…"`; `<body>` / `<html>` wrappers; and `<selectedcontent>`.
+`is=`; `<form>` controls named `attributes`, `nodeName`, `namespaceURI`,
+`nodeType`, `childNodes`, `removeAttributeNode`, `getAttributeNode`,
+`parentNode` and `tagName`, including one joined with `form="…"`; `<body>` /
+`<html>` wrappers; and `<selectedcontent>`.
 57 are byte-identical in both environments. The one change: 3.4.18 removed
 `part`, `inputmode`, `exportparts` and `enterkeyhint` from the SVG tag
 allow-list, so inside an `<svg>` they are now dropped and their text kept. It
