@@ -147,6 +147,20 @@ describe("sanitizer configuration (dompurify)", () => {
     expect(html).toContain('vector-effect="non-scaling-stroke"');
   });
 
+  it("drops the SVG tags dompurify 3.4.18 removed from its allow-list", () => {
+    // The same kind of version tripwire: the one output change a 58-case
+    // differential found across 3.4.17 -> 3.5.0 (jsdom and Chromium). These
+    // four names left the SVG tag allow-list in 3.4.18, so they are now
+    // dropped and their text kept: fail-closed. If a later DOMPurify adds
+    // them back, this goes red to force a look.
+    expect(
+      renderMarkdown(
+        "<svg><part>p</part><inputmode>i</inputmode><exportparts>e</exportparts>" +
+          '<enterkeyhint>k</enterkeyhint><rect width="1" height="1"/></svg>',
+      ),
+    ).toBe('<p><svg>piek<rect width="1" height="1"></rect></svg></p>\n');
+  });
+
   it("strips active content from inline SVG", () => {
     expect(renderMarkdown('<svg><script>alert(1)</script><circle r="1"/></svg>')).toBe(
       '<p><svg><circle r="1"></circle></svg></p>\n',
