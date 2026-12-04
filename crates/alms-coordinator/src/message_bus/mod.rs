@@ -189,5 +189,39 @@ pub enum MessageSource {
         /// For the sender self-notification (#556), this is the sender's
         /// own source session.
         source_session_id: Option<SessionId>,
+        /// The recipient's OTHER DMs that are still open and were started
+        /// from the same `source_session_id` (named by peer), when this end
+        /// was emitted. Empty when there is no source session or no such DM.
+        ///
+        /// The gateway uses it to hold this end's report on a user-facing
+        /// chat until the last of those DMs ends, then runs one combined
+        /// report (see `HeldDmEnds` in the gateway). A sibling is open when
+        /// its pair has a source entry for the recipient pointing at the
+        /// same session and its inactivity stamp has not expired. Computed
+        /// by `end_conversation_locked` after this pair's own entries are
+        /// removed, under one bus-wide lock, so of two ends racing to be the
+        /// last, at most one sees the other as open: the worst case is two
+        /// reports, never a hold nothing releases (the gateway's deadline
+        /// bounds even that).
+        #[serde(default)]
+        open_sibling_dms: Vec<String>,
+        /// The `dm_ended` marker this end wrote to the DM session: its
+        /// message id and timestamp. A report built later than the end (a
+        /// held one) bounds the conversation it renders to the window
+        /// between the previous end marker and this one, so a conversation
+        /// the pair started meanwhile is not reported as this one. `None`
+        /// only for triggers not built by the bus (tests, old payloads).
+        #[serde(default)]
+        ended_marker: Option<DmEndMarker>,
     },
+}
+
+/// Identity of the `dm_ended` marker a conversation end wrote: see
+/// [`MessageSource::ConversationEnded::ended_marker`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmEndMarker {
+    /// The marker message's id in the DM session.
+    pub message_id: String,
+    /// The marker message's timestamp.
+    pub at: DateTime<Utc>,
 }

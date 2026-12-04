@@ -79,6 +79,11 @@ pub struct AppState {
     /// the 4-hour deadline). In-memory by design for phase 1; see
     /// `docs/jobs-await-completion-design.md`.
     pub(crate) job_episodes: Arc<crate::runs::job_episode::JobEpisodeTracker>,
+    /// DM-end reports held until the agent's sibling DMs from the same chat
+    /// end (DM-chain PR-D), then run as one combined report; released after
+    /// `HOLD_MAX_SECS` by the episode sweep. In memory only: a restart drops
+    /// holds, leaving those ends with their banner. See `runs::dm_holds`.
+    pub(crate) held_dm_ends: Arc<crate::runs::dm_holds::HeldDmEnds>,
     /// Jobs cancelled by the operator via `DELETE /jobs/{id}`. This explicit
     /// intent set is the synchronous race fence for teardown-spawned producers:
     /// they must observe cancellation even when they hold an older job snapshot
@@ -706,6 +711,7 @@ impl AppState {
             job_episodes: Arc::new(crate::runs::job_episode::JobEpisodeTracker::new(
                 std::time::Duration::from_secs(crate::runs::job_episode::EPISODE_DEADLINE_SECS),
             )),
+            held_dm_ends: Arc::new(crate::runs::dm_holds::HeldDmEnds::default()),
             operator_cancelled_jobs: Arc::new(dashmap::DashSet::new()),
             job_trigger_cancellation_gate: Arc::new(parking_lot::Mutex::new(())),
             job_completion_cancellation_gates: Arc::new(dashmap::DashMap::new()),

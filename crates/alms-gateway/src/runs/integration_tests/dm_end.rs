@@ -62,6 +62,8 @@ async fn dm_conversation_ended_trigger_creates_notification_and_marker() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: None,
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: notif_context_id.clone(),
         })
@@ -184,6 +186,8 @@ async fn drive_dm_end_on_operator_session(reason: ConversationEndReason) -> DmEn
                 reason,
                 self_notification: true,
                 source_session_id: Some(web_session_id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: web_session.context_id.clone(),
         })
@@ -542,6 +546,8 @@ async fn dm_ended_prompt_marks_the_readers_own_turns() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: Some(web_session.id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: web_session.context_id.clone(),
         })
@@ -580,12 +586,12 @@ async fn dm_ended_prompt_marks_the_readers_own_turns() {
 }
 
 /// One tool call (and optionally its result) for [`seed_dm_run`].
-type SeedCall<'a> = (&'a str, serde_json::Value, Option<serde_json::Value>);
+pub(super) type SeedCall<'a> = (&'a str, serde_json::Value, Option<serde_json::Value>);
 
 /// Record one DM run by `agent` on `dm_session`, the way `execute_run` does:
 /// a `runs` row registered to the agent, then its tool calls (`seq` from 0
 /// in the run, `from_agent` the agent's name).
-fn seed_dm_run(
+pub(super) fn seed_dm_run(
     state: &AppState,
     dm_session: SessionId,
     agent_id: AgentId,
@@ -653,6 +659,8 @@ async fn dm_ended_prompt_for(
                 reason: ConversationEndReason::Ignored,
                 self_notification: true,
                 source_session_id: Some(web_session.id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: web_session.context_id.clone(),
         })
@@ -877,6 +885,8 @@ async fn dm_ended_prompt_has_no_own_turns_note_for_a_reader_with_no_lines() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: true,
                 source_session_id: Some(web_session.id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: web_session.context_id.clone(),
         })
@@ -942,6 +952,8 @@ async fn dm_conversation_ended_with_source_session_clears_phase_but_skips_marker
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: Some(source_session_id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: source_context_id,
         })
@@ -1046,6 +1058,8 @@ async fn dm_conversation_ended_job_source_persists_webchat_marker() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: Some(job_session_id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: job_context_id,
         })
@@ -1128,6 +1142,8 @@ async fn dm_conversation_ended_source_differs_from_marker_target_persists_marker
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: Some(source_id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: source_ctx.to_string(),
         })
@@ -1211,6 +1227,8 @@ async fn dm_conversation_ended_episode_rerouted_run_persists_webchat_marker() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: Some(web_session_id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: "web".to_string(),
         })
@@ -1301,6 +1319,8 @@ async fn dm_depth_exceeded_graceful_without_agent_registry() {
                 reason: ConversationEndReason::DepthExceeded,
                 self_notification: false,
                 source_session_id: None,
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: notif_context_id.clone(),
         })
@@ -3321,6 +3341,8 @@ fn interrupted_end_trigger(bob_id: AgentId, web_session_id: SessionId) -> RunTri
             },
             self_notification: false,
             source_session_id: Some(web_session_id),
+            open_sibling_dms: Vec::new(),
+            ended_marker: None,
         },
         context_id: "web".to_string(),
     }

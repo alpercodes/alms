@@ -334,6 +334,27 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   browser test an agent sent a third agent the fix list from inside a DM, then told the
   user it could not tell whether the fix list had been sent: those calls existed only in
   the DM's tool-call records, not in the transcript.
+- DMs an agent started from the same chat for one piece of work now report to that chat
+  once, when the last of them ends. Lead, asked from the web chat, DMs Reviewer and, from
+  inside that DM, Coder. In v0.2.3 each end ran its own report on the chat as soon as it
+  happened: the Reviewer end reported while Coder was still working, so Lead told the
+  user about a half-done fix, and the Coder end's outcome arrived after Lead had already
+  answered. Now an end whose report would run on the agent's own web chat or Telegram
+  chat, while another DM it started from that chat is still open, is held: the banner
+  shows, no run starts. The last end runs one `[DM conversations ended]` report with a
+  section per conversation, oldest first, each with its transcript and the agent's
+  `Your actions there:` list, bounded to that conversation even if the pair has started a
+  new one since. The transcripts share 12,000 bytes, at least 1,500 each. The report asks
+  the agent to check the current state before stating it, and to follow up on anything a
+  peer said it would still do. A hold lasts at most 20 minutes; after that the held ends
+  are reported with a note naming the conversations still open, which report on their
+  own when they end. If the last one is cut short, it keeps its `[Error] … was cut short`
+  record and the held ends are reported on their own, saying so. Ends routed to a
+  `notifications:` or job session, ends that resume a scheduled job, and interrupted ends
+  are never held. Holds are kept in memory: a restart drops them, leaving those ends with
+  their banner and no report (`read_messages` still has the conversations). A message the
+  user sends while an end is held is answered without that conversation's transcript.
+  No stored state changes; nothing is left over from v0.2.3.
 - Deleting an agent now removes its tool-call records from the DM sessions its partners
   keep. The delete matched them by the agent's id, but they carry its name, so none were
   removed. Records left behind by agents deleted before this release stay in the

@@ -3236,3 +3236,221 @@ async fn test_new_send_clears_sweep_tombstone() {
         "duplicate end after restart must not re-fire via a stale tombstone"
     );
 }
+
+// ---------------------------------------------------------------------------
+// DM-chain PR-D: an end reports the recipient's other open DMs from the same
+// source session, and the `dm_ended` marker it wrote.
+// ---------------------------------------------------------------------------
+
+/// A chat session for `context` the bus can resolve.
+fn chat_session(bus: &MessageBus, context: &str) -> SessionId {
+    let id = SessionId::new();
+    bus.session_manager.get_or_create_shared(id, context);
+    id
+}
+
+/// The `open_sibling_dms` of an end trigger.
+fn open_siblings(trigger: &RunTrigger) -> Vec<String> {
+    match &trigger.source {
+        MessageSource::ConversationEnded {
+            open_sibling_dms, ..
+        } => open_sibling_dms.clone(),
+        other => panic!("not an end trigger: {other:?}"),
+    }
+}
+
+/// Every pending trigger addressed to `agent`, dropping the rest.
+fn triggers_for(rx: &mut mpsc::Receiver<RunTrigger>, agent: AgentId) -> Vec<RunTrigger> {
+    let mut out = Vec::new();
+    while let Ok(trigger) = rx.try_recv() {
+        if trigger.agent_id == agent {
+            out.push(trigger);
+        }
+    }
+    out
+}
+
+async fn end(bus: &MessageBus, (a, a_id): (&str, AgentId), (b, b_id): (&str, AgentId)) {
+    bus.end_conversation(a, a_id, b, b_id, ConversationEndReason::Ignored)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn end_reports_open_sibling_dms() {
+    let (bus, mut rx) = setup();
+    let [alice, bob, charlie, dave, eve] =
+        ["alice", "bob", "charlie", "dave", "eve"].map(|name| (name, AgentId::new()));
+    let web = chat_session(&bus, "web-chat-alice");
+    let other_web = chat_session(&bus, "web-chat-alice-2");
+    for (peer, source) in [(bob, web), (charlie, web), (dave, web), (eve, other_web)] {
+        bus.send(alice.0, alice.1, peer.0, peer.1, "work", Some(source))
+            .await
+            .unwrap();
+    }
+    while rx.try_recv().is_ok() {}
+
+    end(&bus, alice, bob).await;
+    let bob_trigger = rx.try_recv().expect("bob's notification");
+    assert_eq!(bob_trigger.agent_id, bob.1);
+    assert!(
+        open_siblings(&bob_trigger).is_empty(),
+        "bob has no source: no siblings"
+    );
+    let alice_trigger = rx.try_recv().expect("alice's self-notification");
+    assert_eq!(
+        open_siblings(&alice_trigger),
+        ["charlie", "dave"],
+        "DMs from another chat are not siblings"
+    );
+    // Both triggers carry the marker the end wrote.
+    let MessageSource::ConversationEnded {
+        ended_marker: Some(marker),
+        ..
+    } = &alice_trigger.source
+    else {
+        panic!("the end carries its marker: {:?}", alice_trigger.source);
+    };
+    let history = bus
+        .session_manager
+        .get_history(SessionId::deterministic_dm("alice", "bob"))
+        .unwrap();
+    let written = history.last().unwrap();
+    assert_eq!(written.id, marker.message_id);
+    assert_eq!(written.timestamp.0, marker.at);
+    assert_eq!(
+        written.metadata.as_ref().unwrap()["message_type"],
+        "dm_ended"
+    );
+    assert!(matches!(
+        &bob_trigger.source,
+        MessageSource::ConversationEnded { ended_marker: Some(m), .. } if m == marker
+    ));
+
+    end(&bus, alice, charlie).await;
+    let alice_triggers = triggers_for(&mut rx, alice.1);
+    assert_eq!(open_siblings(&alice_triggers[0]), ["dave"]);
+
+    // The last one: dave ends it, alice's peer notification sees none left.
+    end(&bus, dave, alice).await;
+    let alice_triggers = triggers_for(&mut rx, alice.1);
+    assert_eq!(alice_triggers.len(), 1);
+    assert!(open_siblings(&alice_triggers[0]).is_empty());
+}
+
+#[tokio::test]
+async fn expired_sibling_is_not_open() {
+    let (bus, mut rx) = setup();
+    let [alice, bob, charlie] = ["alice", "bob", "charlie"].map(|name| (name, AgentId::new()));
+    let web = chat_session(&bus, "web-chat-alice");
+    for peer in [bob, charlie] {
+        bus.send(alice.0, alice.1, peer.0, peer.1, "work", Some(web))
+            .await
+            .unwrap();
+    }
+    while rx.try_recv().is_ok() {}
+    // The Alice<->Charlie pair has been idle past its expiry: no end will
+    // come for it, so nothing may wait for it.
+    bus.last_activity.insert(
+        dm_context_id("alice", "charlie"),
+        ActivityStamp::already_expired(),
+    );
+
+    end(&bus, alice, bob).await;
+    let alice_triggers = triggers_for(&mut rx, alice.1);
+    assert_eq!(alice_triggers.len(), 1);
+    assert!(
+        open_siblings(&alice_triggers[0]).is_empty(),
+        "an expired pair is not an open sibling"
+    );
+}
+
+/// Each recipient's siblings are computed from its OWN source session: the
+/// peer's for the peer notification, the ender's for its self-notification.
+#[tokio::test]
+async fn peer_trigger_siblings_use_peer_origin() {
+    let [alice, bob, charlie, dave] =
+        ["alice", "bob", "charlie", "dave"].map(|name| (name, AgentId::new()));
+
+    // Bob starts DMs with Alice and Charlie from his chat; Alice replies
+    // from no source and has her own DM with Dave from her chat.
+    let (bus, mut rx) = setup();
+    let alice_web = chat_session(&bus, "web-chat-alice");
+    let bob_web = chat_session(&bus, "web-chat-bob");
+    bus.send(bob.0, bob.1, alice.0, alice.1, "hi", Some(bob_web))
+        .await
+        .unwrap();
+    bus.send(bob.0, bob.1, charlie.0, charlie.1, "hi", Some(bob_web))
+        .await
+        .unwrap();
+    bus.send(alice.0, alice.1, bob.0, bob.1, "hello", None)
+        .await
+        .unwrap();
+    bus.send(alice.0, alice.1, dave.0, dave.1, "hi", Some(alice_web))
+        .await
+        .unwrap();
+    while rx.try_recv().is_ok() {}
+
+    // Alice ends the DM Bob started.
+    end(&bus, alice, bob).await;
+    let mut bob_triggers = Vec::new();
+    let mut alice_triggers = Vec::new();
+    while let Ok(trigger) = rx.try_recv() {
+        if trigger.agent_id == bob.1 {
+            bob_triggers.push(trigger);
+        } else if trigger.agent_id == alice.1 {
+            alice_triggers.push(trigger);
+        }
+    }
+    assert_eq!(bob_triggers.len(), 1);
+    assert_eq!(bob_triggers[0].session_id, bob_web);
+    assert_eq!(
+        open_siblings(&bob_triggers[0]),
+        ["charlie"],
+        "bob's DMs from his chat, not alice's"
+    );
+    // Alice had no source in that pair, so her self-notification reports
+    // no siblings although she has Dave open from her chat.
+    assert_eq!(alice_triggers.len(), 1);
+    assert!(alice_triggers[0].context_id.starts_with("notifications:"));
+    assert!(open_siblings(&alice_triggers[0]).is_empty());
+}
+
+/// Two sibling DMs ending at the same time: at most one of the ends sees the
+/// other open, and when one does, its trigger is emitted before the other's
+/// -- so the gateway always holds before it releases, and never holds an end
+/// whose release already went by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_last_ends_never_both_see_siblings() {
+    for _ in 0..200 {
+        let (bus, mut rx) = setup();
+        let [alice, bob, charlie] = ["alice", "bob", "charlie"].map(|name| (name, AgentId::new()));
+        let web = chat_session(&bus, "web-chat-alice");
+        for peer in [bob, charlie] {
+            bus.send(alice.0, alice.1, peer.0, peer.1, "work", Some(web))
+                .await
+                .unwrap();
+        }
+        while rx.try_recv().is_ok() {}
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let spawn_end = |peer: (&'static str, AgentId)| {
+            let (bus, barrier) = (Arc::clone(&bus), Arc::clone(&barrier));
+            tokio::spawn(async move {
+                barrier.wait().await;
+                end(&bus, alice, peer).await;
+            })
+        };
+        let (first, second) = (spawn_end(bob), spawn_end(charlie));
+        first.await.unwrap();
+        second.await.unwrap();
+
+        let alice_triggers = triggers_for(&mut rx, alice.1);
+        assert_eq!(alice_triggers.len(), 2);
+        let siblings: Vec<Vec<String>> = alice_triggers.iter().map(open_siblings).collect();
+        assert!(
+            siblings[1].is_empty(),
+            "the later trigger never sees the earlier end open: {siblings:?}"
+        );
+    }
+}
