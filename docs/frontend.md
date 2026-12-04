@@ -38,14 +38,18 @@ collapsible behavior have focused regression coverage.
 
 ### Dev-tooling overrides
 
-`package.json` forces `minimatch` to 11.0.1 (#199, 2026-11), outside the `^10`
-ranges declared by `eslint`, `@eslint/config-array` and
-`@typescript-eslint/typescript-estree`. It clears GHSA-g3hv-75wg-m249, which has
-no 10.x fix, and no release of the three accepts 11. Compatibility was checked
-against `eslint` 10.7.0, `@eslint/config-array` 0.23.5 and `typescript-eslint`
+`package.json` forces `minimatch` to 11.0.8, outside the `^10` ranges declared
+by `eslint` 10.7.0 (`^10.2.4`) and `@typescript-eslint/typescript-estree`
+8.63.0 (`^10.2.2`). The override came in at 11.0.1 (#199, 2026-11) to clear
+GHSA-g3hv-75wg-m249, which has no 10.x fix. It moved to 11.0.8 (2026-12) for
+GHSA-cf2h-pxjq-68xw (high; 11.0.0-11.0.6, a regression the 11.0.1 override
+itself brought in) and GHSA-c859-jr93-m5j4 (moderate; 7.4.0-11.0.7); 11.0.8 is
+the smallest release that clears both. `@eslint/config-array` 0.23.7 now
+declares `^11.0.5` and no longer needs the override. Compatibility was checked
+against `eslint` 10.7.0, `@eslint/config-array` 0.23.7 and `typescript-eslint`
 8.63.0, so re-check their `minimatch` use when bumping them: npm applies the
-override silently and `npm ls` still exits 0. Remove it once all three accept a
-patched `minimatch`.
+override silently and `npm ls` still exits 0. Remove it once `eslint` and
+`typescript-eslint` accept a patched `minimatch`.
 
 ## Runtime dependency baseline
 
@@ -58,7 +62,7 @@ decision, not a drift — record the reasoning here when you do.
 | `@preact/signals` | 2.9.3 | State primitive. See the 2.x note below. |
 | `htm` | 3.1.1 | Tagged-template JSX alternative; no build step for legacy screens. |
 | `marked` | 18.0.6 | Markdown for assistant message bodies. See the 15 -> 18 note below. |
-| `dompurify` | 3.4.17 | Sanitizes `marked` output. Minor bumps only; security-relevant, keep current. Moved 3.4.12 -> 3.4.14 for GHSA-55q2-fjhq-7xh7 (#1250), then 3.4.14 -> 3.4.16 for GHSA-p98j-92pf-mc4p, then 3.4.16 -> 3.4.17 for GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr and GHSA-c6gr-qvv4-5v3f — see the notes below. |
+| `dompurify` | 3.5.0 | Sanitizes `marked` output. Minor bumps only; security-relevant, keep current. Moved 3.4.12 -> 3.4.14 for GHSA-55q2-fjhq-7xh7 (#1250), then 3.4.14 -> 3.4.16 for GHSA-p98j-92pf-mc4p, then 3.4.16 -> 3.4.17 for GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr and GHSA-c6gr-qvv4-5v3f, then 3.4.17 -> 3.5.0 for GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j — see the notes below. |
 | `zod` | 4.6.6 | Schemas for the validated contract boundary. Moved 4.4.3 -> 4.6.6 for GHSA-mrhx-c7xc-m3w5 — see the note below. |
 
 ### Why `marked` is on 18.x rather than the 15.0.4 the CDN importmap pinned
@@ -259,6 +263,41 @@ forms inside `<svg>` and `<math>`. All 42 are byte-identical across 3.4.16 and
 3.4.17. So are the 21 non-form cases under jsdom. The `IN_PLACE`, shadow-root
 and `isValidAttribute()` changes apply only to DOM-node input or to an API we
 don't call. The pins in `frontend/markdown-rendering.test.ts` stand unchanged.
+
+### Why `dompurify` moved 3.4.17 -> 3.5.0
+
+`npm audit` flagged two advisories against 3.4.17:
+
+- GHSA-qm7q-q8h9-jg8q (moderate, CVSS 6.1; `< 3.4.18`) and GHSA-hrxw-jjj6-2g2j
+  (high; `< 3.5.0`). With `SAFE_FOR_TEMPLATES: true`, a nested `<form>` or an
+  orphaned end tag lets a template expression reassemble when the sanitized
+  output is parsed again.
+
+**We are not exposed to either.** Both need `SAFE_FOR_TEMPLATES`, and
+`static/ui/deps.js` still calls `DOMPurify.sanitize(raw)` on a string with no
+config object. v0.2.3 loads 3.2.4 from esm.sh with the same call, in range for
+both and not exposed to either. 3.5.0 is the smallest release that clears both;
+3.5.1 (2026-12-02) was a few days old when this was taken and adds nothing on
+our path.
+
+**One output change, fail-closed.** The 3.4.18 and 3.5.0 notes list behaviour
+changes, and `purify.ts` was largely rewritten, so the differential was rerun:
+58 cases of the `renderMarkdown()` pipeline (same `marked` options, same hook),
+in jsdom and in headless Chromium where `<form>` named-property clobbering is
+live, against the npm builds of both versions. It covered ordinary GFM; links
+with `javascript:`, `data:`, `matrix:` and `xmpp:`; `onerror` / `<script>`;
+`<style>`, `<textarea>`, `<title>`, `<xmp>` and `<plaintext>`; attribute
+breakouts (`-->`, `</script>`, `</title>`, `]]>`); comments; SVG and MathML
+mutation-XSS shapes; SMIL `attributeName`; `<template>`; custom elements and
+`is=`; `<form>` controls named after every clobberable getter, including one
+joined with `form="…"`; `<body>` / `<html>` wrappers; and `<selectedcontent>`.
+57 are byte-identical in both environments. The one change: 3.4.18 removed
+`part`, `inputmode`, `exportparts` and `enterkeyhint` from the SVG tag
+allow-list, so inside an `<svg>` they are now dropped and their text kept. It
+is pinned in `frontend/markdown-rendering.test.ts`. The rest of the upstream
+changes (`SAFE_FOR_TEMPLATES`, `IN_PLACE`, `CUSTOM_ELEMENT_HANDLING`, hook and
+config re-entry, `WHOLE_DOCUMENT`, DOM-node input, `RETURN_DOM` types) apply to
+configuration or input we don't use.
 
 ### Why `zod` moved 4.4.3 -> 4.6.6
 
