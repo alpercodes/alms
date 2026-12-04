@@ -31,6 +31,7 @@ mod dm_end;
 mod job_episodes;
 mod job_queue_visibility;
 mod key_revocation;
+mod nested_dm;
 mod notifications;
 mod queue;
 mod read_api;

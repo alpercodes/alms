@@ -135,6 +135,41 @@ impl MessageBus {
         self.source_sessions.retain(|(ctx, _), _| ctx != dm_context);
     }
 
+    /// The source session to record for `sender_name` in `dm_context` when it
+    /// sends from `sender_session`, or `None` to record nothing.
+    ///
+    /// A `dm:` session is never a source: a send from inside another DM
+    /// inherits that DM's recorded origin for the sender, unless the origin
+    /// is absent or a job session. Internal sessions (notification, subagent,
+    /// episodic) are never sources. See the call site in `MessageBus::send`.
+    fn source_for_send(
+        &self,
+        sender_session: SessionId,
+        dm_context: &str,
+        sender_name: &str,
+    ) -> Option<SessionId> {
+        let context_id = self.session_manager.get(sender_session).ok()?.context_id;
+        match alms_core::classify_session_type(&context_id) {
+            "notification" | "subagent" | "episodic" => None,
+            "dm" => {
+                if context_id == dm_context {
+                    return None;
+                }
+                // Copy the value out so no map guard is held past this line.
+                let origin = self
+                    .source_sessions
+                    .get(&(context_id, sender_name.to_string()))
+                    .map(|entry| *entry.value())?;
+                let origin_context = self.session_manager.get(origin).ok()?.context_id;
+                match alms_core::classify_session_type(&origin_context) {
+                    "chat" | "telegram" => Some(origin),
+                    _ => None,
+                }
+            }
+            _ => Some(sender_session),
+        }
+    }
+
     /// Sweep expired pair state while honoring the same transaction boundary
     /// as send/end. Snapshotting keys first avoids holding a DashMap shard
     /// guard across an await.
@@ -335,46 +370,48 @@ impl MessageSender for MessageBus {
         // not overwrite the original source. We use `or_insert` to preserve
         // the first entry.
         //
-        // IMPORTANT: Record a source session unless it is (a) an internal
-        // non-conversational session (notification, subagent, episodic),
-        // or (b) the *same* DM session that this send creates — a DM session
-        // cannot be its own source.  Other DM sessions ARE valid sources
-        // (cross-DM scenario: Alice is in DM-with-Bob and sends to Charlie;
-        // the DM-with-Bob session is Alice's source for the Alice→Charlie DM).
-        // See #656 (original same-DM guard) and #680 (whitelist overcorrection).
+        // What is recorded depends on the sender's current session:
         //
-        // Job sessions (`job_*`) ARE valid sources as of #1198: a scheduled
-        // job's agent sends DMs from its job session, and the job-episode
-        // model needs the `ConversationEnded` trigger to (a) exist for the
-        // job agent even when IT ends the conversation (the sender
-        // self-notification in `end_conversation` fires only when a source
-        // session is recorded), and (b) route back to the job session so the
-        // agent resumes with its full job context instead of on the invisible
-        // `notifications:{agent}` session. See
-        // docs/jobs-await-completion-design.md § D3.
-        if let Some(sid) = sender_session_id {
-            let is_valid_source = self
-                .session_manager
-                .get(sid)
-                .ok()
-                .map(|s| {
-                    let session_type = alms_core::classify_session_type(&s.context_id);
-                    // Reject internal/non-conversational session types.
-                    let not_internal =
-                        !matches!(session_type, "notification" | "subagent" | "episodic");
-                    // Reject the same DM session — it cannot be its own source.
-                    let not_same_dm = s.context_id != dm_context;
-                    not_internal && not_same_dm
-                })
-                .unwrap_or(false);
-            if is_valid_source {
-                let key = (dm_context.clone(), sender_name.to_string());
-                // or_insert preserves the first entry. This matters when an
-                // agent's initial send_message is from a web-chat session, but
-                // follow-up messages come from DM-triggered runs. We want to
-                // keep the web-chat.
-                self.source_sessions.entry(key).or_insert(sid);
-            }
+        // - An internal non-conversational session (notification, subagent,
+        //   episodic) is never a source: nothing is recorded, and the end
+        //   notification routes to `notifications:{name}`.
+        //
+        // - A `dm:` session is never a source either. A run cannot start on
+        //   one for a single agent: the shared DM session is keyed
+        //   `(nil, ctx)`, so `execute_run`'s `get_or_create_with_id` refuses
+        //   it ("already registered for another context"), and even if it
+        //   did start, its input would land in the transcript the peer
+        //   reads. Instead a send from inside another DM INHERITS that DM's
+        //   recorded origin for the sender: Lead DMs Reviewer from its web
+        //   chat, then from inside that DM messages Coder -- the Coder DM's
+        //   source for Lead is the web chat, so its end reaches the user.
+        //   When the outer DM has no recorded origin for the sender (the
+        //   peer started it, or it came from an internal session) or that
+        //   origin is a job session, nothing is recorded. Job origins are
+        //   not carried: the nested DM is not in the job episode's pending
+        //   DMs, so a continuation routed to the job session would resolve
+        //   nothing. See #656 / #680 (the earlier same-DM / cross-DM rules
+        //   this replaces) and docs/dm-run-lifecycle.md.
+        //
+        // - Any other session (web chat, Telegram, and since #1198 a job
+        //   session `job_*`) is recorded as-is. A scheduled job's agent sends
+        //   DMs from its job session, and the job-episode model needs the
+        //   `ConversationEnded` trigger to (a) exist for the job agent even
+        //   when IT ends the conversation (the sender self-notification in
+        //   `end_conversation` fires only when a source session is
+        //   recorded), and (b) route back to the job session so the agent
+        //   resumes with its full job context instead of on the invisible
+        //   `notifications:{agent}` session. See
+        //   docs/jobs-await-completion-design.md § D3.
+        if let Some(source) =
+            sender_session_id.and_then(|sid| self.source_for_send(sid, &dm_context, sender_name))
+        {
+            let key = (dm_context.clone(), sender_name.to_string());
+            // or_insert preserves the first entry. This matters when an
+            // agent's initial send_message is from a web-chat session, but
+            // follow-up messages come from DM-triggered runs. We want to
+            // keep the web-chat.
+            self.source_sessions.entry(key).or_insert(source);
         }
 
         // --- Shared DM session ---

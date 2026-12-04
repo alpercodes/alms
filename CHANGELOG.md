@@ -276,6 +276,19 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   retry. `read_session`, `list_my_sessions` and the `summary_status` event now see a DM's
   summary 15-60 seconds after the runs it covers. Chat, Telegram and job sessions still
   summarise every run.
+- The end of a DM started from inside another DM now reaches the chat the chain started
+  from. Lead, asked from the web chat, DMs Reviewer, and from inside that DM messages
+  Coder. When the Coder DM ended, its report run used to be started on the Lead–Reviewer
+  DM session, where it failed straight away (`Session … is already registered for another
+  context`), so the web chat got only the banner and the outcome never reached the user.
+  A DM session is now never recorded as where a DM came from: a DM sent from inside
+  another one takes that DM's origin, the web chat here, and keeps it after the outer DM
+  ends. When the outer DM has no origin for the sender (the peer started it) or the
+  origin is a scheduled job's session, nothing is recorded, and the end goes to the
+  agent's `notifications:` session as for any DM it did not start. Leftover state: those
+  failed report runs stay in the `runs` table against the DM sessions; nothing migrates
+  or removes them. Origins recorded before the upgrade are in memory only and are gone
+  after the restart.
 - Two spellings of one subagent name now resolve to a single subagent, and agent names may
   contain capital letters (resolved case-insensitively).
 - An interrupted DM end is recorded rather than left invisible to the agent, and the turn
