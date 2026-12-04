@@ -413,6 +413,10 @@ fn test_dm_addendum_says_recipient_sees_only_the_dm_and_checks_before_shared_sta
         addendum.contains("You see only what \"alice\" wrote here"),
         "DM addendum should say the recipient sees only the DM. Got: {addendum}"
     );
+    assert!(
+        addendum.contains("not their conversation with the user"),
+        "DM addendum should say what the recipient does not see. Got: {addendum}"
+    );
     for action in ["committing", "staging", "pushing", "deleting files"] {
         assert!(
             addendum.contains(action),

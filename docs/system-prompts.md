@@ -84,9 +84,8 @@ prompt with workspace prefix, if the context is a DM session. Additionally,
 tool-loop system prompt rebuild, so the agent retains DM awareness across
 tool-call iterations (see #346).
 
-The addendum is all the recipient learns about the sender's situation: it sees
-only the DM session, not the sender's chat with the user, its other DMs or any
-brief it was given. So the addendum says that and asks for a check before
+The recipient sees only the DM session -- not the sender's chat with the user,
+its other DMs or any brief it was given. So the addendum says that and asks for a check before
 hard-to-undo or shared-state actions, and the sender's side of the contract
 lives in the `send_message` tool description (`crates/alms-tools/src/send_message.rs`),
 which asks for self-contained messages that repeat the task and every user

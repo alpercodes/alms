@@ -41,8 +41,8 @@ impl Tool for IgnoreMessageTool {
     fn description(&self) -> &str {
         "Decline to respond to this message. Only usable in DM sessions. \
          Use when you have nothing meaningful to add to the conversation. \
-         The run ends early -- no response is sent or broadcast. Ending \
-         means neither of you is invoked in this conversation again; \
+         Calling it ends the conversation: your run ends early and no reply \
+         is sent, neither of you is invoked in this conversation again, and \
          anything either of you said you would still do will not happen \
          unless a new conversation is started."
     }
