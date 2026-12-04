@@ -12,7 +12,7 @@ files (`personality.md`, `goals.md`, `memories.md`, `user.md`).
 | `initial.md` | Base system prompt for all top-level agents. Sets the agent's default behavior and mentions the `alms --help` CLI discovery hint. | `AgentConfig::default()` in `crates/alms-runtime/src/agent/types.rs` |
 | `tool_loop.md` | Continuation prompt appended to the system message after tool results. Tells the LLM to analyze results and decide whether to use more tools or respond. | `SystemPrompts::default()` in `crates/alms-runtime/src/agent/types.rs` |
 | `bootstrap.md` | First-time agent onboarding prompt. Replaces the initial prompt on human-started runs when `personality.md` does not exist. Guides the agent through an interview to populate workspace files. | `AgentWorkspace::bootstrap_prompt()` in `crates/alms-runtime/src/workspace.rs` |
-| `dm_recipient.md` | Template appended to the system prompt when the agent receives a direct message. Explains the implicit-reply contract (#1154): the final message text is delivered to the peer automatically. Contains a `{peer}` placeholder replaced at runtime with the sender's name. | `build_context_with_budget()` in `crates/alms-runtime/src/agent/context.rs` |
+| `dm_recipient.md` | Template appended to the system prompt when the agent receives a direct message. Explains the implicit-reply contract (#1154): the final message text is delivered to the peer automatically. Also says the recipient sees only what the peer wrote in the DM, and to check that a hard-to-undo or shared-state action (committing, staging, pushing, deleting files) was asked for. Contains a `{peer}` placeholder replaced at runtime with the sender's name. | `build_context_with_budget()` in `crates/alms-runtime/src/agent/context.rs` |
 | `subagent.md` | Default system prompt for ephemeral (unnamed) subagents spawned via `invoke_agent`. | `DEFAULT_SUBAGENT_PROMPT` constant in `crates/alms-coordinator/src/lib.rs` |
 | `summarizer.md` | System prompt for the sliding-summary LLM call that compresses old conversation history into a rolling summary. | `maybe_summarize()` in `crates/alms-runtime/src/agent/context.rs` |
 | `session_summarizer.md` | System prompt for the episodic memory LLM call that generates cross-session summaries after each run (on a DM session, once per burst of runs, the turns rendered in order as message/reply pairs, first and newest kept when a batch is long). Focus on *what was accomplished*, not how. 1-3 sentences, past tense. | `generate_llm()` in `crates/alms-runtime/src/episodic.rs` |
@@ -83,6 +83,13 @@ prompt with workspace prefix, if the context is a DM session. Additionally,
 `agent_loop()` in `agent/loop_impl.rs` re-injects the addendum via the `dm_addendum()` helper on every
 tool-loop system prompt rebuild, so the agent retains DM awareness across
 tool-call iterations (see #346).
+
+The recipient sees only the DM session -- not the sender's chat with the user,
+its other DMs or any brief it was given. So the addendum says that and asks for a check before
+hard-to-undo or shared-state actions, and the sender's side of the contract
+lives in the `send_message` tool description (`crates/alms-tools/src/send_message.rs`),
+which asks for self-contained messages that repeat the task and every user
+constraint.
 
 ### `subagent.md` -- Ephemeral Subagents
 

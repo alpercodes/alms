@@ -313,6 +313,17 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   shared summary is built only from the DM messages both agents see, so a peer's tool
   output can no longer reach an agent through it. The compacting agent's own tool history
   in the compressed range is not kept in the summary either.
+- A DM recipient sees only the messages in that DM, not the sender's chat with the user,
+  its other DMs or the briefs it was given. The `send_message` description and its
+  `message` parameter now say so and ask for self-contained messages that repeat the task,
+  the relevant files and every constraint that applies (a user's "do not commit", for
+  example). The DM recipient's system prompt addendum says it sees only what the peer
+  wrote there, and asks it to check that committing, staging, pushing or deleting files
+  was asked for before doing it. The `ignore_message` description says that ending a DM
+  means neither agent is invoked in it again, so anything either said it would still do
+  won't happen unless a new conversation is started. In the run that prompted this, the
+  user had told the sender "do not commit"; the sender passed that on in an `invoke_agent`
+  brief but left it out of the DM it sent, and the recipient ran `git add -A`.
 - Agent-to-agent tool descriptions now state which relationship each tool creates and no
   longer teach agents to poll.
 - Subagent sessions are filed under the agent that ran them, with session-keyed cancel
