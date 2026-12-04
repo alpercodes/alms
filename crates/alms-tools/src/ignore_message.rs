@@ -41,7 +41,10 @@ impl Tool for IgnoreMessageTool {
     fn description(&self) -> &str {
         "Decline to respond to this message. Only usable in DM sessions. \
          Use when you have nothing meaningful to add to the conversation. \
-         The run ends early -- no response is sent or broadcast."
+         Calling it ends the conversation: your run ends early and no reply \
+         is sent, neither of you is invoked in this conversation again, and \
+         anything either of you said you would still do will not happen \
+         unless a new conversation is started."
     }
 
     fn parameters(&self) -> Value {
@@ -157,6 +160,22 @@ mod tests {
         assert!(schema["properties"]["reason"].is_object());
         // reason is optional -- no required field
         assert!(schema.get("required").is_none());
+    }
+
+    /// Ending a DM closes it for both sides: promises made in it ("I'll
+    /// re-review") do not happen on their own, and the description says so.
+    #[test]
+    fn test_description_says_ending_drops_pending_promises() {
+        let tool = make_dm_tool();
+        let desc = tool.description();
+        assert!(
+            desc.contains("neither of you is invoked in this conversation again"),
+            "description should say nobody is invoked again. Got: {desc}"
+        );
+        assert!(
+            desc.contains("will not happen unless a new conversation is started"),
+            "description should say pending promises lapse. Got: {desc}"
+        );
     }
 
     #[test]

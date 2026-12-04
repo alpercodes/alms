@@ -46,14 +46,18 @@
 //!
 //! **Which session that is, is not "the one you called this from".** The bus
 //! routes an end notification to the recorded *source session* for the pair,
-//! and two rules make that diverge from `sender_session_id`: the entry is
+//! and three rules make that diverge from `sender_session_id`: the entry is
 //! stored with `or_insert`, so the FIRST session an agent messaged this peer
-//! from wins and later sends from elsewhere do not move it; and
-//! `is_valid_source` rejects internal contexts (`notification` / `subagent` /
-//! `episodic`, and the DM session itself), so a send made from one of those
-//! records no source at all and the end routes to `notifications:{name}`.
+//! from wins and later sends from elsewhere do not move it; internal
+//! contexts (`notification` / `subagent` / `episodic`) are never sources, so
+//! a send made from one of those records no source at all and the end routes
+//! to `notifications:{name}` (or, when the agent ends it and the peer has no
+//! source either, to no run at all); and a `dm:` session is never a source
+//! either: a send from inside another DM inherits that DM's recorded origin
+//! (the web chat the chain started from), or records nothing when it has
+//! none or the origin is a job session (`MessageBus::source_for_send`).
 //! The agent-facing strings therefore say "a later turn" and name no session
-//! -- a locative would be wrong at both of those edges.
+//! -- a locative would be wrong at any of those edges.
 //!
 //! `kind: "error"` is the one marker
 //! shape `session_msg_to_llm` rewrites into a surviving `[Error] ...` user
@@ -231,7 +235,12 @@ impl Tool for SendMessageTool {
          a review, sharing an update, requesting help. For a subordinate task \
          whose result you need inline, use invoke_agent. Do NOT use this to \
          reply to an agent you are already in a direct conversation with -- \
-         your final reply text is delivered to them automatically."
+         your final reply text is delivered to them automatically. The \
+         recipient sees only the messages in your DM with them -- not your \
+         conversation with the user, your other DMs, or briefs you were \
+         given. Make each message self-contained: the task, the relevant \
+         files, and every constraint that applies (e.g. the user's 'do not \
+         commit'), even if you stated it elsewhere before."
     }
 
     fn parameters(&self) -> Value {
@@ -244,7 +253,7 @@ impl Tool for SendMessageTool {
                 },
                 "message": {
                     "type": "string",
-                    "description": "The message to send"
+                    "description": "The full message. The recipient sees nothing else of your context; include the task and any user constraints."
                 }
             },
             "required": ["to", "message"]
@@ -451,6 +460,39 @@ mod tests {
         let required = schema["required"].as_array().unwrap();
         assert!(required.iter().any(|v| v == "to"));
         assert!(required.iter().any(|v| v == "message"));
+    }
+
+    /// The recipient of a DM sees only that DM session, so the description
+    /// and the `message` parameter both ask for self-contained messages that
+    /// repeat the task and any user constraints.
+    #[test]
+    fn test_description_asks_for_self_contained_messages() {
+        let tool = make_tool();
+        let desc = tool.description();
+        assert!(
+            desc.contains("The recipient sees only the messages in your DM with them"),
+            "description should say what the recipient sees. Got: {desc}"
+        );
+        assert!(
+            desc.contains("Make each message self-contained"),
+            "description should ask for self-contained messages. Got: {desc}"
+        );
+        assert!(
+            desc.contains("every constraint that applies"),
+            "description should ask to repeat constraints. Got: {desc}"
+        );
+        let schema = tool.parameters();
+        let msg_desc = schema["properties"]["message"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            msg_desc.contains("sees nothing else of your context"),
+            "message param should say the recipient sees nothing else. Got: {msg_desc}"
+        );
+        assert!(
+            msg_desc.contains("any user constraints"),
+            "message param should ask for user constraints. Got: {msg_desc}"
+        );
     }
 
     // ---- DM-peer fold tests (#1154 implicit replies) ----
