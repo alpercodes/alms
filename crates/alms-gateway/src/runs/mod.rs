@@ -8,12 +8,14 @@
 //! - `lifecycle` — run creation, execution, completion
 //! - `read_api` — read/query HTTP handlers and presentation models
 //! - `dm_lifecycle` — consolidated DM post-run lifecycle (ignore_message detection, conversation end)
+//! - `dm_own_actions` — the reader's own DM tool calls, listed in the DM-ended prompt
 //! - `streaming` — SSE event streaming (per-run and per-session)
 //! - `notifications` — DM notification routing, scheduler integration, trigger loops
 //! - `summary_debounce` — one episodic summary per DM burst instead of per bounce
 //! - [`tools`] — runtime event forwarding bridge
 
 pub(crate) mod dm_lifecycle;
+pub(crate) mod dm_own_actions;
 #[cfg(test)]
 mod integration_tests;
 pub(crate) mod job_episode;
@@ -1221,6 +1223,7 @@ mod tests {
             "alice",
             ConversationEndReason::Ignored,
             None,
+            None,
             false,
             None,
         );
@@ -1248,6 +1251,7 @@ mod tests {
             "bob",
             ConversationEndReason::DepthExceeded,
             None,
+            None,
             false,
             None,
         );
@@ -1271,8 +1275,14 @@ mod tests {
 
     #[test]
     fn test_dm_ended_notification_is_not_empty() {
-        let msg =
-            format_dm_ended_notification("x", ConversationEndReason::Ignored, None, false, None);
+        let msg = format_dm_ended_notification(
+            "x",
+            ConversationEndReason::Ignored,
+            None,
+            None,
+            false,
+            None,
+        );
         assert!(
             msg.len() > 50,
             "notification should be a substantive message, not a stub"
@@ -1286,6 +1296,7 @@ mod tests {
             "alice",
             ConversationEndReason::Ignored,
             Some(history),
+            None,
             false,
             None,
         );
@@ -1294,7 +1305,7 @@ mod tests {
             "notification should start with the DM ended prefix"
         );
         assert!(
-            !msg.contains("{own_turns_note}") && !msg.contains("are yours"),
+            !msg.contains("{own_turns_note}") && !msg.contains("Lines marked"),
             "an unknown reader gets no own-turns note and no stray placeholder; got: {msg}"
         );
         assert!(
@@ -1312,6 +1323,10 @@ mod tests {
         assert!(
             !msg.contains("read_messages"),
             "notification with history should NOT suggest read_messages"
+        );
+        assert!(
+            !msg.contains("{own_actions}") && !msg.contains("Your actions there"),
+            "no actions block when there are none; got: {msg}"
         );
     }
 
@@ -1335,12 +1350,14 @@ mod tests {
             dm("Buddy", "Octopuses have three hearts."),
             dm("Tester", "And nine brains, right?"),
         ];
-        let history = format_dm_conversation_history(&messages, Some("Tester"));
+        let history =
+            format_dm_conversation_history(&messages, Some("Tester"), DM_HISTORY_MAX_CHARS);
         assert!(history.has_reader_lines);
         let msg = format_dm_ended_notification(
             "Buddy",
             ConversationEndReason::Ignored,
             Some(&history.text),
+            None,
             true,
             Some("Tester"),
         );
@@ -1359,13 +1376,86 @@ mod tests {
             "the peer keeps its name; got: {msg}"
         );
         assert!(
-            msg.contains("Lines marked \"You (Tester)\" are yours")
-                && msg.contains("separate DM runs outside this session"),
-            "the prompt explains the label and where those turns came from; got: {msg}"
+            msg.contains(
+                "Lines marked \"You (Tester)\" are messages you sent in that conversation"
+            ) && msg.contains("Rely on it as your own record."),
+            "the prompt explains the label and that the turns are the reader's own; got: {msg}"
+        );
+        assert!(
+            msg.contains("read_messages(from: \"Buddy\")"),
+            "the note points at the full conversation with the peer; got: {msg}"
         );
         assert!(
             !msg.contains('{'),
             "no placeholder is left unfilled; got: {msg}"
+        );
+    }
+
+    /// The old note told the reader its turns were written "outside this
+    /// session" and "may not appear" in it, which invited "I don't remember
+    /// sending that". The note now says the work is the reader's own record.
+    #[test]
+    fn own_turns_note_drops_outside_this_session_wording() {
+        let msg = format_dm_ended_notification(
+            "Reviewer",
+            ConversationEndReason::Ignored,
+            Some("[10:00] You (Lead): please review"),
+            Some("Your actions there:\n[10:01] ended the conversation"),
+            true,
+            Some("Lead"),
+        );
+        for stale in ["outside this session", "may not appear", "separate DM runs"] {
+            assert!(!msg.contains(stale), "{stale:?} is gone; got: {msg}");
+        }
+        assert!(
+            msg.contains("\"Your actions there\" lists tool calls you made in it"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("this chat's history does not contain it"),
+            "{msg}"
+        );
+    }
+
+    /// The reader's own actions follow the transcript, and the own-turns
+    /// note comes with them even when no transcript line is the reader's
+    /// (the caller passes the reader's name for either).
+    #[test]
+    fn dm_ended_notification_carries_own_actions_after_the_transcript() {
+        let actions = "Your actions there:\n[10:02] sent to \"Coder\": \"fix list\"";
+        let msg = format_dm_ended_notification(
+            "Reviewer",
+            ConversationEndReason::Ignored,
+            Some("[10:00] Reviewer: three issues"),
+            Some(actions),
+            true,
+            Some("Lead"),
+        );
+        let transcript_at = msg.find("[10:00] Reviewer: three issues").unwrap();
+        let actions_at = msg.find(actions).unwrap_or_else(|| panic!("{msg}"));
+        assert!(transcript_at < actions_at, "{msg}");
+        assert!(
+            msg.contains("Lines marked \"You (Lead)\""),
+            "the note explains the actions are the reader's own; got: {msg}"
+        );
+        assert!(
+            msg.trim_end()
+                .ends_with("report results, update your goals/memories, or take other action."),
+            "{msg}"
+        );
+
+        // An empty block is the same as none.
+        let empty = format_dm_ended_notification(
+            "Reviewer",
+            ConversationEndReason::Ignored,
+            Some("[10:00] Reviewer: hi"),
+            Some(""),
+            false,
+            None,
+        );
+        assert!(
+            empty.contains("[10:00] Reviewer: hi\n\nDecide what to do next"),
+            "{empty}"
         );
     }
 
@@ -1375,7 +1465,8 @@ mod tests {
     /// before the transcript in the template and here carries `{history}`.
     #[test]
     fn test_dm_ended_notification_does_not_expand_placeholders_in_history() {
-        let history = "[10:00] Buddy: literally {own_turns_note} {reason} {history} {self_name}";
+        let history = "[10:00] Buddy: literally {own_turns_note} {reason} {history} {self_name} \
+                       {own_actions} {peer}";
         let msg = format_dm_ended_notification(
             "Buddy",
             ConversationEndReason::Errored {
@@ -1383,12 +1474,19 @@ mod tests {
                 interrupted: false,
             },
             Some(history),
+            Some("Your actions there:\n[10:01] ran: echo {history} {own_actions}"),
             false,
             Some("Tester"),
         );
         assert!(
-            msg.contains("literally {own_turns_note} {reason} {history} {self_name}"),
+            msg.contains(
+                "literally {own_turns_note} {reason} {history} {self_name} {own_actions} {peer}"
+            ),
             "peer-written text is not a template; got: {msg}"
+        );
+        assert!(
+            msg.contains("ran: echo {history} {own_actions}"),
+            "the actions block is not a template either; got: {msg}"
         );
         assert!(
             msg.contains("provider said {history} and {own_turns_note}"),
@@ -1406,16 +1504,18 @@ mod tests {
                 interrupted: false,
             },
             None,
+            None,
             false,
             None,
         );
         assert!(no_history.contains("odd {from} text"), "{no_history}");
     }
 
-    /// The note talks about "your replies", so it goes in only when a line
-    /// is actually marked as the reader's: not for a reader that ended the
-    /// DM without ever replying, and not when truncation dropped its only
-    /// line.
+    /// The note talks about the reader's own lines, so `has_reader_lines`
+    /// (one of the two things that let it in, with an actions list) is set
+    /// only when a line is actually marked as the reader's: not for a reader
+    /// that ended the DM without ever replying, and not when truncation
+    /// dropped its only line.
     #[test]
     fn test_dm_ended_own_turns_note_needs_a_marked_line() {
         use alms_session::{Content, Message, Role};
@@ -1429,11 +1529,14 @@ mod tests {
         };
 
         let only_peer = vec![dm("Buddy", "hello?".into())];
-        assert!(!format_dm_conversation_history(&only_peer, Some("Tester")).has_reader_lines);
+        assert!(
+            !format_dm_conversation_history(&only_peer, Some("Tester"), DM_HISTORY_MAX_CHARS)
+                .has_reader_lines
+        );
 
         let mut cut = vec![dm("Tester", "my only line".into())];
         cut.extend((0..200).map(|i| dm("Buddy", format!("peer line {i} {}", "x".repeat(40)))));
-        let transcript = format_dm_conversation_history(&cut, Some("Tester"));
+        let transcript = format_dm_conversation_history(&cut, Some("Tester"), DM_HISTORY_MAX_CHARS);
         assert!(transcript.text.contains("earlier message(s) omitted"));
         assert!(!transcript.text.contains("my only line"));
         assert!(
@@ -1442,7 +1545,10 @@ mod tests {
         );
 
         let kept = vec![dm("Buddy", "hi".into()), dm("Tester", "hey".into())];
-        assert!(format_dm_conversation_history(&kept, Some("Tester")).has_reader_lines);
+        assert!(
+            format_dm_conversation_history(&kept, Some("Tester"), DM_HISTORY_MAX_CHARS)
+                .has_reader_lines
+        );
     }
 
     #[test]
@@ -1451,6 +1557,7 @@ mod tests {
             "alice",
             ConversationEndReason::Ignored,
             Some(""),
+            None,
             false,
             None,
         );
@@ -1466,8 +1573,14 @@ mod tests {
     /// peer-blaming phrasing is always wrong for it.
     #[test]
     fn test_dm_ended_self_notification_ignored_does_not_blame_peer() {
-        let msg =
-            format_dm_ended_notification("alice", ConversationEndReason::Ignored, None, true, None);
+        let msg = format_dm_ended_notification(
+            "alice",
+            ConversationEndReason::Ignored,
+            None,
+            None,
+            true,
+            None,
+        );
         assert!(
             !msg.contains("Agent \"alice\" ended the conversation"),
             "self-notification must NOT say the peer (alice) ended it; got: {msg}"
@@ -1490,6 +1603,7 @@ mod tests {
             "bob",
             ConversationEndReason::DepthExceeded,
             None,
+            None,
             true,
             None,
         );
@@ -1510,6 +1624,7 @@ mod tests {
         let ignored = format_dm_ended_notification(
             "alice",
             ConversationEndReason::Ignored,
+            None,
             None,
             false,
             None,
@@ -1545,7 +1660,7 @@ mod tests {
             },
         ];
 
-        let result = format_dm_conversation_history(&messages, None).text;
+        let result = format_dm_conversation_history(&messages, None, DM_HISTORY_MAX_CHARS).text;
         assert!(
             result.contains("alice: Hello from alice"),
             "should include alice's message with sender label"
@@ -1597,7 +1712,7 @@ mod tests {
             },
         ];
 
-        let result = format_dm_conversation_history(&messages, None).text;
+        let result = format_dm_conversation_history(&messages, None, DM_HISTORY_MAX_CHARS).text;
         assert!(
             result.contains("Real message"),
             "should include the real message"
@@ -1612,7 +1727,7 @@ mod tests {
 
     #[test]
     fn test_format_dm_history_empty_session() {
-        let result = format_dm_conversation_history(&[], None).text;
+        let result = format_dm_conversation_history(&[], None, DM_HISTORY_MAX_CHARS).text;
         assert!(
             result.is_empty(),
             "empty session should produce empty string"
@@ -1634,7 +1749,7 @@ mod tests {
             })
             .collect();
 
-        let result = format_dm_conversation_history(&messages, None).text;
+        let result = format_dm_conversation_history(&messages, None, DM_HISTORY_MAX_CHARS).text;
         assert!(
             result.len() <= DM_HISTORY_MAX_CHARS,
             "truncated output should be within budget (got {} chars, max {})",

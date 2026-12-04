@@ -303,6 +303,19 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   runs wrote them. An agent that started a DM from its chat used to take its own
   follow-up turns for another session's. `read_session` on a DM now shows the reader's
   own messages as `from: "you"` with role `assistant`, as `read_messages` does.
+- The `[DM conversation ended]` prompt now lists what the agent did in that DM, under
+  `Your actions there:`, after the transcript: each message it sent (recipient and the
+  first 300 characters, marked `not delivered` with the reason when the send failed),
+  each file it wrote or edited, each shell command and subagent task, and the end of the
+  conversation, one line per call with consecutive read-only lookups counted on one line.
+  The list keeps the newest 1,500 characters. Only the agent's own tool calls are listed,
+  never the other participant's. In a browser test an agent sent a third agent the fix
+  list from inside a DM, then told the user it could not tell whether the fix list had
+  been sent: those calls existed only in the DM's tool-call records, not in the
+  transcript. The prompt also no longer says the agent's turns were written "outside this
+  session" and "may not appear" in it. It now tells the agent the lines and actions are
+  its own record and points it at `read_messages` for the full conversation. Tool calls
+  recorded by much older versions, which carry no agent name, are left out.
 - A DM's rolling compaction summary no longer carries one agent's "you". Both participants
   share that summary, and the compacting agent's lines reached the summarizer as
   `You (<name>)`, so its "you" could end up in text the peer read as its own. The

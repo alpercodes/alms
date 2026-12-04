@@ -843,6 +843,8 @@ Emitted on the DM session SSE stream when a DM conversation between two agents e
 
 Which ends are interrupted (#1258): `"user_cancelled"` always, and `"errored"` when the run **died** mid-turn (LLM/tool failure, panic, setup failure, gateway shutdown). An `"errored"` end whose run *completed* but produced nothing deliverable — or whose final delivery hop failed — is not interrupted and still gets its notification run, because the DM transcript it carries is the only copy the operator's chat will ever see. The distinction is internal: both shapes are `"errored"` on the wire.
 
+The notification run's input (`trigger_source: "notification:dm_ended:<agent_name>"`) carries the DM transcript, newest 4,000 characters, with the reader's own lines marked `You (<name>)`, followed by a `Your actions there:` list of the reader's own tool calls in the DM, read from that session's `run_tool_calls` (newest 1,500 characters, one line per call, `send_message` lines marked `(not delivered: …)` when the result says so). The other participant's tool calls are never included. See [`system-prompts.md`](system-prompts.md).
+
 Note: If both agents call `ignore_message` simultaneously, duplicate `dm_conversation_ended` events may be emitted for the same session. Clients should handle duplicates gracefully.
 
 `dm_activity_started`

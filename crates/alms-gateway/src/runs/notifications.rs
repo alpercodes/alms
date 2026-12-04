@@ -2,6 +2,7 @@
 
 //! DM notification routing, scheduler integration, and trigger loops.
 
+use super::dm_own_actions::{DM_OWN_ACTIONS_MAX_CHARS, format_own_dm_actions};
 use super::job_episode::{self, EPISODE_DEADLINE_SECS, RunCompletion};
 use super::{RunParams, find_user_facing_session};
 use crate::cron_utils;
@@ -1905,9 +1906,11 @@ pub(super) fn format_cancelled_subagent_record(
 }
 
 /// Maximum character length for the formatted conversation transcript
-/// included in DM-ended notifications. Very long conversations are
-/// truncated from the beginning (keeping the most recent messages) so the
-/// agent sees the tail of the discussion.
+/// included in a DM-ended notification for one ended DM. Very long
+/// conversations are truncated from the beginning (keeping the most recent
+/// messages) so the agent sees the tail of the discussion. The cap is passed
+/// to [`format_dm_conversation_history`], so a prompt that reports several
+/// ended DMs can give each its own smaller share.
 pub(super) const DM_HISTORY_MAX_CHARS: usize = 4000;
 
 /// Template for DM-ended notification with conversation history, loaded at
@@ -1916,9 +1919,10 @@ const DM_ENDED_WITH_HISTORY_TEMPLATE: &str =
     include_str!("../../../alms-runtime/prompts/dm_ended_with_history.md");
 
 /// The paragraph [`DM_ENDED_WITH_HISTORY_TEMPLATE`] carries when the reader is
-/// known, telling it which transcript lines it wrote. Loaded at compile time
-/// from `crates/alms-runtime/prompts/dm_ended_own_turns_note.md`; contains a
-/// `{self_name}` placeholder.
+/// known, telling it which transcript lines it wrote and that the "Your
+/// actions there" list is its own tool calls. Loaded at compile time from
+/// `crates/alms-runtime/prompts/dm_ended_own_turns_note.md`; contains
+/// `{self_name}` and `{peer}` placeholders.
 const DM_ENDED_OWN_TURNS_NOTE: &str =
     include_str!("../../../alms-runtime/prompts/dm_ended_own_turns_note.md");
 
@@ -1944,18 +1948,25 @@ const DM_ENDED_NO_HISTORY_TEMPLATE: &str =
 ///   to `from_name`. Uses self-appropriate "Your DM conversation with
 ///   {from_name} has ended" phrasing instead.
 ///
+/// `own_actions` is the reader's own tool calls in the DM, rendered by
+/// [`format_own_dm_actions`]; it goes in after the transcript. Those calls
+/// live only in the DM's `run_tool_calls`, so without it the reader cannot
+/// tell from this prompt whether it already sent a message to a third agent
+/// or ran the tests. `None` (or empty) when it made none.
+///
 /// `reader_name` is the agent the notification is for, passed only when the
-/// inlined transcript marks at least one line as the reader's
-/// ([`DmTranscript::has_reader_lines`]). The prompt then says which lines are
-/// the reader's: [`format_dm_conversation_history`] labels them
-/// `You ({reader_name})`, and without the explanation the reader can mistake
-/// its own DM-run replies for someone else's. With no such line, a note about
-/// "your replies" would describe replies that aren't there, so the caller
-/// passes `None`.
+/// prompt carries something of the reader's own: a transcript line marked as
+/// its ([`DmTranscript::has_reader_lines`]) or an `own_actions` block. The
+/// prompt then says those are the reader's: [`format_dm_conversation_history`]
+/// labels its lines `You ({reader_name})`, and without the explanation the
+/// reader can mistake its own DM-run turns for someone else's. With neither,
+/// a note about "your" messages would describe messages that aren't there,
+/// so the caller passes `None`.
 pub(super) fn format_dm_ended_notification(
     from_name: &str,
     reason: ConversationEndReason,
     conversation_history: Option<&str>,
+    own_actions: Option<&str>,
     self_notification: bool,
     reader_name: Option<&str>,
 ) -> String {
@@ -2016,9 +2027,16 @@ pub(super) fn format_dm_ended_notification(
                 .map(|name| {
                     format!(
                         "\n\n{}",
-                        fill_template(DM_ENDED_OWN_TURNS_NOTE, &[("self_name", name)])
+                        fill_template(
+                            DM_ENDED_OWN_TURNS_NOTE,
+                            &[("self_name", name), ("peer", from_name)]
+                        )
                     )
                 })
+                .unwrap_or_default();
+            let own_actions = own_actions
+                .filter(|block| !block.is_empty())
+                .map(|block| format!("\n\n{block}"))
                 .unwrap_or_default();
             fill_template(
                 DM_ENDED_WITH_HISTORY_TEMPLATE,
@@ -2026,6 +2044,7 @@ pub(super) fn format_dm_ended_notification(
                     ("own_turns_note", &own_turns_note),
                     ("reason", &reason_text),
                     ("history", history),
+                    ("own_actions", &own_actions),
                 ],
             )
         }
@@ -2094,12 +2113,13 @@ fn fill_template(template: &str, values: &[(&str, &str)]) -> String {
 /// transcript is rendered for one agent; nothing stored is shared with the
 /// peer.
 ///
-/// The output is truncated to [`DM_HISTORY_MAX_CHARS`] characters. When
-/// truncation is needed, the oldest messages are dropped and a leading
-/// note indicates how many messages were omitted.
+/// The output is truncated to `max_chars` bytes ([`DM_HISTORY_MAX_CHARS`]
+/// for a single ended DM). When truncation is needed, the oldest messages
+/// are dropped and a leading note indicates how many messages were omitted.
 pub(super) fn format_dm_conversation_history(
     messages: &[alms_session::Message],
     reader_name: Option<&str>,
+    max_chars: usize,
 ) -> DmTranscript {
     // Collect renderable lines (only text messages with content), each with
     // whether it is the reader's.
@@ -2149,7 +2169,7 @@ pub(super) fn format_dm_conversation_history(
 
     // Build the full transcript and truncate from the front if needed.
     let full = lines.join("\n");
-    if full.len() <= DM_HISTORY_MAX_CHARS {
+    if full.len() <= max_chars {
         return DmTranscript {
             text: full,
             has_reader_lines: reader_line.contains(&true),
@@ -2159,7 +2179,7 @@ pub(super) fn format_dm_conversation_history(
     // Walk from the end to find how many lines fit within the budget,
     // leaving room for the "[N earlier messages omitted]" prefix.
     let omitted_prefix_budget = 60; // generous estimate
-    let budget = DM_HISTORY_MAX_CHARS.saturating_sub(omitted_prefix_budget);
+    let budget = max_chars.saturating_sub(omitted_prefix_budget);
     let mut included_start = lines.len();
     let mut accumulated = 0usize;
     for (i, line) in lines.iter().enumerate().rev() {
@@ -2182,6 +2202,33 @@ pub(super) fn format_dm_conversation_history(
         // Only lines that survived the cut count: a reader whose only line
         // was dropped has no `You (...)` line to explain.
         has_reader_lines: reader_line[included_start..].contains(&true),
+    }
+}
+
+/// The reader's own tool calls in a DM session, rendered by
+/// [`format_own_dm_actions`] within `budget` bytes. `None` when it made
+/// none, when there is no SQLite store, or when loading fails (logged): the
+/// prompt then carries the transcript alone, as before.
+pub(super) fn load_own_dm_actions(
+    state: &AppState,
+    dm_session_id: SessionId,
+    reader_name: &str,
+    budget: usize,
+) -> Option<String> {
+    let store = state.session_manager.store()?;
+    match store.load_tool_calls_for_session(dm_session_id) {
+        Ok(records) => {
+            Some(format_own_dm_actions(&records, reader_name, budget)).filter(|s| !s.is_empty())
+        }
+        Err(e) => {
+            warn!(
+                dm_session = %dm_session_id.0,
+                error = %e,
+                "Failed to load DM tool calls for the ended notification — \
+                 sending the transcript without the reader's actions"
+            );
+            None
+        }
     }
 }
 
@@ -2945,7 +2992,11 @@ pub(crate) async fn run_trigger_loop(
                     let dm_session_id = SessionId::deterministic_dm(from_name, reader);
                     match state.session_manager.get_history(dm_session_id) {
                         Ok(messages) => {
-                            let formatted = format_dm_conversation_history(&messages, Some(reader));
+                            let formatted = format_dm_conversation_history(
+                                &messages,
+                                Some(reader),
+                                DM_HISTORY_MAX_CHARS,
+                            );
                             if formatted.text.is_empty() {
                                 None
                             } else {
@@ -2962,6 +3013,18 @@ pub(crate) async fn run_trigger_loop(
                             None
                         }
                     }
+                });
+
+                // The reader's own tool calls in the DM — what it sent to
+                // third agents, wrote, ran. The transcript above has only
+                // the text both sides exchanged.
+                let own_actions = reader_name.as_ref().and_then(|reader| {
+                    load_own_dm_actions(
+                        &state,
+                        SessionId::deterministic_dm(from_name, reader),
+                        reader,
+                        DM_OWN_ACTIONS_MAX_CHARS,
+                    )
                 });
 
                 // #1198 step 5: resolve this DM terminal signal against open
@@ -2998,12 +3061,15 @@ pub(crate) async fn run_trigger_loop(
                         from_name,
                         reason.clone(),
                         conversation_history.as_ref().map(|t| t.text.as_str()),
+                        own_actions.as_deref(),
                         *self_notification,
-                        // Only when a line is actually marked as the reader's.
+                        // Only when the prompt carries something of the
+                        // reader's own: a marked line or an action.
                         reader_name.as_deref().filter(|_| {
-                            conversation_history
-                                .as_ref()
-                                .is_some_and(|t| t.has_reader_lines)
+                            own_actions.is_some()
+                                || conversation_history
+                                    .as_ref()
+                                    .is_some_and(|t| t.has_reader_lines)
                         }),
                     ),
                     None,
