@@ -55,7 +55,8 @@ const COMMAND_EXCERPT_CHARS: usize = 160;
 const TASK_EXCERPT_CHARS: usize = 120;
 /// How much of a file path is quoted.
 const PATH_EXCERPT_CHARS: usize = 160;
-/// How much of an agent name or task id is quoted.
+/// How much of a name is quoted: a message recipient, a subagent name, a
+/// background task id, or a tool name (in its own line or a read-only one).
 const NAME_EXCERPT_CHARS: usize = 60;
 /// How much of a failure reason is quoted.
 const REASON_EXCERPT_CHARS: usize = 120;
@@ -730,8 +731,9 @@ mod tests {
     /// so instead of "no reason given".
     #[test]
     fn own_dm_actions_gives_fixed_reasons_for_folded_and_denied_sends() {
-        // The exact result `SendMessageTool::folded_peer_result` returns for
-        // `DmFoldReason::ImplicitReply` (crates/alms-tools/src/send_message.rs).
+        // The exact result `SendMessageTool::folded_peer_result` returns
+        // for `DmFoldReason::ImplicitReply`
+        // (crates/alms-tools/src/send_message.rs).
         let real_fold = serde_json::json!({
             "delivered": false,
             "folded": true,
