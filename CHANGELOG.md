@@ -322,8 +322,8 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   was asked for before doing it. The `ignore_message` description says that ending a DM
   means neither agent is invoked in it again, so anything either said it would still do
   won't happen unless a new conversation is started. In the run that prompted this, the
-  user's "do not commit" was in the brief the sender was given but not in the DM it sent,
-  and the recipient ran `git add -A`.
+  user had told the sender "do not commit"; the sender passed that on in an `invoke_agent`
+  brief but left it out of the DM it sent, and the recipient ran `git add -A`.
 - Agent-to-agent tool descriptions now state which relationship each tool creates and no
   longer teach agents to poll.
 - Subagent sessions are filed under the agent that ran them, with session-keyed cancel
