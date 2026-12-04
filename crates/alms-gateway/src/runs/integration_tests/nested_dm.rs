@@ -796,3 +796,82 @@ async fn interrupted_sibling_refreshes_the_still_open_list() {
     assert!(!input.contains("\"coder\" and"), "{input}");
     chain.shutdown.cancel();
 }
+
+/// The last sibling's end resolves to a scheduled job's episode: it is
+/// reported in the job (#1198), and the held Reviewer end is released on the
+/// web chat at once, as its own run, instead of waiting for the deadline.
+/// That run is folded toward, and labelled with, the routed peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn job_routed_last_sibling_releases_held_group() {
+    use alms_core::RunId;
+
+    let mut chain = Chain::start(None).await;
+    let job_id = super::create_recurring_job(&chain.state, chain.lead, "ship the fix");
+    let job_session = chain
+        .state
+        .session_manager
+        .get_or_create(chain.lead, format!("job_{}", job_id.0))
+        .id;
+    let turn1 = RunId::new();
+    chain
+        .state
+        .job_episodes
+        .open(job_id, job_session, chain.lead, turn1);
+    assert!(matches!(
+        chain
+            .state
+            .job_episodes
+            .on_run_complete(job_id, turn1, vec![chain.coder_dm], vec![]),
+        crate::runs::job_episode::RunCompletion::Open
+    ));
+
+    let reviewer_end = chain.lead_ends_reviewer_dm().await;
+    chain.assert_reviewer_end_held(&reviewer_end).await;
+
+    let mut web_events = subscribe_session(&chain.state, chain.web);
+    chain
+        .coder_dm_ends(Ender::Coder, ConversationEndReason::Ignored)
+        .await;
+
+    let job_runs = settled_runs(&chain.state, job_session).await;
+    assert_eq!(
+        job_runs.len(),
+        1,
+        "the Coder end continues the job: {job_runs:?}"
+    );
+    assert_eq!(job_runs[0].job_id, Some(job_id));
+
+    let web_runs = settled_runs(&chain.state, chain.web).await;
+    assert_eq!(web_runs.len(), 1, "the held ends, released: {web_runs:?}");
+    let input = &web_runs[0].input;
+    assert!(
+        input.contains("--- Conversation with \"reviewer\" (ended ")
+            && input.contains("] You (lead): please review calc.py"),
+        "{input}"
+    );
+    assert!(
+        !input.contains("--- Conversation with \"coder\""),
+        "the Coder end is the job's: {input}"
+    );
+    assert!(
+        input.contains(
+            "Your conversation with \"coder\" has also ended; it is reported in the \
+             scheduled job it belongs to, not here."
+        ),
+        "{input}"
+    );
+    assert_eq!(
+        run_created_sources(&mut web_events),
+        ["notification:dm_ended:coder"],
+        "labelled by, and folded toward, the routed peer"
+    );
+    assert!(
+        chain
+            .state
+            .held_dm_ends
+            .snapshot(chain.lead, chain.web)
+            .is_none()
+    );
+    chain.assert_no_dm_session_runs("job-routed").await;
+    chain.shutdown.cancel();
+}

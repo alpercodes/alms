@@ -790,13 +790,16 @@ pub(crate) async fn job_episode_sweep_loop(state: AppState) {
 /// It runs on the chat the group was held for. Its fold (#1299) is
 /// `folded_peer`:
 ///
-/// - **Deadline** and **routed elsewhere**: `None`. No peer's message or
-///   end caused this turn, so there is no cap -> end -> re-open loop to stop,
-///   and the report asks the agent to follow up with exactly these peers
-///   (a promised re-review, a DM still open).
+/// - **Deadline**: `None`. A timer caused this turn, not a peer's message or
+///   end, so there is no cap -> end -> re-open loop to stop, and the report
+///   asks the agent to follow up with exactly these peers (a promised
+///   re-review, a DM still open).
 /// - **Cut short**: the interrupted peer. That end is what woke the agent,
 ///   like any end that releases a group, and re-opening with a peer whose
 ///   run just died is the reflex the fold exists to stop.
+/// - **Routed elsewhere** (the last sibling's end resolved to a job
+///   episode): the routed peer, for the same reason. Its end woke the
+///   agent here as well as in the job.
 ///
 /// The label is `notification:dm_ended:<folded peer>`, or with no fold
 /// `notification:dm_ended:<most recently held peer>`.
@@ -3660,7 +3663,7 @@ pub(crate) async fn run_trigger_loop(
                         "Last sibling DM resolved to a job episode — releasing the held \
                          ends as their own report"
                     );
-                    let (target, label) = held_release_target(&group, None);
+                    let (target, label) = held_release_target(&group, Some(from_name));
                     let report = super::dm_holds::build_ends_report(
                         &state,
                         agent_id,
@@ -3717,7 +3720,8 @@ pub(crate) async fn run_trigger_loop(
         }
 
         // DM-chain PR-D: the held ends this trigger released on its own run
-        // (an interrupted or job-routed last sibling), queued after its #1300
+        // (an interrupted or job-routed last sibling; folded toward that
+        // sibling's peer), queued after any #1300
         // record. Fold and label: `held_release_target`.
         if let Some((target, label, report)) = held_release {
             enqueue_triggered_run(
@@ -4586,9 +4590,10 @@ mod tests {
         }
     }
 
-    /// Releases a group on its own: deadline and job-routed releases fold no
-    /// peer; a cut-short release folds the interrupted peer. Labels as
-    /// documented in docs/api.md.
+    /// Releases a group on its own: a deadline release folds no peer; a
+    /// cut-short or job-routed release folds the peer whose end released it
+    /// (`Some(peer)` at both call sites). Labels as documented in
+    /// docs/api.md.
     #[test]
     fn held_release_target_folds_and_labels() {
         use super::super::dm_holds::{HeldDmEnds, HeldEnd};

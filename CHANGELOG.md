@@ -355,7 +355,7 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   its `[Error] … was cut short` record and the held ends are reported on their own,
   saying so; that report may not message the peer that was cut short. If the last one's
   end resumes a scheduled job, it is reported in the job and the held ends are reported
-  on the chat on their own. Ends routed to a `notifications:` or job session, ends that
+  on the chat on their own; that report may not message that peer either. Ends routed to a `notifications:` or job session, ends that
   resume a scheduled job, and interrupted ends are never held. A conversation that goes
   quiet for 30 minutes without ending is not waited for once it has expired; one that
   expires during a hold still keeps that hold until the deadline and is named in its
