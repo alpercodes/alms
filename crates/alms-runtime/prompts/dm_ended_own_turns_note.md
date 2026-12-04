@@ -1,1 +1,1 @@
-Lines marked "You ({self_name})" are yours: you, {self_name}, wrote them. Your replies were written by separate DM runs outside this session, so they may not appear earlier in it, but they are your own turns, not another agent's.
+{own_record} You did this yourself, in that conversation's own turns; it is reproduced here because this chat's history does not contain it. Rely on it as your own record.{missing_actions} For the full conversation, use read_messages(from: "{peer}").

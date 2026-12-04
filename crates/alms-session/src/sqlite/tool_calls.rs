@@ -207,24 +207,76 @@ impl SqliteStore {
         &self,
         session_id: SessionId,
     ) -> AlmsResult<Vec<SessionToolCall>> {
+        self.query_session_tool_calls(
+            session_id,
+            "SELECT tc.run_id, tc.seq, tc.role, tc.tool_name, tc.tool_id, \
+                    tc.params, tc.result, tc.timestamp, tc.from_agent, \
+                    tc.tool_invocation_id \
+             FROM run_tool_calls tc \
+             LEFT JOIN runs r ON tc.run_id = r.run_id \
+             WHERE tc.session_id = ?1 \
+                OR (tc.session_id IS NULL AND r.session_id = ?1) \
+             ORDER BY r.created_at IS NULL, r.created_at, tc.seq",
+            &[&session_id.0.to_string()],
+            "load_tool_calls_for_session",
+        )
+    }
+
+    /// Load one agent's own tool call records in a session, in run creation
+    /// order then sequence number.
+    ///
+    /// A row counts as the agent's only when BOTH its run is registered to
+    /// `agent_id` (`runs.agent_id`, an INNER join) and its `from_agent` is
+    /// `agent_name`. `from_agent` alone is a name, and names are reused: a
+    /// deleted agent's rows on a DM session the surviving partner keeps
+    /// would otherwise be attributed to the next agent created with that
+    /// name. A row whose `runs` row is gone is left out for the same reason.
+    /// In a shared DM session this also keeps the other participant's rows
+    /// (and their full results) from being read at all.
+    pub fn load_agent_tool_calls_for_session(
+        &self,
+        session_id: SessionId,
+        agent_id: AgentId,
+        agent_name: &str,
+    ) -> AlmsResult<Vec<SessionToolCall>> {
+        self.query_session_tool_calls(
+            session_id,
+            "SELECT tc.run_id, tc.seq, tc.role, tc.tool_name, tc.tool_id, \
+                    tc.params, tc.result, tc.timestamp, tc.from_agent, \
+                    tc.tool_invocation_id \
+             FROM run_tool_calls tc \
+             JOIN runs r ON tc.run_id = r.run_id \
+             WHERE (tc.session_id = ?1 OR (tc.session_id IS NULL AND r.session_id = ?1)) \
+               AND r.agent_id = ?2 \
+               AND tc.from_agent = ?3 \
+             ORDER BY r.created_at, tc.seq",
+            &[
+                &session_id.0.to_string(),
+                &agent_id.0.to_string(),
+                &agent_name,
+            ],
+            "load_agent_tool_calls_for_session",
+        )
+    }
+
+    /// Run a `run_tool_calls` projection whose columns are, in order,
+    /// `run_id, seq, role, tool_name, tool_id, params, result, timestamp,
+    /// from_agent, tool_invocation_id`, decoding each row into a
+    /// [`SessionToolCall`]. Unreadable rows are skipped and recorded.
+    fn query_session_tool_calls(
+        &self,
+        session_id: SessionId,
+        sql: &str,
+        args: &[&dyn rusqlite::ToSql],
+        what: &str,
+    ) -> AlmsResult<Vec<SessionToolCall>> {
         let conn = self.conn.lock();
         let mut stmt = conn
-            .prepare(
-                "SELECT tc.run_id, tc.seq, tc.role, tc.tool_name, tc.tool_id, \
-                        tc.params, tc.result, tc.timestamp, tc.from_agent, \
-                        tc.tool_invocation_id \
-                 FROM run_tool_calls tc \
-                 LEFT JOIN runs r ON tc.run_id = r.run_id \
-                 WHERE tc.session_id = ?1 \
-                    OR (tc.session_id IS NULL AND r.session_id = ?1) \
-                 ORDER BY r.created_at IS NULL, r.created_at, tc.seq",
-            )
-            .map_err(|e| {
-                AlmsError::Runtime(format!("SQLite prepare load_tool_calls_for_session: {e}"))
-            })?;
+            .prepare(sql)
+            .map_err(|e| AlmsError::Runtime(format!("SQLite prepare {what}: {e}")))?;
 
         let rows = stmt
-            .query_map([session_id.0.to_string()], |row| {
+            .query_map(args, |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, i64>(1)?,
@@ -238,9 +290,7 @@ impl SqliteStore {
                     row.get::<_, Option<String>>(9)?,
                 ))
             })
-            .map_err(|e| {
-                AlmsError::Runtime(format!("SQLite query load_tool_calls_for_session: {e}"))
-            })?
+            .map_err(|e| AlmsError::Runtime(format!("SQLite query {what}: {e}")))?
             .filter_map(|r| match r {
                 Ok((
                     run_id_str,
@@ -551,6 +601,59 @@ mod tests {
         assert_eq!(loaded[1].role, ToolCallRole::Tool);
         assert!(loaded[1].params.is_none());
         assert!(loaded[1].result.is_none());
+    }
+
+    /// Only rows whose run is registered to the agent AND whose
+    /// `from_agent` is its name come back. A same-name row from another
+    /// agent id (an agent deleted and recreated under that name), the
+    /// peer's rows, and a row whose `runs` row is gone are all left out.
+    #[test]
+    fn load_agent_tool_calls_requires_the_run_owner_and_the_name() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let dm = SessionId::new();
+        let coder = alms_core::AgentId::new();
+        let old_coder = alms_core::AgentId::new();
+        let lead = alms_core::AgentId::new();
+        let by = |seq: u32, name: &str, tool: &str| ToolCallRecord {
+            from_agent: Some(name.to_string()),
+            ..new_tool_call_record(seq, ToolCallRole::Assistant, tool)
+        };
+
+        let mine = alms_core::Run::new(dm, coder, "mine".to_string());
+        let old = alms_core::Run::new(dm, old_coder, "old".to_string());
+        let peer = alms_core::Run::new(dm, lead, "peer".to_string());
+        for run in [&mine, &old, &peer] {
+            store.save_run(run).unwrap();
+        }
+        store
+            .save_tool_calls(mine.run_id, dm, &[by(0, "coder", "fs_write")])
+            .unwrap();
+        store
+            .save_tool_calls(old.run_id, dm, &[by(0, "coder", "shell")])
+            .unwrap();
+        store
+            .save_tool_calls(peer.run_id, dm, &[by(0, "lead", "send_message")])
+            .unwrap();
+        // A row with no `runs` row at all (its run was deleted).
+        store
+            .save_tool_calls(alms_core::RunId::new(), dm, &[by(0, "coder", "fs_edit")])
+            .unwrap();
+
+        let rows = store
+            .load_agent_tool_calls_for_session(dm, coder, "coder")
+            .unwrap();
+        let tools: Vec<_> = rows
+            .iter()
+            .map(|r| r.record.tool_name.as_deref().unwrap())
+            .collect();
+        assert_eq!(tools, ["fs_write"]);
+        assert!(
+            store
+                .load_agent_tool_calls_for_session(dm, coder, "lead")
+                .unwrap()
+                .is_empty(),
+            "the name alone is not enough"
+        );
     }
 
     #[test]

@@ -585,14 +585,25 @@ impl SqliteStore {
         // session-less tool calls that have nothing to do with subagents.
         const NOT_ON_A_FOREIGN_SUBAGENT_SESSION: &str = "session_id IS NULL OR session_id NOT IN \
              (SELECT id FROM sessions WHERE context_id LIKE 'subagent%')";
-        tx.execute(
-            &format!(
-                "DELETE FROM run_tool_calls WHERE from_agent = ?1 \
-                 AND ({NOT_ON_A_FOREIGN_SUBAGENT_SESSION})"
-            ),
-            params![&id_str],
-        )
-        .map_err(|e| AlmsError::Runtime(format!("SQLite delete dm-orphan run_tool_calls: {e}")))?;
+        // `run_tool_calls.from_agent` holds the agent's registry NAME (the
+        // runtime stamps `agent_name`), not its id. Binding the id here
+        // matched nothing, so a deleted agent's private DM tool calls
+        // survived and were attributed to the next agent created with the
+        // same name. With an unreadable name (step 0) there is nothing to
+        // match on; those rows stay, and readers that attribute tool calls
+        // join `runs.agent_id` as well, so they never surface.
+        if let Some(name) = &agent_name {
+            tx.execute(
+                &format!(
+                    "DELETE FROM run_tool_calls WHERE from_agent = ?1 \
+                     AND ({NOT_ON_A_FOREIGN_SUBAGENT_SESSION})"
+                ),
+                params![name],
+            )
+            .map_err(|e| {
+                AlmsError::Runtime(format!("SQLite delete dm-orphan run_tool_calls: {e}"))
+            })?;
+        }
         tx.execute(
             &format!(
                 "DELETE FROM session_summaries WHERE agent_id = ?1 \
@@ -1550,7 +1561,7 @@ mod tests {
                     params: Some(r#"{"to":"survivor","text":"hi"}"#.to_string()),
                     result: None,
                     timestamp: chrono::Utc::now(),
-                    from_agent: Some(doomed.id.0.to_string()),
+                    from_agent: Some(doomed.name.clone()),
                 },
             )
             .unwrap();
@@ -1594,7 +1605,7 @@ mod tests {
                     "SELECT COUNT(*) FROM run_tool_calls \
                      WHERE from_agent = ?1 AND run_id IN \
                      (SELECT run_id FROM runs WHERE session_id = ?2)",
-                    params![&agent_id_str, &dm_id_str],
+                    params![&doomed.name, &dm_id_str],
                     |r| r.get(0),
                 )
                 .unwrap();
@@ -1692,17 +1703,18 @@ mod tests {
         // primary regression for the same fix; this loop additionally
         // future-proofs the cascade by failing closed when a new
         // (table, column) lands without a matching cleanup.
+        // `from_agent` holds the agent's name, the other columns its id.
         let agent_id_str = doomed.id.0.to_string();
         let orphan_by_agent_tables = [
-            ("runs", "agent_id"),
-            ("run_tool_calls", "from_agent"),
-            ("session_summaries", "agent_id"),
+            ("runs", "agent_id", &agent_id_str),
+            ("run_tool_calls", "from_agent", &doomed.name),
+            ("session_summaries", "agent_id", &agent_id_str),
         ];
-        for (table, column) in orphan_by_agent_tables {
+        for (table, column, key) in orphan_by_agent_tables {
             let n: i64 = conn
                 .query_row(
                     &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
-                    params![&agent_id_str],
+                    params![key],
                     |r| r.get(0),
                 )
                 .unwrap();
@@ -1783,7 +1795,7 @@ mod tests {
                     params: Some(r#"{"to":"agent-b","text":"hi"}"#.to_string()),
                     result: None,
                     timestamp: chrono::Utc::now(),
-                    from_agent: Some(agent_a.id.0.to_string()),
+                    from_agent: Some(agent_a.name.clone()),
                 },
             )
             .unwrap();
@@ -1815,7 +1827,7 @@ mod tests {
                     params: Some(r#"{"to":"agent-a","text":"hi back"}"#.to_string()),
                     result: None,
                     timestamp: chrono::Utc::now(),
-                    from_agent: Some(agent_b.id.0.to_string()),
+                    from_agent: Some(agent_b.name.clone()),
                 },
             )
             .unwrap();
@@ -1873,7 +1885,7 @@ mod tests {
         let n_calls_a: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM run_tool_calls WHERE from_agent = ?1",
-                params![&a_id_str],
+                params![&agent_a.name],
                 |r| r.get(0),
             )
             .unwrap();
@@ -1909,7 +1921,7 @@ mod tests {
         let n_calls_b: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM run_tool_calls WHERE from_agent = ?1",
-                params![&b_id_str],
+                params![&agent_b.name],
                 |r| r.get(0),
             )
             .unwrap();
@@ -1998,7 +2010,7 @@ mod tests {
                     params: Some(r#"{"to":"bob","text":"hi"}"#.to_string()),
                     result: None,
                     timestamp: chrono::Utc::now(),
-                    from_agent: Some(alice.id.0.to_string()),
+                    from_agent: Some(alice.name.clone()),
                 },
             )
             .unwrap();
@@ -2125,7 +2137,7 @@ mod tests {
                     params: Some(r#"{"to":"bob","text":"hi"}"#.to_string()),
                     result: None,
                     timestamp: chrono::Utc::now(),
-                    from_agent: Some(alice.id.0.to_string()),
+                    from_agent: Some(alice.name.clone()),
                 },
             )
             .unwrap();
@@ -2919,6 +2931,18 @@ mod tests {
             ))
             .unwrap();
 
+        // `from_agent` is the filer's registry name, as the runtime writes
+        // it; an unregistered filer has none, so its id stands in.
+        let filer_name: String = {
+            let conn = store.conn.lock();
+            conn.query_row(
+                "SELECT name FROM agents WHERE id = ?1",
+                params![filer.0.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| filer.0.to_string())
+        };
+
         // The run is registered under the FILER (`Run::for_subagent` is
         // called with `sub_agent_id`), and its `parent_run_id` points into
         // the PARENT's history — which is what makes destroying it
@@ -2945,7 +2969,7 @@ mod tests {
                     params: Some(r#"{"cmd":"cargo test"}"#.to_string()),
                     result: None,
                     timestamp: chrono::Utc::now(),
-                    from_agent: Some(filer.0.to_string()),
+                    from_agent: Some(filer_name),
                 },
             )
             .unwrap();
