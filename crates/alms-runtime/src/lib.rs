@@ -28,9 +28,10 @@ pub mod tools;
 pub mod workspace;
 pub mod workspace_tool;
 
-/// The runtime's rule for whether a tool result is a success (the `ok` flag
-/// on persisted tool rows). Re-exported so the gateway's DM-ended action
-/// list marks failures by the same rule.
+/// The runtime's rule for whether a tool result is a success: the `ok` flag
+/// on the tool-result message's metadata and on the `tool_end` event.
+/// Re-exported so the gateway's DM-ended action list marks failures by the
+/// same rule.
 pub use agent::helpers::tool_result_ok;
 pub use agent::{AgentConfig, AgentRuntime, Posture, RunOutput};
 pub use events::{RuntimeEvent, RuntimeEventSender};

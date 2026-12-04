@@ -2331,7 +2331,18 @@ pub(super) fn load_own_dm_actions(
 /// A DM session is per pair and is reused for every conversation the pair
 /// has. The bus writes a `dm_ended` marker on every end, before it sends
 /// the end's triggers, so when the trigger is handled the newest marker is
-/// this end's own and the one before the last message is the previous end.
+/// usually this end's own and the one before the last message is the
+/// previous end.
+///
+/// One race breaks that: if the opening message of the pair's *next*
+/// conversation lands after this end's marker but before the trigger loop
+/// handles this end, the last message is that opening message, the start
+/// resolves to this end's own marker, and the reader's actions list comes
+/// out empty. That fails safe: triggers are handled in order, so none of
+/// the next conversation's DM runs can have run yet, and the list can only
+/// lose this conversation's actions, never show another's. (A report held
+/// until later must instead carry the end's own marker and bound the list
+/// on both sides.)
 pub(super) fn current_conversation_start(
     messages: &[alms_session::Message],
 ) -> Option<chrono::DateTime<Utc>> {

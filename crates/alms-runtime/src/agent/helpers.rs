@@ -2,8 +2,8 @@
 
 /// Check whether a tool result value indicates success.
 ///
-/// The runtime's notion of "did this tool call succeed?" feeds three
-/// downstream consumers, all of which are operator-visible:
+/// The runtime's notion of "did this tool call succeed?" feeds four
+/// downstream consumers, all of which are operator- or agent-visible:
 ///
 /// 1. The `tool_end` SSE event's `ok` field — the web UI maps `ok=false`
 ///    to the red row styling (`tc-fail`) in `tool-row.js`.
@@ -12,6 +12,9 @@
 ///    pre-existing rows on page reload.
 /// 3. The agent's own `tool_result` reading on the next turn — `ok=false`
 ///    gives the model a structured cue that the tool call did not succeed.
+/// 4. The gateway's DM-ended "Your actions there" list
+///    (`alms-gateway` `runs::dm_own_actions`), which re-reads persisted
+///    results and marks failed calls `(failed: …)`, `(denied)` or `(exit N)`.
 ///
 /// Most tools return plain JSON with no special status fields, which is
 /// treated as success. The recognised failure shapes are:

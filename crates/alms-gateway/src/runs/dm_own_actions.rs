@@ -37,6 +37,16 @@ pub(crate) const OWN_ACTIONS_HEADING: &str = "Your actions there:";
 /// cut.
 const OMITTED_NOTE_RESERVE: usize = 40;
 
+/// The least of the newest line a cut block keeps; below it the line would
+/// carry nothing.
+const MIN_CUT_LINE: usize = 24;
+
+/// The smallest budget a cut block fits in: the heading, the omitted note
+/// and the newest line cut to [`MIN_CUT_LINE`]. A list that does not fit
+/// whole in a smaller budget renders as nothing.
+pub(crate) const OWN_ACTIONS_MIN_BUDGET: usize =
+    OWN_ACTIONS_HEADING.len() + OMITTED_NOTE_RESERVE + MIN_CUT_LINE + 1;
+
 /// How much of a sent message is quoted.
 const MESSAGE_EXCERPT_CHARS: usize = 300;
 /// How much of a shell command is quoted.
@@ -81,7 +91,10 @@ fn is_read_only(tool: &str) -> bool {
 /// dropped behind an `[N earlier action(s) omitted]` line; the newest line
 /// is always kept, cut to fit if it has to be.
 ///
-/// Returns an empty string when the reader made no calls.
+/// Returns an empty string when the reader made no calls, or when the list
+/// does not fit whole and `budget` is below [`OWN_ACTIONS_MIN_BUDGET`]: a
+/// heading and an omitted note with no action would only break the
+/// budget. The result is never longer than `budget`.
 pub(crate) fn format_own_dm_actions(
     records: &[SessionToolCall],
     reader_name: &str,
@@ -145,6 +158,10 @@ pub(crate) fn format_own_dm_actions(
             out.push_str(line);
         }
         return out;
+    }
+
+    if budget < OWN_ACTIONS_MIN_BUDGET {
+        return String::new();
     }
 
     // Keep the newest lines that fit, leaving room for the heading and the
@@ -346,8 +363,9 @@ fn with_failure(line: String, result: Option<&str>) -> String {
 /// truncation).
 ///
 /// Success is decided by [`alms_runtime::tool_result_ok`], the rule behind
-/// the `ok` flag the runtime stores on the same row; a reason is pulled out
-/// only once it says the call failed. A tool that returned `Err` is
+/// the `ok` flag in the tool-result message's metadata and on the
+/// `tool_end` event (`run_tool_calls` rows have no such column); a reason
+/// is pulled out only once it says the call failed. A tool that returned `Err` is
 /// persisted as `Error: <text>`.
 fn failure_reason(result: &str) -> Option<String> {
     if let Some(rest) = result.strip_prefix("Error: ") {
@@ -959,6 +977,43 @@ mod tests {
         assert!(lines[2].starts_with("[10:01] wrote src/d/"), "{out}");
         assert!(lines[2].ends_with('…'), "{out}");
         assert!(out.len() <= 150, "{} bytes", out.len());
+    }
+
+    /// A budget too small for a cut block gives an empty block rather than
+    /// a heading and a note that overrun it; at the documented minimum the
+    /// newest action is kept within the budget. A list that fits whole is
+    /// unaffected.
+    #[test]
+    fn own_dm_actions_tiny_budget_renders_nothing() {
+        let mut run = Run::new("Lead");
+        for i in 0..3 {
+            run = run.call(
+                "send_message",
+                send("Coder", &format!("message {i}")),
+                delivered(),
+                i,
+            );
+        }
+        assert_eq!(format_own_dm_actions(&run.rows, "Lead", 50), "");
+        assert_eq!(
+            format_own_dm_actions(&run.rows, "Lead", OWN_ACTIONS_MIN_BUDGET - 1),
+            ""
+        );
+        let at_min = format_own_dm_actions(&run.rows, "Lead", OWN_ACTIONS_MIN_BUDGET);
+        assert!(
+            at_min.len() <= OWN_ACTIONS_MIN_BUDGET,
+            "{} bytes: {at_min}",
+            at_min.len()
+        );
+        assert!(
+            at_min.starts_with("Your actions there:\n[2 earlier action(s) omitted]\n[10:02]"),
+            "{at_min}"
+        );
+        let one = Run::new("Lead").call("ignore_message", serde_json::json!({}), None, 0);
+        assert_eq!(
+            format_own_dm_actions(&one.rows, "Lead", 50),
+            "Your actions there:\n[10:00] ended the conversation"
+        );
     }
 
     /// A collapsed read-only line counts every call it stands for in the

@@ -302,8 +302,8 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   such lines or the agent's actions list (below), a note tells the agent they are its own
   record of that conversation and points at `read_messages(from: "<peer>")` for all of it.
   An agent that started a DM from its chat used to take its own follow-up turns for
-  another session's. `read_session` on a DM now shows the reader's
-  own messages as `from: "you"` with role `assistant`, as `read_messages` does.
+  another session's. `read_session` on a DM now shows the reader's own messages as
+  `from: "you"` with role `assistant`, as `read_messages` does.
 - The `[DM conversation ended]` prompt now lists what the agent did in the conversation
   that just ended, under `Your actions there:`, after the transcript: each message it sent
   (recipient and the first 300 characters), each file it wrote or edited, each shell
@@ -319,8 +319,10 @@ Each item below changes behaviour for a deployment that has not set the knob exp
 - Deleting an agent now removes its tool-call records from the DM sessions its partners
   keep. The delete matched them by the agent's id, but they carry its name, so none were
   removed. Records left behind by agents deleted before this release stay in the
-  database; they are never attributed to a new agent created with the same name, since
-  the DM-ended list also checks which agent ran them.
+  database. They are never listed in the DM-ended prompt of a new agent created with the
+  same name, since that list also checks which agent ran them, but they still show under
+  that name in the DM's tool-call history (`GET /sessions/{id}/tool-calls` and the web
+  UI), as before. Deleting an agent with that name again removes them.
 - A DM's rolling compaction summary no longer carries one agent's "you". Both participants
   share that summary, and the compacting agent's lines reached the summarizer as
   `You (<name>)`, so its "you" could end up in text the peer read as its own. The
