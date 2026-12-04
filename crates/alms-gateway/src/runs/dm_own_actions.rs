@@ -13,7 +13,9 @@
 //! one line each.
 //!
 //! Only the reader's own calls are listed. A peer's tool calls and results
-//! stay private to the peer, as they do in DM compaction.
+//! stay private to the peer, as they do in DM compaction: the caller loads
+//! rows with `SqliteStore::load_agent_tool_calls_for_session`, which never
+//! reads the peer's.
 
 use std::collections::HashMap;
 
@@ -27,10 +29,11 @@ use alms_session::SessionToolCall;
 /// [`format_own_dm_actions`] instead.
 pub(crate) const DM_OWN_ACTIONS_MAX_CHARS: usize = 1500;
 
-/// First line of the block. The own-turns note refers to it by this name.
+/// First line of the block. The own-turns note sentences in
+/// `notifications.rs` refer to it by this name (a test pins that).
 pub(crate) const OWN_ACTIONS_HEADING: &str = "Your actions there:";
 
-/// Room kept for the `[N earlier actions omitted]` line when the block is
+/// Room kept for the `[N earlier action(s) omitted]` line when the block is
 /// cut.
 const OMITTED_NOTE_RESERVE: usize = 40;
 
@@ -40,6 +43,10 @@ const MESSAGE_EXCERPT_CHARS: usize = 300;
 const COMMAND_EXCERPT_CHARS: usize = 160;
 /// How much of a subagent task is quoted.
 const TASK_EXCERPT_CHARS: usize = 120;
+/// How much of a file path is quoted.
+const PATH_EXCERPT_CHARS: usize = 160;
+/// How much of an agent name or task id is quoted.
+const NAME_EXCERPT_CHARS: usize = 60;
 /// How much of a failure reason is quoted.
 const REASON_EXCERPT_CHARS: usize = 120;
 /// How much of an unrecognised tool's arguments is quoted.
@@ -59,33 +66,34 @@ fn is_read_only(tool: &str) -> bool {
 /// Render the reader's own tool calls in a DM session as a
 /// `Your actions there:` block, one line per call, oldest first.
 ///
-/// `records` is the DM session's `run_tool_calls`
-/// (`SqliteStore::load_tool_calls_for_session`), in the order that returns
-/// them. Only `Assistant` rows whose `from_agent` is `reader_name` are
-/// listed: a row with no `from_agent` is left out rather than guessed at,
-/// because the other participant's calls are in the same session and must
-/// not be passed off as the reader's. Every DM run sets `from_agent` (a DM
-/// participant always has a registry name); only rows written before #696
-/// lack it.
+/// `records` is the reader's rows of the conversation being reported, in
+/// run order then `seq` (`SqliteStore::load_agent_tool_calls_for_session`,
+/// limited by the caller to that conversation). As a second guard, only
+/// `Assistant` rows whose `from_agent` is `reader_name` are listed; a row
+/// with no `from_agent` is never guessed to be the reader's.
 ///
-/// Each call becomes `[HH:MM] <summary>`; `send_message` lines carry the
-/// recipient and an excerpt, and say when the matching tool result shows
-/// the message was not delivered. Consecutive read-only calls share one
+/// Each call becomes `[HH:MM] <summary>` (UTC). A call's result row marks
+/// it: `send_message` lines say `(not delivered: …)` or, with no result row,
+/// `(outcome not recorded)`; other lines say `(failed: …)`, `(denied)` or
+/// `(exit N)` by the runtime's own success rule
+/// ([`alms_runtime::tool_result_ok`]). Consecutive read-only calls share one
 /// line. When the block would exceed `budget` bytes the oldest lines are
-/// dropped, newest kept, behind an `[N earlier actions omitted]` line.
+/// dropped behind an `[N earlier action(s) omitted]` line; the newest line
+/// is always kept, cut to fit if it has to be.
 ///
-/// Returns an empty string when the reader made no calls in the session.
+/// Returns an empty string when the reader made no calls.
 pub(crate) fn format_own_dm_actions(
     records: &[SessionToolCall],
     reader_name: &str,
     budget: usize,
 ) -> String {
-    let results = ToolResults::index(records);
+    let mut results = ToolResults::index(records);
 
     // (line, number of calls it stands for)
     let mut lines: Vec<(String, usize)> = Vec::new();
-    // Index into `lines` of the read-only group still open, if any.
-    let mut open_reads: Option<(usize, Vec<String>)> = None;
+    // The read-only group still open, if any: its index in `lines`, its
+    // timestamp prefix and the distinct tools in it.
+    let mut open_reads: Option<(usize, String, Vec<String>)> = None;
 
     for call in records {
         let rec = &call.record;
@@ -93,21 +101,22 @@ pub(crate) fn format_own_dm_actions(
             continue;
         }
         let tool = rec.tool_name.as_deref().unwrap_or("unknown tool");
-        let ts = rec.timestamp.format("%H:%M");
+        let ts = rec.timestamp.format("%H:%M").to_string();
 
         if is_read_only(tool) {
             match &mut open_reads {
-                Some((idx, names)) => {
-                    lines[*idx].1 += 1;
+                Some((idx, prefix, names)) => {
                     if !names.iter().any(|n| n == tool) {
                         names.push(tool.to_string());
                     }
-                    lines[*idx].0 = read_group_line(&lines[*idx].0, lines[*idx].1, names);
+                    let line = &mut lines[*idx];
+                    line.1 += 1;
+                    line.0 = read_group_line(prefix, line.1, names);
                 }
                 None => {
                     let names = vec![tool.to_string()];
-                    lines.push((read_group_line(&format!("[{ts}]"), 1, &names), 1));
-                    open_reads = Some((lines.len() - 1, names));
+                    lines.push((read_group_line(&ts, 1, &names), 1));
+                    open_reads = Some((lines.len() - 1, ts, names));
                 }
             }
             continue;
@@ -119,7 +128,7 @@ pub(crate) fn format_own_dm_actions(
             .as_deref()
             .and_then(|p| serde_json::from_str(p).ok())
             .unwrap_or(serde_json::Value::Null);
-        let result = results.find(call);
+        let result = results.take(call);
         lines.push((format!("[{ts}] {}", summarize(tool, &params, result)), 1));
     }
 
@@ -139,11 +148,14 @@ pub(crate) fn format_own_dm_actions(
     }
 
     // Keep the newest lines that fit, leaving room for the heading and the
-    // omitted note.
+    // omitted note. The newest line is kept whatever its length — cut to
+    // the room if it must be — so the block never loses the last action.
     let room = budget.saturating_sub(OWN_ACTIONS_HEADING.len() + OMITTED_NOTE_RESERVE);
-    let mut start = lines.len();
-    let mut used = 0usize;
-    for (i, (line, _)) in lines.iter().enumerate().rev() {
+    let last = lines.len() - 1;
+    let newest = cut_to_bytes(&lines[last].0, room.saturating_sub(1));
+    let mut used = newest.len() + 1;
+    let mut start = last;
+    for (i, (line, _)) in lines[..last].iter().enumerate().rev() {
         let cost = line.len() + 1;
         if used + cost > room {
             break;
@@ -152,35 +164,53 @@ pub(crate) fn format_own_dm_actions(
         start = i;
     }
     let omitted: usize = lines[..start].iter().map(|(_, calls)| calls).sum();
-    let mut out = format!("{OWN_ACTIONS_HEADING}\n[{omitted} earlier action(s) omitted]");
-    for (line, _) in &lines[start..] {
+    let mut out = OWN_ACTIONS_HEADING.to_string();
+    if omitted > 0 {
+        out.push_str(&format!("\n[{omitted} earlier action(s) omitted]"));
+    }
+    for (line, _) in &lines[start..last] {
         out.push('\n');
         out.push_str(line);
     }
+    out.push('\n');
+    out.push_str(&newest);
     out
 }
 
-/// Rebuild a read-only group's line, keeping its `[HH:MM]` prefix.
-fn read_group_line(previous: &str, count: usize, names: &[String]) -> String {
-    let prefix = previous.split(' ').next().unwrap_or_default();
+/// A read-only group's line.
+fn read_group_line(ts: &str, count: usize, names: &[String]) -> String {
     let noun = if count == 1 { "lookup" } else { "lookups" };
-    format!("{prefix} {count} read-only {noun} ({})", names.join(", "))
+    format!("[{ts}] {count} read-only {noun} ({})", names.join(", "))
 }
 
-/// The `Tool` rows of a session, indexed so a call finds its own result.
+/// One `Tool` row, as a candidate result for a call that has no
+/// invocation id.
+struct LegacyResult<'a> {
+    seq: u32,
+    tool_id: Option<&'a str>,
+    result: &'a str,
+    used: bool,
+}
+
+/// The `Tool` rows of the records, indexed so each call finds its own
+/// result.
 ///
-/// Keyed by ALMS's invocation id when the row has one (unique), otherwise by
-/// the provider's `tool_id` within the run: provider ids are only unique
-/// inside a turn, and some providers reuse short ones across runs.
+/// A call with a `tool_invocation_id` (every row written since migration 5)
+/// is matched on it and on nothing else: it is unique. A call without one
+/// (written before) is paired with the first unused result row in the same
+/// run with the same provider `tool_id` and a higher `seq` — a turn's calls
+/// come before that turn's results. The `tool_id` alone is not unique even
+/// within a run: Gemini's ids restart with every response (`gemini_call_1`
+/// on each turn).
 struct ToolResults<'a> {
     by_invocation: HashMap<&'a str, &'a str>,
-    by_tool_id: HashMap<(RunId, &'a str), &'a str>,
+    legacy: HashMap<RunId, Vec<LegacyResult<'a>>>,
 }
 
 impl<'a> ToolResults<'a> {
     fn index(records: &'a [SessionToolCall]) -> Self {
         let mut by_invocation = HashMap::new();
-        let mut by_tool_id = HashMap::new();
+        let mut legacy: HashMap<RunId, Vec<LegacyResult<'a>>> = HashMap::new();
         for call in records {
             let rec = &call.record;
             if rec.role != ToolCallRole::Tool {
@@ -189,30 +219,41 @@ impl<'a> ToolResults<'a> {
             let Some(result) = rec.result.as_deref() else {
                 continue;
             };
-            if let Some(id) = rec.tool_invocation_id.as_deref() {
-                by_invocation.insert(id, result);
+            match rec.tool_invocation_id.as_deref() {
+                Some(id) => {
+                    by_invocation.insert(id, result);
+                }
+                None => legacy.entry(call.run_id).or_default().push(LegacyResult {
+                    seq: rec.seq,
+                    tool_id: rec.tool_id.as_deref(),
+                    result,
+                    used: false,
+                }),
             }
-            if let Some(id) = rec.tool_id.as_deref() {
-                by_tool_id.insert((call.run_id, id), result);
-            }
+        }
+        for rows in legacy.values_mut() {
+            rows.sort_by_key(|row| row.seq);
         }
         Self {
             by_invocation,
-            by_tool_id,
+            legacy,
         }
     }
 
-    fn find(&self, call: &SessionToolCall) -> Option<&'a str> {
+    /// The result row for `call`, consumed so no other call can claim it.
+    fn take(&mut self, call: &SessionToolCall) -> Option<&'a str> {
         let rec = &call.record;
-        rec.tool_invocation_id
-            .as_deref()
-            .and_then(|id| self.by_invocation.get(id))
-            .or_else(|| {
-                rec.tool_id
-                    .as_deref()
-                    .and_then(|id| self.by_tool_id.get(&(call.run_id, id)))
-            })
-            .copied()
+        if let Some(id) = rec.tool_invocation_id.as_deref() {
+            return self.by_invocation.get(id).copied();
+        }
+        let tool_id = rec.tool_id.as_deref()?;
+        let row = self
+            .legacy
+            .get_mut(&call.run_id)?
+            .iter_mut()
+            .find(|row| !row.used && row.seq > rec.seq && row.tool_id == Some(tool_id))?;
+        row.used = true;
+        Some(row.result)
     }
 }
 
@@ -223,7 +264,7 @@ fn summarize(tool: &str, params: &serde_json::Value, result: Option<&str>) -> St
         "send_message" => {
             let line = format!(
                 "sent to \"{}\": \"{}\"",
-                str_param("to"),
+                excerpt(str_param("to"), NAME_EXCERPT_CHARS),
                 excerpt(str_param("message"), MESSAGE_EXCERPT_CHARS)
             );
             match result {
@@ -234,20 +275,33 @@ fn summarize(tool: &str, params: &serde_json::Value, result: Option<&str>) -> St
                 },
             }
         }
-        "ignore_message" => "ended the conversation".to_string(),
-        "fs_write" => with_failure(format!("wrote {}", str_param("path")), result),
-        "fs_edit" => with_failure(format!("edited {}", str_param("path")), result),
-        "shell" | "shell_exec" => with_failure(
-            format!(
-                "ran: {}",
-                excerpt(str_param("command"), COMMAND_EXCERPT_CHARS)
-            ),
+        "ignore_message" => with_failure("ended the conversation".to_string(), result),
+        "fs_write" => with_failure(
+            format!("wrote {}", excerpt(str_param("path"), PATH_EXCERPT_CHARS)),
             result,
         ),
+        "fs_edit" => with_failure(
+            format!("edited {}", excerpt(str_param("path"), PATH_EXCERPT_CHARS)),
+            result,
+        ),
+        "shell" | "shell_exec" => {
+            let command = excerpt(str_param("command"), COMMAND_EXCERPT_CHARS);
+            let line = if let Some(task) = params.get("check_task").and_then(|v| v.as_str()) {
+                format!(
+                    "checked background task {}",
+                    excerpt(task, NAME_EXCERPT_CHARS)
+                )
+            } else if params.get("run_in_background").and_then(|v| v.as_bool()) == Some(true) {
+                format!("started in the background: {command}")
+            } else {
+                format!("ran: {command}")
+            };
+            with_failure(line, result)
+        }
         "invoke_agent" => {
             let who = match str_param("name") {
                 "" => "an unnamed subagent".to_string(),
-                name => format!("subagent \"{name}\""),
+                name => format!("subagent \"{}\"", excerpt(name, NAME_EXCERPT_CHARS)),
             };
             let background = if params.get("background").and_then(|v| v.as_bool()) == Some(true) {
                 " in the background"
@@ -270,13 +324,16 @@ fn summarize(tool: &str, params: &serde_json::Value, result: Option<&str>) -> St
                     excerpt(&other.to_string(), OTHER_PARAMS_EXCERPT_CHARS)
                 ),
             };
-            with_failure(format!("{tool}{args}"), result)
+            with_failure(
+                format!("{}{args}", excerpt(tool, NAME_EXCERPT_CHARS)),
+                result,
+            )
         }
     }
 }
 
-/// Append `(failed: …)` (or `(exit N)` for a shell command) when the call's
-/// result says it did not succeed.
+/// Append `(failed: …)`, `(denied)` or `(exit N)` when the call's result
+/// says it did not succeed.
 fn with_failure(line: String, result: Option<&str>) -> String {
     match result.and_then(failure_reason) {
         Some(reason) => format!("{line} ({reason})"),
@@ -284,37 +341,60 @@ fn with_failure(line: String, result: Option<&str>) -> String {
     }
 }
 
-/// Why a tool result counts as a failure, or `None` for success (or a
+/// Why a tool result counts as a failure, or `None` for success (or for a
 /// result too mangled to tell, such as one cut short by the in-loop
 /// truncation).
+///
+/// Success is decided by [`alms_runtime::tool_result_ok`], the rule behind
+/// the `ok` flag the runtime stores on the same row; a reason is pulled out
+/// only once it says the call failed. A tool that returned `Err` is
+/// persisted as `Error: <text>`.
 fn failure_reason(result: &str) -> Option<String> {
     if let Some(rest) = result.strip_prefix("Error: ") {
         return Some(format!("failed: {}", excerpt(rest, REASON_EXCERPT_CHARS)));
     }
     let value: serde_json::Value = serde_json::from_str(result).ok()?;
+    if alms_runtime::tool_result_ok(&value) {
+        return None;
+    }
+    // `tool_result_ok` passes every non-object, so this is an object.
     let obj = value.as_object()?;
     if let Some(code) = obj.get("exit_code").and_then(|v| v.as_i64())
         && code != 0
     {
         return Some(format!("exit {code}"));
     }
-    if obj.get("user_denied").and_then(|v| v.as_bool()) == Some(true) {
+    if is_denial(&value) {
         return Some("denied".to_string());
     }
-    if obj.get("approval_unavailable").and_then(|v| v.as_bool()) == Some(true) {
-        return Some("denied: approval could not be requested".to_string());
+    if let Some(error) = obj
+        .get("error")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("failed: {}", excerpt(error, REASON_EXCERPT_CHARS)));
     }
-    obj.get("error").map(|e| {
-        let text = e
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| e.to_string());
-        format!("failed: {}", excerpt(&text, REASON_EXCERPT_CHARS))
-    })
+    if let Some(status) = obj.get("status").and_then(|v| v.as_i64()) {
+        return Some(format!("failed: status {status}"));
+    }
+    Some("failed".to_string())
+}
+
+/// An approval-gate denial, by a person (`user_denied`) or because no one
+/// could be asked (`approval_unavailable`).
+fn is_denial(value: &serde_json::Value) -> bool {
+    ["user_denied", "approval_unavailable"]
+        .iter()
+        .any(|key| value.get(*key).and_then(|v| v.as_bool()) == Some(true))
 }
 
 /// Why a `send_message` result shows the message was not delivered, or
 /// `None` when it was.
+///
+/// Known shapes get a short fixed reason: a fold's `note` is an instruction
+/// written for the live turn ("include the content in your final reply
+/// text instead"), and quoting it here would read as if the message had
+/// gone out by another route. Only a real error keeps its text.
 fn undelivered_reason(result: &str) -> Option<String> {
     if let Some(rest) = result.strip_prefix("Error: ") {
         return Some(excerpt(rest, REASON_EXCERPT_CHARS));
@@ -325,9 +405,19 @@ fn undelivered_reason(result: &str) -> Option<String> {
     if value.get("delivered").and_then(|v| v.as_bool()) == Some(true) {
         return None;
     }
-    let reason = ["error", "note"]
-        .iter()
-        .find_map(|key| value.get(*key).and_then(|v| v.as_str()))
+    // A fold inside a DM run is always the implicit-reply fold: the
+    // post-end fold applies to the turn after a DM ends, which does not
+    // run in the DM session.
+    if value.get("folded").and_then(|v| v.as_bool()) == Some(true) {
+        return Some("you were already in a conversation with them".to_string());
+    }
+    if is_denial(&value) {
+        return Some("denied".to_string());
+    }
+    let reason = value
+        .get("error")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
         .unwrap_or("no reason given");
     Some(excerpt(reason, REASON_EXCERPT_CHARS))
 }
@@ -344,6 +434,24 @@ fn excerpt(text: &str, max_chars: usize) -> String {
     cut
 }
 
+/// `line` cut to at most `max_bytes` bytes on a character boundary, with
+/// `…` when cut.
+fn cut_to_bytes(line: &str, max_bytes: usize) -> String {
+    if line.len() <= max_bytes {
+        return line.to_string();
+    }
+    let keep = max_bytes.saturating_sub('…'.len_utf8());
+    let mut out = String::with_capacity(max_bytes);
+    for ch in line.chars() {
+        if out.len() + ch.len_utf8() > keep {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,6 +463,8 @@ mod tests {
         run_id: RunId,
         agent: Option<String>,
         seq: u32,
+        /// Stamp rows with invocation ids, as v0.2.4 does.
+        invocation_ids: bool,
         rows: Vec<SessionToolCall>,
     }
 
@@ -364,6 +474,7 @@ mod tests {
                 run_id: RunId::new(),
                 agent: Some(agent.to_string()),
                 seq: 0,
+                invocation_ids: false,
                 rows: Vec::new(),
             }
         }
@@ -375,50 +486,70 @@ mod tests {
             }
         }
 
-        fn row(&mut self, role: ToolCallRole, tool: &str, minute: u32) -> ToolCallRecord {
-            self.seq += 1;
-            ToolCallRecord {
+        fn row(
+            &mut self,
+            role: ToolCallRole,
+            tool: &str,
+            tool_id: &str,
+            minute: u32,
+        ) -> SessionToolCall {
+            let record = ToolCallRecord {
                 seq: self.seq,
                 role,
                 tool_name: Some(tool.to_string()),
-                tool_id: Some(format!("call_{}", self.seq / 2)),
+                tool_id: Some(tool_id.to_string()),
                 tool_invocation_id: None,
                 params: None,
                 result: None,
                 timestamp: Utc.with_ymd_and_hms(2026, 12, 1, 10, minute, 0).unwrap(),
                 from_agent: self.agent.clone(),
+            };
+            self.seq += 1;
+            SessionToolCall {
+                run_id: self.run_id,
+                record,
             }
         }
 
-        /// A call and, when `result` is given, its result row.
-        fn call(
+        /// A call with provider id `tool_id`, and its result row when
+        /// `result` is given.
+        fn call_with_id(
             mut self,
+            tool_id: &str,
             tool: &str,
             params: serde_json::Value,
             result: Option<serde_json::Value>,
             minute: u32,
         ) -> Self {
-            let mut call = self.row(ToolCallRole::Assistant, tool, minute);
-            call.tool_id = Some(format!("call_{}", self.seq));
-            call.params = Some(params.to_string());
-            let tool_id = call.tool_id.clone();
-            self.rows.push(SessionToolCall {
-                run_id: self.run_id,
-                record: call,
-            });
+            let invocation = self
+                .invocation_ids
+                .then(|| uuid::Uuid::new_v4().to_string());
+            let mut call = self.row(ToolCallRole::Assistant, tool, tool_id, minute);
+            call.record.params = Some(params.to_string());
+            call.record.tool_invocation_id = invocation.clone();
+            self.rows.push(call);
             if let Some(result) = result {
-                let mut row = self.row(ToolCallRole::Tool, tool, minute);
-                row.tool_id = tool_id;
-                row.result = Some(match result {
+                let mut row = self.row(ToolCallRole::Tool, tool, tool_id, minute);
+                row.record.tool_invocation_id = invocation;
+                row.record.result = Some(match result {
                     serde_json::Value::String(s) => s,
                     other => other.to_string(),
                 });
-                self.rows.push(SessionToolCall {
-                    run_id: self.run_id,
-                    record: row,
-                });
+                self.rows.push(row);
             }
             self
+        }
+
+        /// A call with a fresh provider id.
+        fn call(
+            self,
+            tool: &str,
+            params: serde_json::Value,
+            result: Option<serde_json::Value>,
+            minute: u32,
+        ) -> Self {
+            let id = format!("call_{}", self.seq);
+            self.call_with_id(&id, tool, params, result, minute)
         }
     }
 
@@ -426,14 +557,18 @@ mod tests {
         Some(serde_json::json!({"delivered": true, "dm_session_id": "x", "note": "ok"}))
     }
 
-    /// Only the reader's own calls are listed: the peer's calls in the same
-    /// DM session stay private, and a row with no `from_agent` is not
-    /// guessed to be the reader's.
+    fn send(to: &str, message: &str) -> serde_json::Value {
+        serde_json::json!({"to": to, "message": message})
+    }
+
+    /// Only the reader's own calls are listed: the peer's calls stay
+    /// private, and a row with no `from_agent` is not guessed to be the
+    /// reader's.
     #[test]
     fn own_dm_actions_lists_reader_calls_only() {
         let lead = Run::new("Lead").call(
             "send_message",
-            serde_json::json!({"to": "Coder", "message": "Fix the float bug."}),
+            send("Coder", "Fix the float bug."),
             delivered(),
             1,
         );
@@ -446,7 +581,7 @@ mod tests {
             )
             .call(
                 "send_message",
-                serde_json::json!({"to": "Coder", "message": "peer private"}),
+                send("Coder", "peer private"),
                 delivered(),
                 2,
             );
@@ -479,28 +614,16 @@ mod tests {
             )
             .call("fs_grep", serde_json::json!({"pattern": "x"}), None, 0)
             .call("fs_read", serde_json::json!({"path": "b.py"}), None, 1)
+            .call("send_message", send("Coder", &long_message), delivered(), 2)
             .call(
                 "send_message",
-                serde_json::json!({"to": "Coder", "message": long_message}),
-                delivered(),
-                2,
-            )
-            .call(
-                "send_message",
-                serde_json::json!({"to": "Reviewer", "message": "done?"}),
-                Some(serde_json::json!({"delivered": false, "folded": true,
-                    "note": "You are already in a direct conversation with 'Reviewer'."})),
-                2,
-            )
-            .call(
-                "send_message",
-                serde_json::json!({"to": "Ghost", "message": "hi"}),
+                send("Ghost", "hi"),
                 Some(serde_json::json!({"error": "Agent 'Ghost' not found."})),
                 2,
             )
             .call(
                 "send_message",
-                serde_json::json!({"to": "Coder", "message": "and this"}),
+                send("Coder", "and this"),
                 Some(serde_json::json!(
                     "Error: Message delivery failed: bus closed"
                 )),
@@ -547,79 +670,244 @@ mod tests {
         );
         assert_eq!(
             lines[3],
-            "[10:02] sent to \"Reviewer\": \"done?\" (not delivered: You are already in a \
-             direct conversation with 'Reviewer'.)"
-        );
-        assert_eq!(
-            lines[4],
             "[10:02] sent to \"Ghost\": \"hi\" (not delivered: Agent 'Ghost' not found.)"
         );
         assert_eq!(
-            lines[5],
+            lines[4],
             "[10:02] sent to \"Coder\": \"and this\" (not delivered: Message delivery failed: \
              bus closed)"
         );
-        assert_eq!(lines[6], "[10:03] wrote src/calc.py");
+        assert_eq!(lines[5], "[10:03] wrote src/calc.py");
         assert_eq!(
-            lines[7],
+            lines[6],
             "[10:03] edited src/x.py (failed: old_string not found)"
         );
         assert!(
-            lines[8].starts_with("[10:04] ran: pytest -q tests/test_a.py")
-                && lines[8].ends_with("… (exit 1)"),
+            lines[7].starts_with("[10:04] ran: pytest -q tests/test_a.py")
+                && lines[7].ends_with("… (exit 1)"),
             "{}",
-            lines[8]
+            lines[7]
         );
         assert!(
-            lines[8].chars().count() < 200,
+            lines[7].chars().count() < 200,
             "the command is cut: {}",
-            lines[8]
+            lines[7]
         );
-        assert_eq!(lines[9], "[10:05] 1 read-only lookup (list_agents)");
+        assert_eq!(lines[8], "[10:05] 1 read-only lookup (list_agents)");
         assert_eq!(
-            lines[10],
+            lines[9],
             "[10:06] gave subagent \"tester\" in the background: \"Run the suite\""
         );
-        assert_eq!(lines[11], "[10:07] ended the conversation");
-        assert_eq!(lines.len(), 12, "{out}");
+        assert_eq!(lines[10], "[10:07] ended the conversation");
+        assert_eq!(lines.len(), 11, "{out}");
+    }
+
+    /// The implicit-reply fold's result note is an instruction for the live
+    /// turn. Quoted, it reads as if the message reached the peer some other
+    /// way; the list gives a short fixed reason instead. Denied sends say
+    /// so instead of "no reason given".
+    #[test]
+    fn own_dm_actions_gives_fixed_reasons_for_folded_and_denied_sends() {
+        // The exact result `SendMessageTool::folded_peer_result` returns for
+        // `DmFoldReason::ImplicitReply` (crates/alms-tools/src/send_message.rs).
+        let real_fold = serde_json::json!({
+            "delivered": false,
+            "folded": true,
+            "note": "You are already in a direct conversation with 'Reviewer'. Your \
+                     final reply text is delivered to them automatically — do NOT \
+                     use send_message for this. The message was NOT sent; include \
+                     the content in your final reply text instead.",
+        });
+        let run = Run::new("Lead")
+            .call("send_message", send("Reviewer", "done?"), Some(real_fold), 0)
+            .call(
+                "send_message",
+                send("Coder", "go"),
+                Some(serde_json::json!({"user_denied": true, "message": "The user denied this tool call"})),
+                1,
+            )
+            .call(
+                "send_message",
+                send("Coder", "go"),
+                Some(serde_json::json!({"approval_unavailable": true, "message": "no one could be asked"})),
+                2,
+            );
+        let out = format_own_dm_actions(&run.rows, "Lead", DM_OWN_ACTIONS_MAX_CHARS);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[1],
+            "[10:00] sent to \"Reviewer\": \"done?\" (not delivered: you were already in a \
+             conversation with them)"
+        );
+        assert!(!out.contains("delivered to them automatically"), "{out}");
+        assert_eq!(
+            lines[2],
+            "[10:01] sent to \"Coder\": \"go\" (not delivered: denied)"
+        );
+        assert_eq!(
+            lines[3],
+            "[10:02] sent to \"Coder\": \"go\" (not delivered: denied)"
+        );
+    }
+
+    /// Failure marks follow the runtime's `ok` rule: an empty or non-string
+    /// `error` is not a failure, an HTTP status of 400 or more and a
+    /// `status: "failed"` are.
+    #[test]
+    fn own_dm_actions_marks_failures_by_the_runtime_rule() {
+        let run = Run::new("Lead")
+            .call(
+                "fs_write",
+                serde_json::json!({"path": "a"}),
+                Some(serde_json::json!({"error": ""})),
+                0,
+            )
+            .call(
+                "fs_write",
+                serde_json::json!({"path": "b"}),
+                Some(serde_json::json!({"error": null})),
+                0,
+            )
+            .call(
+                "http_get",
+                serde_json::json!({"url": "https://x"}),
+                Some(serde_json::json!({"status": 404})),
+                1,
+            )
+            .call(
+                "shell",
+                serde_json::json!({"check_task": "t-1"}),
+                Some(serde_json::json!({"status": "failed"})),
+                2,
+            )
+            .call(
+                "shell",
+                serde_json::json!({"command": "cargo test", "run_in_background": true}),
+                Some(serde_json::json!({"status": "submitted", "task_id": "t-2"})),
+                3,
+            )
+            .call(
+                "fs_write",
+                serde_json::json!({"path": "c"}),
+                Some(serde_json::json!({"user_denied": true})),
+                4,
+            )
+            .call(
+                "ignore_message",
+                serde_json::json!({}),
+                Some(serde_json::json!(
+                    "Error: Tool execution failed: send_message and ignore_message are \
+                     mutually exclusive"
+                )),
+                5,
+            );
+        let out = format_own_dm_actions(&run.rows, "Lead", 10_000);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[1], "[10:00] wrote a");
+        assert_eq!(lines[2], "[10:00] wrote b");
+        assert_eq!(
+            lines[3],
+            "[10:01] http_get {\"url\":\"https://x\"} (failed: status 404)"
+        );
+        assert_eq!(lines[4], "[10:02] checked background task t-1 (failed)");
+        assert_eq!(lines[5], "[10:03] started in the background: cargo test");
+        assert_eq!(lines[6], "[10:04] wrote c (denied)");
+        assert!(
+            lines[7].starts_with("[10:05] ended the conversation (failed: Tool execution failed"),
+            "a conflicted ignore_message did not end anything: {}",
+            lines[7]
+        );
     }
 
     /// A send whose result row never landed (the run was cut short between
     /// the call and its result) is not claimed delivered.
     #[test]
     fn own_dm_actions_marks_a_send_with_no_result() {
-        let run = Run::new("Lead").call(
-            "send_message",
-            serde_json::json!({"to": "Coder", "message": "hi"}),
-            None,
-            0,
-        );
+        let run = Run::new("Lead").call("send_message", send("Coder", "hi"), None, 0);
         let out = format_own_dm_actions(&run.rows, "Lead", DM_OWN_ACTIONS_MAX_CHARS);
         assert!(out.ends_with("\"hi\" (outcome not recorded)"), "{out}");
     }
 
-    /// A result is matched to its call within its own run: providers reuse
-    /// short tool ids across runs, so `call_1` in one run says nothing about
-    /// `call_1` in another.
+    /// Rows written since migration 5 match on the invocation id, whatever
+    /// the provider ids say — here both calls share one.
     #[test]
-    fn own_dm_actions_matches_results_within_the_run() {
-        let failed = Run::new("Lead").call(
-            "send_message",
-            serde_json::json!({"to": "Coder", "message": "first"}),
-            Some(serde_json::json!({"error": "nope"})),
-            0,
+    fn own_dm_actions_matches_results_by_invocation_id() {
+        let mut run = Run::new("Lead");
+        run.invocation_ids = true;
+        let run = run
+            .call_with_id(
+                "call_1",
+                "send_message",
+                send("Coder", "first"),
+                Some(serde_json::json!({"error": "nope"})),
+                0,
+            )
+            .call_with_id(
+                "call_1",
+                "send_message",
+                send("Coder", "second"),
+                delivered(),
+                1,
+            );
+        assert!(
+            run.rows
+                .iter()
+                .all(|r| r.record.tool_invocation_id.is_some())
         );
-        let ok = Run::new("Lead").call(
-            "send_message",
-            serde_json::json!({"to": "Coder", "message": "second"}),
-            delivered(),
-            1,
-        );
-        assert_eq!(failed.rows[0].record.tool_id, ok.rows[0].record.tool_id);
-        let records = [failed.rows, ok.rows].concat();
-        let out = format_own_dm_actions(&records, "Lead", DM_OWN_ACTIONS_MAX_CHARS);
+        let out = format_own_dm_actions(&run.rows, "Lead", DM_OWN_ACTIONS_MAX_CHARS);
         assert!(out.contains("\"first\" (not delivered: nope)"), "{out}");
         assert!(out.ends_with("\"second\""), "{out}");
+
+        // A call whose invocation id has no result row is not paired by its
+        // provider id with someone else's result.
+        let mut orphan = run.rows.clone();
+        orphan.remove(1); // "first"'s result
+        let out = format_own_dm_actions(&orphan, "Lead", DM_OWN_ACTIONS_MAX_CHARS);
+        assert!(out.contains("\"first\" (outcome not recorded)"), "{out}");
+    }
+
+    /// Pre-migration rows have no invocation id, and Gemini restarts its
+    /// provider ids on every response: two turns of one run both use
+    /// `gemini_call_1`. Each call pairs with the first unused result after
+    /// it, not with whichever result was indexed last.
+    #[test]
+    fn own_dm_actions_pairs_reused_provider_ids_within_a_run() {
+        let run = Run::new("Lead")
+            .call_with_id(
+                "gemini_call_1",
+                "send_message",
+                send("Coder", "turn one"),
+                Some(serde_json::json!({"error": "bus closed"})),
+                0,
+            )
+            .call_with_id(
+                "gemini_call_1",
+                "send_message",
+                send("Coder", "turn two"),
+                delivered(),
+                1,
+            );
+        let out = format_own_dm_actions(&run.rows, "Lead", DM_OWN_ACTIONS_MAX_CHARS);
+        assert!(
+            out.contains("\"turn one\" (not delivered: bus closed)"),
+            "{out}"
+        );
+        assert!(out.ends_with("\"turn two\""), "{out}");
+
+        // The same id in another run says nothing about this one.
+        let other = Run::new("Lead").call_with_id(
+            "gemini_call_1",
+            "send_message",
+            send("Coder", "other run"),
+            None,
+            2,
+        );
+        let records = [run.rows, other.rows].concat();
+        let out = format_own_dm_actions(&records, "Lead", DM_OWN_ACTIONS_MAX_CHARS);
+        assert!(
+            out.ends_with("\"other run\" (outcome not recorded)"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -628,7 +916,7 @@ mod tests {
         for i in 0..40 {
             run = run.call(
                 "send_message",
-                serde_json::json!({"to": "Coder", "message": format!("step {i} {}", "y".repeat(60))}),
+                send("Coder", &format!("step {i} {}", "y".repeat(60))),
                 delivered(),
                 i,
             );
@@ -655,6 +943,24 @@ mod tests {
         assert!(small.contains("step 39 "), "{small}");
     }
 
+    /// The newest action is kept even when it alone is longer than the
+    /// room, cut to fit; and a field with a newline cannot break the
+    /// one-line-per-call format.
+    #[test]
+    fn own_dm_actions_always_keeps_the_newest_line() {
+        let long_path = format!("src/{}\nevil.py", "d/".repeat(300));
+        let run = Run::new("Lead")
+            .call("ignore_message", serde_json::json!({}), None, 0)
+            .call("fs_write", serde_json::json!({"path": long_path}), None, 1);
+        let out = format_own_dm_actions(&run.rows, "Lead", 150);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3, "{out}");
+        assert_eq!(lines[1], "[1 earlier action(s) omitted]");
+        assert!(lines[2].starts_with("[10:01] wrote src/d/"), "{out}");
+        assert!(lines[2].ends_with('…'), "{out}");
+        assert!(out.len() <= 150, "{} bytes", out.len());
+    }
+
     /// A collapsed read-only line counts every call it stands for in the
     /// omitted note.
     #[test]
@@ -665,7 +971,7 @@ mod tests {
         }
         run = run.call(
             "send_message",
-            serde_json::json!({"to": "Coder", "message": "z".repeat(200)}),
+            send("Coder", &"z".repeat(200)),
             delivered(),
             1,
         );
@@ -677,8 +983,11 @@ mod tests {
     }
 
     #[test]
-    fn excerpt_is_char_safe() {
+    fn excerpt_and_cut_are_char_safe() {
         assert_eq!(excerpt("héllo wörld", 4), "héll…");
         assert_eq!(excerpt("a\n\n  b", 10), "a b");
+        let cut = cut_to_bytes("ééééé", 7);
+        assert_eq!(cut, "éé…");
+        assert!(cut.len() <= 7);
     }
 }

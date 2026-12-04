@@ -298,24 +298,29 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   `denied automatically` in place of `denied by user`. A person's denial is unchanged.
 - A cancelled or failed DM no longer starts a run on the recipient's session.
 - When a DM ends, the transcript in the agent's `[DM conversation ended]` prompt marks
-  the agent's own lines `You (<name>)` in place of its bare name. When at least one line
-  is marked, the prompt also says those turns are the agent's own even though separate DM
-  runs wrote them. An agent that started a DM from its chat used to take its own
-  follow-up turns for another session's. `read_session` on a DM now shows the reader's
+  the agent's own lines `You (<name>)` in place of its bare name. When the prompt carries
+  such lines or the agent's actions list (below), a note tells the agent they are its own
+  record of that conversation and points at `read_messages(from: "<peer>")` for all of it.
+  An agent that started a DM from its chat used to take its own follow-up turns for
+  another session's. `read_session` on a DM now shows the reader's
   own messages as `from: "you"` with role `assistant`, as `read_messages` does.
-- The `[DM conversation ended]` prompt now lists what the agent did in that DM, under
-  `Your actions there:`, after the transcript: each message it sent (recipient and the
-  first 300 characters, marked `not delivered` with the reason when the send failed),
-  each file it wrote or edited, each shell command and subagent task, and the end of the
-  conversation, one line per call with consecutive read-only lookups counted on one line.
-  The list keeps the newest 1,500 characters. Only the agent's own tool calls are listed,
-  never the other participant's. In a browser test an agent sent a third agent the fix
-  list from inside a DM, then told the user it could not tell whether the fix list had
-  been sent: those calls existed only in the DM's tool-call records, not in the
-  transcript. The prompt also no longer says the agent's turns were written "outside this
-  session" and "may not appear" in it. It now tells the agent the lines and actions are
-  its own record and points it at `read_messages` for the full conversation. Tool calls
-  recorded by much older versions, which carry no agent name, are left out.
+- The `[DM conversation ended]` prompt now lists what the agent did in the conversation
+  that just ended, under `Your actions there:`, after the transcript: each message it sent
+  (recipient and the first 300 characters), each file it wrote or edited, each shell
+  command and subagent task, and the end of the conversation, one line per call, with
+  consecutive read-only lookups counted on one line. A send is marked
+  `(not delivered: …)` when it failed or `(outcome not recorded)` when its result is
+  missing; other calls are marked `(failed: …)`, `(denied)` or `(exit N)`. The list keeps
+  the newest 1,500 bytes. Only the agent's own tool calls are read, never the other
+  participant's, and earlier conversations with the same peer are not included. In a
+  browser test an agent sent a third agent the fix list from inside a DM, then told the
+  user it could not tell whether the fix list had been sent: those calls existed only in
+  the DM's tool-call records, not in the transcript.
+- Deleting an agent now removes its tool-call records from the DM sessions its partners
+  keep. The delete matched them by the agent's id, but they carry its name, so none were
+  removed. Records left behind by agents deleted before this release stay in the
+  database; they are never attributed to a new agent created with the same name, since
+  the DM-ended list also checks which agent ran them.
 - A DM's rolling compaction summary no longer carries one agent's "you". Both participants
   share that summary, and the compacting agent's lines reached the summarizer as
   `You (<name>)`, so its "you" could end up in text the peer read as its own. The

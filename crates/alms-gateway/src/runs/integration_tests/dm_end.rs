@@ -571,22 +571,109 @@ async fn dm_ended_prompt_marks_the_readers_own_turns() {
         "the prompt explains the label; got: {prompt}"
     );
     assert!(
-        !prompt.contains("Your actions there:"),
-        "alice made no tool calls in the DM, so there is no actions list; got: {prompt}"
+        !prompt.contains("Your actions there"),
+        "alice made no tool calls in the DM: no actions list, and the note does \
+         not mention one; got: {prompt}"
     );
 
     shutdown_token.cancel();
+}
+
+/// One tool call (and optionally its result) for [`seed_dm_run`].
+type SeedCall<'a> = (&'a str, serde_json::Value, Option<serde_json::Value>);
+
+/// Record one DM run by `agent` on `dm_session`, the way `execute_run` does:
+/// a `runs` row registered to the agent, then its tool calls (`seq` from 0
+/// in the run, `from_agent` the agent's name).
+fn seed_dm_run(
+    state: &AppState,
+    dm_session: SessionId,
+    agent_id: AgentId,
+    agent_name: &str,
+    calls: &[SeedCall<'_>],
+) {
+    use alms_core::{ToolCallRecord, ToolCallRole};
+    let store = state.session_manager.store().expect("sqlite store");
+    let run = Run::new(dm_session, agent_id, "dm turn".to_string());
+    store.save_run(&run).unwrap();
+    let mut records = Vec::new();
+    for (i, (tool, params, result)) in calls.iter().enumerate() {
+        let invocation = uuid::Uuid::new_v4().to_string();
+        let row = |role, params: Option<String>, result: Option<String>, seq| ToolCallRecord {
+            seq,
+            role,
+            tool_name: Some(tool.to_string()),
+            tool_id: Some(format!("call_{i}")),
+            tool_invocation_id: Some(invocation.clone()),
+            params,
+            result,
+            timestamp: chrono::Utc::now(),
+            from_agent: Some(agent_name.to_string()),
+        };
+        let seq = records.len() as u32;
+        records.push(row(
+            ToolCallRole::Assistant,
+            Some(params.to_string()),
+            None,
+            seq,
+        ));
+        if let Some(result) = result {
+            records.push(row(
+                ToolCallRole::Tool,
+                None,
+                Some(result.to_string()),
+                seq + 1,
+            ));
+        }
+    }
+    store
+        .save_tool_calls(run.run_id, dm_session, &records)
+        .unwrap();
+}
+
+/// Feed one `ConversationEnded` trigger for `reader` (whose peer is `peer`)
+/// through the real trigger loop, routed to the reader's web chat, and
+/// return the notification run's input.
+async fn dm_ended_prompt_for(
+    state: &AppState,
+    reader_id: AgentId,
+    peer_id: AgentId,
+    peer_name: &str,
+) -> String {
+    let web_session = state.session_manager.get_or_create(reader_id, "web");
+    let (test_tx, test_rx) = mpsc::channel(8);
+    test_tx
+        .send(RunTrigger {
+            agent_id: reader_id,
+            session_id: web_session.id,
+            input: "DM ended".to_string(),
+            source: MessageSource::ConversationEnded {
+                from_agent: peer_id,
+                from_name: peer_name.to_string(),
+                reason: ConversationEndReason::Ignored,
+                self_notification: true,
+                source_session_id: Some(web_session.id),
+            },
+            context_id: web_session.context_id.clone(),
+        })
+        .await
+        .unwrap();
+    drop(test_tx);
+    crate::runs::notifications::run_trigger_loop(test_rx, state.clone()).await;
+    let runs = state.run_manager.list_by_session(web_session.id, 10);
+    assert_eq!(runs.len(), 1, "the end is relayed as one run; got {runs:?}");
+    runs[0].input.clone()
 }
 
 /// The browser-test failure behind "Your actions there": Lead, inside its
 /// DM with Reviewer, sent Coder the fix list and ended the DM. Its web-chat
 /// report run then said it couldn't tell whether Coder got the fix list.
 /// The ended prompt now lists the reader's own tool calls in the DM — and
-/// only the reader's: the peer's calls in the same session stay private.
+/// only the reader's: the peer's calls in the same session stay private,
+/// and so do calls made under the reader's name by an earlier agent of that
+/// name (deleted, its rows left behind).
 #[tokio::test]
 async fn dm_ended_prompt_lists_the_readers_own_actions() {
-    use alms_core::{ToolCallRecord, ToolCallRole};
-
     let (state, shutdown_token, _cr, mut trigger_rx, _dr) = test_app_state_with_sqlite();
     let (alice_id, bob_id) = seed_alice_bob(&state);
     let receipt = state
@@ -602,124 +689,54 @@ async fn dm_ended_prompt_lists_the_readers_own_actions() {
         .await
         .expect("send must succeed");
     let _ = trigger_rx.try_recv();
-    let dm_session_id = receipt.session_id;
+    let dm = receipt.session_id;
 
-    let row = |seq: u32,
-               role: ToolCallRole,
-               agent: &str,
-               tool: &str,
-               params: Option<serde_json::Value>,
-               result: Option<serde_json::Value>| ToolCallRecord {
-        seq,
-        role,
-        tool_name: Some(tool.to_string()),
-        tool_id: Some(format!("call_{}", seq / 2)),
-        tool_invocation_id: None,
-        params: params.map(|p| p.to_string()),
-        result: result.map(|r| r.to_string()),
-        timestamp: chrono::Utc::now(),
-        from_agent: Some(agent.to_string()),
-    };
-    let store = state.session_manager.store().expect("sqlite store");
     // Bob's DM run: a shell call whose command must not reach alice.
-    store
-        .save_tool_calls(
-            RunId::new(),
-            dm_session_id,
-            &[
-                row(
-                    0,
-                    ToolCallRole::Assistant,
-                    "bob",
-                    "shell",
-                    Some(serde_json::json!({"command": "cat bob-private.txt"})),
-                    None,
-                ),
-                row(
-                    1,
-                    ToolCallRole::Tool,
-                    "bob",
-                    "shell",
-                    None,
-                    Some(serde_json::json!({"exit_code": 0, "stdout": "bob output"})),
-                ),
-            ],
-        )
-        .unwrap();
+    seed_dm_run(
+        &state,
+        dm,
+        bob_id,
+        "bob",
+        &[(
+            "shell",
+            serde_json::json!({"command": "cat bob-private.txt"}),
+            Some(serde_json::json!({"exit_code": 0, "stdout": "bob output"})),
+        )],
+    );
+    // An earlier agent called "alice", since deleted: same name, other id.
+    seed_dm_run(
+        &state,
+        dm,
+        AgentId::new(),
+        "alice",
+        &[(
+            "fs_write",
+            serde_json::json!({"path": "old-alice-secret.txt"}),
+            None,
+        )],
+    );
     // Alice's DM run: a send to a third agent, a failed one, and the end.
-    store
-        .save_tool_calls(
-            RunId::new(),
-            dm_session_id,
-            &[
-                row(
-                    2,
-                    ToolCallRole::Assistant,
-                    "alice",
-                    "send_message",
-                    Some(serde_json::json!({"to": "coder", "message": "Fix list: floats."})),
-                    None,
-                ),
-                row(
-                    3,
-                    ToolCallRole::Tool,
-                    "alice",
-                    "send_message",
-                    None,
-                    Some(serde_json::json!({"delivered": true, "note": "ok"})),
-                ),
-                row(
-                    4,
-                    ToolCallRole::Assistant,
-                    "alice",
-                    "send_message",
-                    Some(serde_json::json!({"to": "ghost", "message": "hello?"})),
-                    None,
-                ),
-                row(
-                    5,
-                    ToolCallRole::Tool,
-                    "alice",
-                    "send_message",
-                    None,
-                    Some(serde_json::json!({"error": "Agent 'ghost' not found."})),
-                ),
-                row(
-                    6,
-                    ToolCallRole::Assistant,
-                    "alice",
-                    "ignore_message",
-                    Some(serde_json::json!({})),
-                    None,
-                ),
-            ],
-        )
-        .unwrap();
+    seed_dm_run(
+        &state,
+        dm,
+        alice_id,
+        "alice",
+        &[
+            (
+                "send_message",
+                serde_json::json!({"to": "coder", "message": "Fix list: floats."}),
+                Some(serde_json::json!({"delivered": true, "note": "ok"})),
+            ),
+            (
+                "send_message",
+                serde_json::json!({"to": "ghost", "message": "hello?"}),
+                Some(serde_json::json!({"error": "Agent 'ghost' not found."})),
+            ),
+            ("ignore_message", serde_json::json!({}), None),
+        ],
+    );
 
-    let web_session = state.session_manager.get_or_create(alice_id, "web");
-    let (test_tx, test_rx) = mpsc::channel(8);
-    test_tx
-        .send(RunTrigger {
-            agent_id: alice_id,
-            session_id: web_session.id,
-            input: "DM ended".to_string(),
-            source: MessageSource::ConversationEnded {
-                from_agent: bob_id,
-                from_name: "bob".to_string(),
-                reason: ConversationEndReason::Ignored,
-                self_notification: true,
-                source_session_id: Some(web_session.id),
-            },
-            context_id: web_session.context_id.clone(),
-        })
-        .await
-        .unwrap();
-    drop(test_tx);
-    crate::runs::notifications::run_trigger_loop(test_rx, state.clone()).await;
-
-    let runs = state.run_manager.list_by_session(web_session.id, 10);
-    assert_eq!(runs.len(), 1, "the end is relayed as one run; got {runs:?}");
-    let prompt = &runs[0].input;
+    let prompt = dm_ended_prompt_for(&state, alice_id, bob_id, "bob").await;
     assert!(
         prompt.contains("] sent to \"coder\": \"Fix list: floats.\"\n"),
         "the delivered send is listed, unmarked; got: {prompt}"
@@ -734,10 +751,101 @@ async fn dm_ended_prompt_lists_the_readers_own_actions() {
         !prompt.contains("bob-private") && !prompt.contains("bob output"),
         "the peer's tool calls stay private; got: {prompt}"
     );
+    assert!(
+        !prompt.contains("old-alice-secret"),
+        "a same-name row from another agent id is not alice's; got: {prompt}"
+    );
     let transcript_at = prompt.find("] You (alice): please review calc.py").unwrap();
     let actions_at = prompt.find("Your actions there:").unwrap();
     assert!(transcript_at < actions_at, "{prompt}");
+    assert!(
+        prompt.contains("and \"Your actions there\" lists tool calls you made in it"),
+        "{prompt}"
+    );
     assert!(prompt.contains("read_messages(from: \"bob\")"), "{prompt}");
+
+    shutdown_token.cancel();
+}
+
+/// The list covers only the conversation that just ended. A pair's DM
+/// session is reused for every conversation it has, so without the bound
+/// yesterday's "sent the fix list to coder" would read as today's.
+#[tokio::test]
+async fn dm_ended_prompt_lists_only_the_ended_conversations_actions() {
+    let (state, shutdown_token, _cr, mut trigger_rx, _dr) = test_app_state_with_sqlite();
+    let (alice_id, bob_id) = seed_alice_bob(&state);
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+
+    // Conversation 1: alice sends coder the fix list from inside it.
+    let receipt = state
+        .message_bus
+        .send("alice", alice_id, "bob", bob_id, "first review?", None)
+        .await
+        .expect("send must succeed");
+    pause();
+    seed_dm_run(
+        &state,
+        receipt.session_id,
+        alice_id,
+        "alice",
+        &[(
+            "send_message",
+            serde_json::json!({"to": "coder", "message": "yesterday's fix list"}),
+            Some(serde_json::json!({"delivered": true})),
+        )],
+    );
+    pause();
+    state
+        .message_bus
+        .end_conversation(
+            "bob",
+            bob_id,
+            "alice",
+            alice_id,
+            ConversationEndReason::Ignored,
+        )
+        .await
+        .expect("end must succeed");
+    pause();
+
+    // Conversation 2: alice only writes a file.
+    state
+        .message_bus
+        .send("alice", alice_id, "bob", bob_id, "second review?", None)
+        .await
+        .expect("send must succeed");
+    pause();
+    seed_dm_run(
+        &state,
+        receipt.session_id,
+        alice_id,
+        "alice",
+        &[(
+            "fs_write",
+            serde_json::json!({"path": "today.py"}),
+            Some(serde_json::json!({"path": "today.py"})),
+        )],
+    );
+    pause();
+    state
+        .message_bus
+        .end_conversation(
+            "bob",
+            bob_id,
+            "alice",
+            alice_id,
+            ConversationEndReason::Ignored,
+        )
+        .await
+        .expect("end must succeed");
+    while trigger_rx.try_recv().is_ok() {}
+
+    let prompt = dm_ended_prompt_for(&state, alice_id, bob_id, "bob").await;
+    assert!(prompt.contains("] wrote today.py"), "{prompt}");
+    assert!(
+        !prompt.contains("yesterday's fix list"),
+        "the earlier conversation's send is not this one's; got: {prompt}"
+    );
 
     shutdown_token.cancel();
 }

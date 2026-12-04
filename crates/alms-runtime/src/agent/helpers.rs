@@ -56,7 +56,7 @@
 /// directly (addresses #368 feedback point 6; expanded for #1048 to
 /// recognise the in-band error / HTTP-status / background-failure
 /// conventions).
-pub(crate) fn tool_result_ok(value: &serde_json::Value) -> bool {
+pub fn tool_result_ok(value: &serde_json::Value) -> bool {
     let Some(obj) = value.as_object() else {
         // Non-object results (plain strings from `echo`, JSON null,
         // arrays, numbers) carry no failure signal and are treated as
