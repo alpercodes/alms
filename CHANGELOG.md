@@ -355,17 +355,17 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   its `[Error] … was cut short` record and the held ends are reported on their own,
   saying so; that report may not message the peer that was cut short. If the last one's
   end resumes a scheduled job, it is reported in the job and the held ends are reported
-  on the chat on their own; that report may not message that peer either. Ends routed to a `notifications:` or job session, ends that
-  resume a scheduled job, and interrupted ends are never held. A conversation that goes
-  quiet for 30 minutes without ending is not waited for once it has expired; one that
-  expires during a hold still keeps that hold until the deadline and is named in its
-  note. Holds are kept in memory: a restart drops them, leaving those ends with their
-  banner and no report (`read_messages` still has the conversations). While an end is
-  held the user sees the banner, but the agent is not told about that conversation until
-  the report runs, so a message the user sends meanwhile is answered without it. The
-  banner says the conversation ended, not that a report will follow; saying so needs a
-  web UI change, left for v0.2.5. No stored state changes; nothing is left over from
-  v0.2.3.
+  on the chat on their own; that report may not message that peer either. Ends routed to
+  a `notifications:` or job session, ends that resume a scheduled job, and interrupted
+  ends are never held. A conversation that goes quiet for 30 minutes without ending is
+  not waited for once it has expired; one that expires during a hold still keeps that
+  hold until the deadline and is named in its note. Holds are kept in memory: a restart
+  drops them, leaving those ends with their banner and no report (`read_messages` still
+  has the conversations). While an end is held the user sees the banner, but the agent
+  is not told about that conversation until the report runs, so a message the user sends
+  meanwhile is answered without it. The banner says the conversation ended, not that a
+  report will follow; saying so needs a web UI change, left for v0.2.5. No stored state
+  changes; nothing is left over from v0.2.3.
 - Deleting an agent now removes its tool-call records from the DM sessions its partners
   keep. The delete matched them by the agent's id, but they carry its name, so none were
   removed. Records left behind by agents deleted before this release stay in the

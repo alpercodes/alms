@@ -3721,8 +3721,8 @@ pub(crate) async fn run_trigger_loop(
 
         // DM-chain PR-D: the held ends this trigger released on its own run
         // (an interrupted or job-routed last sibling; folded toward that
-        // sibling's peer), queued after any #1300
-        // record. Fold and label: `held_release_target`.
+        // sibling's peer), queued after any #1300 record. Fold and label:
+        // `held_release_target`.
         if let Some((target, label, report)) = held_release {
             enqueue_triggered_run(
                 &state,
