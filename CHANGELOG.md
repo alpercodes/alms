@@ -730,6 +730,16 @@ one.
   `<form>` clobbering of every getter 3.4.17 changes, and 21 cases under jsdom are
   byte-identical across the two versions (see `docs/frontend.md`). No operator action. The
   committed `static/ui-dist/` bundle is rebuilt.
+- `dompurify` 3.4.17 -> 3.5.0 to clear GHSA-qm7q-q8h9-jg8q (moderate) and
+  GHSA-hrxw-jjj6-2g2j (high): with `SAFE_FOR_TEMPLATES`, a nested `<form>` or an orphaned
+  end tag lets a template expression reassemble when the sanitized output is parsed again.
+  The UI sanitizes a string with no config, so `SAFE_FOR_TEMPLATES` is never set. v0.2.3
+  loads `dompurify` 3.2.4 from esm.sh with the same call, in range for both and exposed to
+  neither. The only output change on the UI's path is fail-closed: `part`, `inputmode`,
+  `exportparts` and `enterkeyhint` inside an `<svg>` are dropped from rendered markdown;
+  their text is kept. A 58-case differential in jsdom and headless Chromium found no other
+  change (see `docs/frontend.md`). No operator action. The committed `static/ui-dist/`
+  bundle is rebuilt.
 - `zod` 4.4.3 -> 4.6.6 to clear GHSA-mrhx-c7xc-m3w5 (high; CVE-2023-54404). A
   size-bounded array, set or map parsed every element before checking its bound, so an
   oversized input could exhaust memory building issues. `zod` ships in the web UI and
