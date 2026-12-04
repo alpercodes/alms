@@ -71,6 +71,10 @@ pub struct MessageBus {
     /// Key: `(dm_context, agent_name)` -- e.g. `("dm:alice:bob", "alice")`.
     /// Value: the SessionId the agent was in when they first called
     /// `send_message` for this DM pair (e.g. their web-chat session).
+    /// Never a `dm:` session: a send from inside another DM records that
+    /// DM's own origin for the agent (the web chat a DM chain started
+    /// from), or nothing when it has none or the origin is a job session.
+    /// See [`Self::source_for_send`].
     ///
     /// Used by `end_conversation` to route the notification run to the
     /// peer's source session instead of an invisible `notifications:` session.
@@ -142,6 +146,24 @@ impl MessageBus {
     /// inherits that DM's recorded origin for the sender, unless the origin
     /// is absent or a job session. Internal sessions (notification, subagent,
     /// episodic) are never sources. See the call site in `MessageBus::send`.
+    ///
+    /// The outer pair's entry is read while holding only the INNER pair's
+    /// transaction lock, so two cases find no entry, record nothing, and
+    /// leave the nested end to the source-less fallback:
+    ///
+    /// - the nested send races the outer DM's end, which clears the outer
+    ///   pair's entries;
+    /// - the outer pair was reaped by the expiry sweep, which `send` runs
+    ///   itself before taking the pair lock -- i.e. any nested send made
+    ///   more than `DEPTH_EXPIRY_SECS` (30 min) after the outer pair's last
+    ///   delivered message.
+    ///
+    /// Do not close that gap by also taking the outer pair's lock here: `send`
+    /// would then hold two pair locks at once, and agents nesting through
+    /// each other's DMs could deadlock in a cycle (Lead in Lead-Reviewer
+    /// sending to Coder, Reviewer in Coder-Reviewer sending to Lead, Coder in
+    /// Coder-Lead sending to Reviewer). The read takes a DashMap guard only
+    /// for the copy, with no await while it is held.
     fn source_for_send(
         &self,
         sender_session: SessionId,
@@ -364,13 +386,10 @@ impl MessageSender for MessageBus {
 
         // --- Track source session for notification routing ---
         //
-        // Store the sender's current session as their "source session" for
-        // this DM pair. Only record it on the FIRST send_message call --
-        // subsequent messages sent from within the DM session itself should
-        // not overwrite the original source. We use `or_insert` to preserve
-        // the first entry.
-        //
-        // What is recorded depends on the sender's current session:
+        // Record at most one source per (pair, sender), on the first send
+        // that yields one (`or_insert`); later sends -- including the
+        // sender's replies from inside this DM -- never replace it. What is
+        // recorded depends on the sender's current session:
         //
         // - An internal non-conversational session (notification, subagent,
         //   episodic) is never a source: nothing is recorded, and the end

@@ -2515,70 +2515,131 @@ async fn send_nested_dm(
     while rx.try_recv().is_ok() {}
 }
 
+/// The user-facing origin contexts a nested DM inherits: a web chat and a
+/// Telegram chat.
+const INHERITED_ORIGIN_CONTEXTS: [&str; 2] = ["web-chat-alice", "telegram_12345"];
+
 /// A nested DM inherits the origin of the DM it was sent from: Alice
-/// messages Bob from her web chat, then from inside the Alice<->Bob DM
-/// messages Charlie. The Alice<->Charlie DM's source for Alice is the web
-/// chat, not the `dm:alice:bob` session -- a run cannot start on a shared DM
-/// session for one agent, and its input would land in the transcript Bob
-/// reads. Ending Alice<->Charlie routes Alice's self-notification to the web
-/// chat, even after the outer DM has ended and dropped its own entry.
+/// messages Bob from her web chat (or Telegram chat), then from inside the
+/// Alice<->Bob DM messages Charlie. The Alice<->Charlie DM's source for
+/// Alice is that chat, not the `dm:alice:bob` session -- a run cannot start
+/// on a shared DM session for one agent, and its input would land in the
+/// transcript Bob reads. Alice ending Alice<->Charlie routes her
+/// self-notification to the chat, even after the outer DM has ended and
+/// dropped its own entry.
 ///
 /// Replaces `test_cross_dm_source_session_recorded` (#680), which pinned the
 /// DM session itself as the source.
 #[tokio::test]
 async fn nested_dm_inherits_origin_session() {
+    for origin_context in INHERITED_ORIGIN_CONTEXTS {
+        let (bus, mut rx) = setup();
+        let ids = (AgentId::new(), AgentId::new(), AgentId::new());
+        let (alice_id, bob_id, charlie_id) = ids;
+
+        let origin = SessionId::new();
+        bus.session_manager
+            .get_or_create_shared(origin, origin_context);
+        send_nested_dm(&bus, &mut rx, ids, "alice", origin).await;
+
+        let key = (dm_context_id("alice", "charlie"), "alice".to_string());
+        assert_eq!(
+            bus.source_sessions.get(&key).map(|entry| *entry.value()),
+            Some(origin),
+            "the nested DM's source for alice must be her {origin_context} session"
+        );
+
+        // The outer DM ends first: its own source entry goes, the nested one
+        // must not go with it.
+        bus.end_conversation(
+            "alice",
+            alice_id,
+            "bob",
+            bob_id,
+            ConversationEndReason::Ignored,
+        )
+        .await
+        .unwrap();
+        while rx.try_recv().is_ok() {}
+
+        bus.end_conversation(
+            "alice",
+            alice_id,
+            "charlie",
+            charlie_id,
+            ConversationEndReason::Ignored,
+        )
+        .await
+        .unwrap();
+
+        let charlie_trigger = rx.try_recv().expect("charlie's end notification");
+        assert_eq!(charlie_trigger.agent_id, charlie_id);
+        assert!(
+            charlie_trigger.context_id.starts_with("notifications:"),
+            "charlie has no origin; got {}",
+            charlie_trigger.context_id
+        );
+
+        let alice_trigger = rx.try_recv().expect("alice's self-notification");
+        assert_eq!(alice_trigger.agent_id, alice_id);
+        assert_eq!(
+            alice_trigger.session_id, origin,
+            "alice's self-notification must route to the {origin_context} session \
+             the chain started from"
+        );
+        assert_eq!(alice_trigger.context_id, origin_context);
+        assert!(
+            matches!(
+                alice_trigger.source,
+                MessageSource::ConversationEnded {
+                    source_session_id: Some(sid),
+                    self_notification: true,
+                    ..
+                } if sid == origin
+            ),
+            "the trigger must carry the {origin_context} session as its source; got {:?}",
+            alice_trigger.source
+        );
+        assert!(rx.try_recv().is_err(), "exactly two end triggers");
+    }
+}
+
+/// The other end of the same chain: Charlie (the nested DM's recipient)
+/// ends it. Alice's peer notification looks up HER source for the nested
+/// pair, which is the inherited web chat, so it lands there with
+/// `self_notification: false`.
+#[tokio::test]
+async fn nested_dm_peer_end_reaches_origin_session() {
     let (bus, mut rx) = setup();
     let ids = (AgentId::new(), AgentId::new(), AgentId::new());
-    let (alice_id, bob_id, charlie_id) = ids;
+    let (alice_id, _, charlie_id) = ids;
 
     let alice_webchat = SessionId::new();
     bus.session_manager
         .get_or_create_shared(alice_webchat, "web-chat-alice");
     send_nested_dm(&bus, &mut rx, ids, "alice", alice_webchat).await;
 
-    let key = (dm_context_id("alice", "charlie"), "alice".to_string());
-    assert_eq!(
-        bus.source_sessions.get(&key).map(|entry| *entry.value()),
-        Some(alice_webchat),
-        "the nested DM's source for alice must be her web chat"
-    );
-
-    // The outer DM ends first: its own source entry goes, the nested one
-    // must not go with it.
     bus.end_conversation(
-        "alice",
-        alice_id,
-        "bob",
-        bob_id,
-        ConversationEndReason::Ignored,
-    )
-    .await
-    .unwrap();
-    while rx.try_recv().is_ok() {}
-
-    bus.end_conversation(
-        "alice",
-        alice_id,
         "charlie",
         charlie_id,
+        "alice",
+        alice_id,
         ConversationEndReason::Ignored,
     )
     .await
     .unwrap();
 
-    let charlie_trigger = rx.try_recv().expect("charlie's end notification");
-    assert_eq!(charlie_trigger.agent_id, charlie_id);
-    assert!(
-        charlie_trigger.context_id.starts_with("notifications:"),
-        "charlie has no origin; got {}",
-        charlie_trigger.context_id
-    );
-
-    let alice_trigger = rx.try_recv().expect("alice's self-notification");
-    assert_eq!(alice_trigger.agent_id, alice_id);
+    let mut triggers = Vec::new();
+    while let Ok(trigger) = rx.try_recv() {
+        triggers.push(trigger);
+    }
+    let alice_trigger = triggers
+        .iter()
+        .find(|t| t.agent_id == alice_id)
+        .expect("alice is notified that charlie ended the conversation");
     assert_eq!(
         alice_trigger.session_id, alice_webchat,
-        "alice's self-notification must route to the web chat the chain started from"
+        "alice's peer notification must route to the web chat the chain started from"
     );
     assert_eq!(alice_trigger.context_id, "web-chat-alice");
     assert!(
@@ -2586,18 +2647,26 @@ async fn nested_dm_inherits_origin_session() {
             alice_trigger.source,
             MessageSource::ConversationEnded {
                 source_session_id: Some(sid),
+                self_notification: false,
                 ..
             } if sid == alice_webchat
         ),
-        "the trigger must carry the web chat as its source; got {:?}",
+        "a peer notification carrying the web chat as its source; got {:?}",
         alice_trigger.source
     );
+    for trigger in &triggers {
+        assert!(
+            !trigger.context_id.starts_with("dm:"),
+            "no end notification may target a dm: session; got {trigger:?}"
+        );
+    }
 }
 
 /// When the outer DM has no recorded origin for the sender -- Bob started
 /// it, so Alice is a pure recipient there -- a send from inside it records
-/// nothing. No end notification for the nested DM may target a `dm:`
-/// session.
+/// nothing. Alice ending the nested DM then produces exactly one trigger:
+/// Charlie's, on `notifications:charlie`. Neither side has a source, so
+/// Alice gets no self-notification.
 #[tokio::test]
 async fn nested_dm_without_origin_records_no_source() {
     let (bus, mut rx) = setup();
@@ -2629,13 +2698,17 @@ async fn nested_dm_without_origin_records_no_source() {
     while let Ok(trigger) = rx.try_recv() {
         triggers.push(trigger);
     }
-    assert!(!triggers.is_empty(), "charlie is still notified");
-    for trigger in &triggers {
-        assert!(
-            !trigger.context_id.starts_with("dm:"),
-            "no end notification may target a dm: session; got {trigger:?}"
-        );
-    }
+    assert_eq!(
+        triggers.len(),
+        1,
+        "only charlie is notified; got {triggers:?}"
+    );
+    assert_eq!(triggers[0].agent_id, charlie_id);
+    assert_eq!(triggers[0].context_id, "notifications:charlie");
+    assert_eq!(
+        triggers[0].session_id,
+        SessionId::deterministic("notifications:charlie")
+    );
 }
 
 /// A job origin is not carried into a nested DM: the nested DM is not one of

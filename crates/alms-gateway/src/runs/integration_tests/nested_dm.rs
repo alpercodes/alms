@@ -12,10 +12,10 @@
 //! context ("already registered for another context"). The web chat got
 //! only the banner.
 
-use super::{seed_agent, test_app_state_with_mock_llm};
+use super::{marker_of_type, seed_agent, test_app_state_with_mock_llm};
 use crate::server::AppState;
-use alms_coordinator::message_bus::{MessageSource, RunTrigger};
-use alms_core::{Run, SessionId};
+use alms_coordinator::message_bus::MessageSource;
+use alms_core::{AgentId, Run, SessionId};
 use alms_tools::MessageSender;
 use alms_tools::message_sender::ConversationEndReason;
 use std::time::Duration;
@@ -37,11 +37,21 @@ async fn settled_runs(state: &AppState, session_id: SessionId) -> Vec<Run> {
     }
 }
 
+/// Which side ends the nested Lead<->Coder DM.
+#[derive(Clone, Copy, Debug)]
+enum Ender {
+    /// Lead ends it: Lead's report is its self-notification.
+    Lead,
+    /// Coder ends it: Lead's report is the peer notification.
+    Coder,
+}
+
 /// Lead (web chat) -> Reviewer, then from inside dm:lead:reviewer
-/// Lead -> Coder. Lead ends the Coder DM. Its self-notification must run on
-/// the web chat, and no run may land on either `dm:` session.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nested_dm_end_reports_to_the_web_chat_it_started_from() {
+/// Lead -> Coder; `ender` ends the Coder DM and the end triggers run through
+/// `run_trigger_loop`. Lead's report must run once on the web chat, with
+/// the #1215/#1218 banner marker suppressed there (the run is the visible
+/// notification), and no run may land on either `dm:` session.
+async fn assert_nested_dm_end_reports_to_web_chat(ender: Ender) {
     let (state, shutdown_token, _cr, mut trigger_rx, _dr) = test_app_state_with_mock_llm();
     let lead_id = seed_agent(&state, "lead");
     let reviewer_id = seed_agent(&state, "reviewer");
@@ -82,15 +92,13 @@ async fn nested_dm_end_reports_to_the_web_chat_it_started_from() {
     // test is about where the end goes.
     while trigger_rx.try_recv().is_ok() {}
 
+    let ((from, from_id), (to, to_id)): ((&str, AgentId), (&str, AgentId)) = match ender {
+        Ender::Lead => (("lead", lead_id), ("coder", coder_id)),
+        Ender::Coder => (("coder", coder_id), ("lead", lead_id)),
+    };
     state
         .message_bus
-        .end_conversation(
-            "lead",
-            lead_id,
-            "coder",
-            coder_id,
-            ConversationEndReason::Ignored,
-        )
+        .end_conversation(from, from_id, to, to_id, ConversationEndReason::Ignored)
         .await
         .expect("end must succeed");
 
@@ -100,10 +108,10 @@ async fn nested_dm_end_reports_to_the_web_chat_it_started_from() {
             ended.push(trigger);
         }
     }
-    let lead_trigger: &RunTrigger = ended
+    let lead_trigger = ended
         .iter()
         .find(|t| t.agent_id == lead_id)
-        .expect("lead ended a DM it started, so it gets a self-notification");
+        .expect("lead started the nested DM from a chain with an origin, so it is notified");
     let (lead_target, lead_target_ctx) = (lead_trigger.session_id, lead_trigger.context_id.clone());
 
     let (replay_tx, replay_rx) = mpsc::channel(8);
@@ -119,30 +127,52 @@ async fn nested_dm_end_reports_to_the_web_chat_it_started_from() {
 
     assert!(
         outer_runs.is_empty() && inner_runs.is_empty(),
-        "no end-notification run may land on a dm: session; outer: {outer_runs:?}, \
-         inner: {inner_runs:?}, web chat: {web_runs:?}"
+        "{ender:?} ends: no end-notification run may land on a dm: session; \
+         outer: {outer_runs:?}, inner: {inner_runs:?}, web chat: {web_runs:?}"
     );
     assert_eq!(
         web_runs.len(),
         1,
-        "exactly one report run on the web chat; got {web_runs:?}"
+        "{ender:?} ends: exactly one report run on the web chat; got {web_runs:?}"
     );
     assert_eq!(
         web_runs[0].status(),
         alms_core::RunStatus::Completed,
-        "the web-chat report run must complete; got {:?}",
+        "{ender:?} ends: the web-chat report run must complete; got {:?}",
         web_runs[0]
     );
     assert_eq!(
         lead_target, web_session_id,
-        "lead's self-notification must target the web chat the chain started \
-         from, not context {lead_target_ctx:?}"
+        "{ender:?} ends: lead's notification must target the web chat the chain \
+         started from, not context {lead_target_ctx:?}"
     );
     assert!(
         web_runs[0].input.contains("coder"),
-        "the report run is about the Coder DM; input: {}",
+        "{ender:?} ends: the report run is about the Coder DM; input: {}",
         web_runs[0].input
+    );
+    // Before the fix the banner marker was ALL the web chat got. Now the run
+    // is the visible notification there, so the marker is suppressed, as for
+    // a single DM (#1215 / #1218).
+    assert!(
+        marker_of_type(&state, web_session_id, "dm_ended_notification").is_none(),
+        "{ender:?} ends: the run is the notification on the web chat, so no banner \
+         marker is persisted there"
     );
 
     shutdown_token.cancel();
+}
+
+/// Lead ends the nested Coder DM: its self-notification reports on the web
+/// chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_dm_end_reports_to_the_web_chat_it_started_from() {
+    assert_nested_dm_end_reports_to_web_chat(Ender::Lead).await;
+}
+
+/// Coder ends the nested DM: Lead's peer notification reports on the web
+/// chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_dm_peer_end_reports_to_the_web_chat_it_started_from() {
+    assert_nested_dm_end_reports_to_web_chat(Ender::Coder).await;
 }

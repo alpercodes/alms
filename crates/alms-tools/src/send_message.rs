@@ -46,17 +46,18 @@
 //!
 //! **Which session that is, is not "the one you called this from".** The bus
 //! routes an end notification to the recorded *source session* for the pair,
-//! and two rules make that diverge from `sender_session_id`: the entry is
+//! and three rules make that diverge from `sender_session_id`: the entry is
 //! stored with `or_insert`, so the FIRST session an agent messaged this peer
-//! from wins and later sends from elsewhere do not move it; and internal
+//! from wins and later sends from elsewhere do not move it; internal
 //! contexts (`notification` / `subagent` / `episodic`) are never sources, so
 //! a send made from one of those records no source at all and the end routes
-//! to `notifications:{name}`. A `dm:` session is never a source either: a
-//! send from inside another DM inherits that DM's recorded origin (the web
-//! chat the chain started from), or records nothing when it has none or the
-//! origin is a job session (`MessageBus::source_for_send`).
+//! to `notifications:{name}` (or, when the agent ends it and the peer has no
+//! source either, to no run at all); and a `dm:` session is never a source
+//! either: a send from inside another DM inherits that DM's recorded origin
+//! (the web chat the chain started from), or records nothing when it has
+//! none or the origin is a job session (`MessageBus::source_for_send`).
 //! The agent-facing strings therefore say "a later turn" and name no session
-//! -- a locative would be wrong at both of those edges.
+//! -- a locative would be wrong at any of those edges.
 //!
 //! `kind: "error"` is the one marker
 //! shape `session_msg_to_llm` rewrites into a surviving `[Error] ...` user
