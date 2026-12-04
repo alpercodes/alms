@@ -52,6 +52,8 @@ async fn notification_stays_on_invisible_session_when_no_source() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: None, // <-- pure recipient, no source session
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: notif_session.context_id.clone(),
         })
@@ -107,6 +109,8 @@ async fn notification_uses_source_session_when_present() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: Some(source_session_id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: source_session.context_id.clone(),
         })

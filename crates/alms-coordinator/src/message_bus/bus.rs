@@ -6,7 +6,7 @@
 //! DMs via shared sessions, and `end_conversation()` handles the DM
 //! lifecycle end (marker write, depth reset, peer notification).
 
-use super::{ActivityStamp, DmEvent, MAX_DM_DEPTH, MessageSource, RunTrigger};
+use super::{ActivityStamp, DmEndMarker, DmEvent, MAX_DM_DEPTH, MessageSource, RunTrigger};
 use alms_core::{AgentId, SessionId, dm_context_id};
 use alms_session::SessionManager;
 use alms_tools::message_sender::{
@@ -100,6 +100,54 @@ pub struct MessageBus {
     /// Serializes each DM pair's complete state and persistence transaction.
     /// Its key space matches the deterministic set of persisted DM sessions.
     pub(super) transactions: DashMap<String, Arc<AsyncMutex<()>>>,
+    /// Serializes the tail of every conversation end -- removing the pair's
+    /// source entries, computing each recipient's open sibling DMs, and
+    /// emitting the triggers -- across ALL pairs.
+    ///
+    /// Two ends of sibling DMs (same agent, same source session) hold
+    /// different pair locks and can run concurrently. Without this lock the
+    /// one that sees the other still open could emit its trigger AFTER the
+    /// other's "no siblings left" trigger, and the gateway would hold the
+    /// first end with nothing left to release it but the deadline. Under
+    /// it, whichever end goes first removes its entries and emits first, so
+    /// the later end never sees it open and the gateway receives the held
+    /// end before the end that releases it. Synchronous and never held
+    /// across an await: the section only touches maps and reserved permits.
+    end_report_lock: parking_lot::Mutex<()>,
+    /// Test-only callback run inside the `end_report_lock` section, after
+    /// the siblings are computed and before any trigger is emitted.
+    #[cfg(test)]
+    pub(super) end_report_hook: EndReportHook,
+}
+
+/// A synchronous callback a test can install into the end-report section
+/// ([`MessageBus::end_report_hook`]). Absent by default.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct EndReportHook(parking_lot::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>);
+
+#[cfg(test)]
+impl std::fmt::Debug for EndReportHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EndReportHook")
+    }
+}
+
+#[cfg(test)]
+impl EndReportHook {
+    /// Install `hook`, replacing any earlier one.
+    pub(super) fn set(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.0.lock() = Some(Arc::new(hook));
+    }
+
+    /// Run the installed hook, if any, without holding this lock while it
+    /// runs.
+    fn run(&self) {
+        let hook = self.0.lock().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }
 
 impl MessageBus {
@@ -117,6 +165,9 @@ impl MessageBus {
             source_sessions: DashMap::new(),
             expired_pairs: DashMap::new(),
             transactions: DashMap::new(),
+            end_report_lock: parking_lot::Mutex::new(()),
+            #[cfg(test)]
+            end_report_hook: EndReportHook::default(),
         }
     }
 
@@ -137,6 +188,43 @@ impl MessageBus {
     /// the `source_sessions` map.
     fn remove_source_sessions_for_dm(&self, dm_context: &str) {
         self.source_sessions.retain(|(ctx, _), _| ctx != dm_context);
+    }
+
+    /// The peers of `agent_name`'s other open DMs that it started from
+    /// `source`, excluding `ended_context` (sorted, deduplicated).
+    ///
+    /// A DM is open when its pair has a source entry for `agent_name`
+    /// pointing at `source` and an unexpired `last_activity` stamp: a pair
+    /// whose stamp lapsed is idle past `DEPTH_EXPIRY_SECS` and no end will
+    /// come for it. Called by `end_conversation_locked` under
+    /// `end_report_lock`, after the ended pair's entries are removed.
+    pub(super) fn open_sibling_dms(
+        &self,
+        agent_name: &str,
+        source: SessionId,
+        ended_context: &str,
+    ) -> Vec<String> {
+        let candidates: Vec<String> = self
+            .source_sessions
+            .iter()
+            .filter(|entry| {
+                let (ctx, name) = entry.key();
+                name == agent_name && ctx != ended_context && *entry.value() == source
+            })
+            .map(|entry| entry.key().0.clone())
+            .collect();
+        let mut peers: Vec<String> = candidates
+            .into_iter()
+            .filter(|ctx| {
+                self.last_activity
+                    .get(ctx)
+                    .is_some_and(|stamp| !stamp.is_expired())
+            })
+            .filter_map(|ctx| alms_core::dm_peer(&ctx, agent_name).map(str::to_string))
+            .collect();
+        peers.sort();
+        peers.dedup();
+        peers
     }
 
     /// The source session to record for `sender_name` in `dm_context` when it
@@ -664,11 +752,16 @@ impl MessageBus {
         }
 
         // --- Write dm_ended metadata marker to the shared DM session ---
+        let marker_timestamp = alms_core::Timestamp::now();
+        let ended_marker = DmEndMarker {
+            message_id: uuid::Uuid::new_v4().to_string(),
+            at: marker_timestamp.0,
+        };
         let marker = alms_session::Message {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: ended_marker.message_id.clone(),
             role: alms_session::Role::User,
             content: alms_session::Content::Text(String::new()),
-            timestamp: alms_core::Timestamp::now(),
+            timestamp: marker_timestamp,
             metadata: Some(serde_json::json!({
                 "message_type": "dm_ended",
                 "ended_by": sender_name,
@@ -748,7 +841,25 @@ impl MessageBus {
         };
 
         // --- Clean up source sessions for this DM pair ---
+        //
+        // From here to the last trigger is one section under
+        // `end_report_lock` (see its doc): removal, sibling computation and
+        // emission must be ordered against other pairs' ends.
+        let _end_report_guard = self.end_report_lock.lock();
         self.remove_source_sessions_for_dm(&dm_context);
+
+        // Each recipient's other open DMs started from the session its
+        // trigger routes to. Only a recipient with a source session has any.
+        let peer_open_siblings = peer_source_session
+            .map(|source| self.open_sibling_dms(peer_name, source, &dm_context))
+            .unwrap_or_default();
+        let sender_open_siblings = sender_source_session
+            .map(|source| self.open_sibling_dms(sender_name, source, &dm_context))
+            .unwrap_or_default();
+        // Test seam: lets a test stop an end here, siblings computed and
+        // nothing emitted yet, to pin what `end_report_lock` excludes.
+        #[cfg(test)]
+        self.end_report_hook.run();
 
         // --- Emit RunTrigger for the peer agent ---
 
@@ -766,6 +877,8 @@ impl MessageBus {
                 // "Agent {from_name} ended the conversation" is correct.
                 self_notification: false,
                 source_session_id: peer_source_session,
+                open_sibling_dms: peer_open_siblings,
+                ended_marker: Some(ended_marker.clone()),
             },
             context_id: target_context_id,
         };
@@ -836,6 +949,8 @@ impl MessageBus {
                     // self-appropriate wording and never blame the peer (#1215).
                     self_notification: true,
                     source_session_id: sender_source_field,
+                    open_sibling_dms: sender_open_siblings,
+                    ended_marker: Some(ended_marker),
                 },
                 context_id: sender_target_context_id,
             };

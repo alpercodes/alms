@@ -14,6 +14,7 @@
 //! - `summary_debounce` — one episodic summary per DM burst instead of per bounce
 //! - [`tools`] — runtime event forwarding bridge
 
+pub(crate) mod dm_holds;
 pub(crate) mod dm_lifecycle;
 pub(crate) mod dm_own_actions;
 #[cfg(test)]

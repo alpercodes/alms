@@ -341,6 +341,8 @@ async fn conversation_ended_routes_continuation_onto_job_session() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: None,
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: notif_session.context_id.clone(),
         })
@@ -418,6 +420,8 @@ async fn interrupted_dm_end_still_fires_its_job_episode_continuation() {
                 },
                 self_notification: false,
                 source_session_id: None,
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: notif_session.context_id.clone(),
         })
@@ -500,6 +504,8 @@ async fn conversation_ended_resolves_all_episodes_pending_on_same_dm() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: None,
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: notif_session.context_id.clone(),
         })
@@ -662,6 +668,8 @@ async fn conversation_ended_for_peer_does_not_touch_episode() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: None,
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: bob_notif.context_id.clone(),
         })
@@ -1345,6 +1353,8 @@ async fn cancel_job_teardown_leaves_no_runs_for_the_job() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: None,
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: "notifications:bob".to_string(),
         })
@@ -1605,6 +1615,8 @@ async fn spent_one_shot_detached_dm_ended_not_suppressed() {
                 reason: ConversationEndReason::Ignored,
                 self_notification: false,
                 source_session_id: Some(job_session_id),
+                open_sibling_dms: Vec::new(),
+                ended_marker: None,
             },
             context_id: job_context.clone(),
         })
