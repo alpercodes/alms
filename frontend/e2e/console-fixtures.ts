@@ -473,6 +473,14 @@ export interface ConsoleOptions {
    * declares live updates dead.
    */
   readonly streamsDown?: boolean;
+  /**
+   * How every event stream fails, read on each request so a test can heal
+   * the gateway mid-run by setting `mode` back to null.
+   *   "502"     the gateway answers with an error (EventSource: CLOSED)
+   *   "refused" nothing is listening (EventSource: CONNECTING, and the
+   *             browser retries by itself)
+   */
+  readonly streamFault?: { mode: "502" | "refused" | null };
 }
 
 function frame(id: number, event: string, data: object) {
@@ -506,7 +514,14 @@ function liveFrames() {
 
 /** Route every request the console makes to the fixtures above. */
 export async function installConsole(page: Page, options: ConsoleOptions = {}) {
-  const { onDecision, idle = false, live = false, approval, streamsDown = false } = options;
+  const {
+    onDecision,
+    idle = false,
+    live = false,
+    approval,
+    streamsDown = false,
+    streamFault,
+  } = options;
   let liveServed = false;
   await page.route("**/*", async (route) => {
     const request = route.request();
@@ -651,6 +666,8 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
       });
     }
     if (path.includes("/events")) {
+      if (streamFault?.mode === "502") return route.fulfill({ status: 502, body: "" });
+      if (streamFault?.mode === "refused") return route.abort("connectionrefused");
       if (streamsDown && path === "/events/session-activity") {
         return route.fulfill({
           status: 200,

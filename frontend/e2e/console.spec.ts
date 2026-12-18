@@ -253,6 +253,38 @@ test("when live updates are dead, the status line says so and the banner announc
   await shot(page, "desktop-dark-stream-dead");
 });
 
+for (const mode of ["502", "refused"] as const) {
+  test(`a gateway that stays down (${mode}) raises the banner, and Reconnect clears it`, async ({
+    page,
+  }) => {
+    // Neither failure used to raise the banner at all: the retry count was
+    // reset on every reopen, and a refused connection was left to the
+    // browser's own endless retry. The budget is ten failures, about three
+    // minutes of backoff, so drive the console's timers instead of waiting.
+    const streamFault: { mode: "502" | "refused" | null } = { mode };
+    await page.clock.install();
+    await installConsole(page, { idle: true, streamFault });
+    await open(page);
+
+    const banner = page.locator(".stream-dead-banner");
+    await expect(banner).toHaveCount(0);
+    for (let i = 0; i < 30 && (await banner.count()) === 0; i += 1) {
+      await page.clock.runFor(10_000);
+    }
+    await expect(banner).toContainText("Live updates stopped");
+    await expect(page.locator("#sidebar #status")).toHaveText("Live updates stopped");
+
+    // The gateway comes back. Reconnect reopens the streams, the banner
+    // goes, and it stays gone.
+    streamFault.mode = null;
+    await banner.click();
+    await expect(banner).toHaveCount(0);
+    await page.clock.runFor(60_000);
+    await expect(banner).toHaveCount(0);
+    await expect(page.locator("#sidebar #status")).toHaveText("Connected");
+  });
+}
+
 test("Approve and Deny are reachable from the keyboard and send the decision", async ({ page }) => {
   const decisions: unknown[] = [];
   await installConsole(page, { onDecision: (d) => decisions.push(d) });
@@ -475,6 +507,18 @@ test.describe("narrow viewport", () => {
       await page.getByRole("button", { name: "Close inspector" }).click();
       await expect(page.locator("#panel")).toHaveCount(0);
     }
+
+    // The same by keyboard. The drawer button that had focus is hidden when
+    // the drawer closes, and the inspector has no visible opener to return
+    // to at this width; neither may drop focus on <body>.
+    const menu = page.getByRole("button", { name: "Open sessions" });
+    await menu.click();
+    await sidebar.getByRole("button", { name: "Jobs", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("tab", { name: "Jobs", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#panel")).toHaveCount(0);
+    await expect(menu).toBeFocused();
 
     // Escape closes the drawer too, and returns focus to the button that opened it.
     await page.getByRole("button", { name: "Open sessions" }).click();
