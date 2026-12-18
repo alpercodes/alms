@@ -2,7 +2,8 @@
 
 The browser UI is built with Preact, Vite, and strict TypeScript and embedded
 into the Rust gateway. A validated compatibility boundary allows the remaining
-JavaScript screens to migrate without changing the existing visual design.
+JavaScript screens to migrate one at a time. The visual design and layout are
+described under [Design system](#design-system) below.
 
 ## Layout
 
@@ -411,6 +412,108 @@ What survives is narrower and still worth keeping: a `.value` that is never
 genuinely can drop a subscription. Evaluating the signals at the call site
 guarantees all three are read on every render. That is a real hazard and
 independent of where the read sits.
+
+## Design system
+
+The console's look is defined in `static/ui/styles/tokens.css`. Read its header
+before adding a colour.
+
+**Colour means state.** Chrome is neutral. The six hues are the ones glass-cockpit
+displays use, applied to agents:
+
+| Token | Night | Day | Means |
+|---|---|---|---|
+| `--act` | `#5fd3e6` | `#006b7d` | Something the operator can act on: links, focus, primary buttons, the operator's own messages |
+| `--auto` | `#e79be0` | `#96278a` | Agents acting on their own: DMs, subagents, scheduled jobs, notifications |
+| `--ok` | `#6bd08f` | `#17703f` | Normal, finished well |
+| `--hold` | `#f4b740` | `#8a5600` | Waiting for the operator, or a caution |
+| `--fail` | `#ff7a70` | `#bd3124` | Failed, or a destructive control |
+| `--busy` | `#ffffff` | `#14202b` | In progress |
+
+Surfaces are `--panel` (work area), `--well` (recessed: session column, inspector,
+code, inputs) and `--raised` (dialogs, the approval card). Text is `--ink`,
+`--ink-2`, `--ink-3`. Every text pairing in use meets WCAG AA (4.5:1), hover
+states included, and
+`--line-strong`, the control border, is at least 3:1 against the surface it sits
+on. Re-check both themes when changing any of these.
+
+A colour is never the only signal. A lamp (`.lamp`) always sits beside the words
+that say the same thing, and tool rows carry `done` / `failed` / `running` as text.
+
+**Type** is B612 for the interface and B612 Mono for machine text (commands, paths,
+tool names, code). B612 was commissioned by Airbus for flight-deck displays and is
+drawn to stay legible on a screen read for hours, with unambiguous `0`/`O` and
+`1`/`l`/`I`. Mono is for literals only, never for labels or prose. Labels are
+sentence case.
+
+**Layout** is three columns: the session column, the work area, and the inspector.
+
+- The session column (`components/sidebar/index.js`) holds the wordmark, the
+  connection state, the server posture, every session, and the system-wide entry
+  points (Agents, Jobs, Settings). There is no global header at desktop widths.
+- The work area (`app.js`) has a header naming the agent and what it is doing, the
+  transcript, and the composer. Views scoped to the agent or session on screen
+  (Workspace, Timeline, Runs, Audit, Agent settings) open from that header.
+- The inspector (`components/panel/index.js`) shows one of six views and has a tab
+  strip listing all of them.
+
+Below 900px the session column becomes a drawer opened from a top bar
+(`components/header.js`), and the inspector covers the work area.
+
+**The rail** is the one drawn structure. It runs down the left of the transcript
+and each event hangs a marker on it: a cyan ring for the operator, a solid dot for
+the agent, a small dot per tool call coloured by outcome, an amber diamond where
+the run is stopped for a decision, a magenta ring for a subagent or job report.
+The markers are CSS pseudo-elements on the direct children of `.transcript`, so a
+new kind of row gets a marker by adding one rule in `styles/transcript.css`.
+
+**Pending approvals** appear twice on purpose: as a card in the transcript where
+the tool call happened, and as a strip above the composer
+(`components/chat/decision-strip.js`) that cannot scroll out of view. The header
+status says the same. Keep all three in step.
+
+**The approval card always shows the exact request**: the full JSON the gateway
+holds, every key, untruncated, not behind a disclosure and not in a scroll box.
+The structured summary above it (`renderParams`, shared with tool rows) is a
+reading aid and leaves things out: a shell call's `env`, an `http_get`'s headers,
+any text past 200 characters. Never let the summary stand in for the request.
+`console.spec.ts` pins this.
+
+**Motion** is limited to state: the pulse on an in-progress lamp, the spinner, the
+streaming cursor. `prefers-reduced-motion` turns all of it off.
+
+### Fonts
+
+`@fontsource/b612` and `@fontsource/b612-mono` (5.3.1, OFL-1.1) are
+devDependencies. `tokens.css` references five latin `woff2` files from them by
+path, and Vite copies those into `static/ui-dist/assets/` with hashed names, about
+87 kB in total. No JavaScript from either package ships. The console loads nothing
+from another origin.
+
+Only the latin subset is bundled (U+0000-00FF and a few punctuation marks). Other
+characters, such as ş, ğ, İ, ł, arrows and box-drawing, fall back glyph by glyph to
+the next font in the stack. In B612 Mono that can put `tree` output or a table out
+of alignment. Both packages ship the latin subset and nothing else, so covering more
+would mean a different source for the fonts, not another file from these packages.
+
+The OFL asks that the licence travel with the fonts. Each package's `LICENSE` is
+copied to `static/ui/public/licenses/`, which Vite publishes beside the assets, so
+the gateway serves them at `/ui/licenses/`. Refresh those two files when bumping
+either package.
+
+### Browser coverage of the shell
+
+`frontend/e2e/console.spec.ts` drives the shell against
+`frontend/e2e/console-fixtures.ts`, a populated console (three agents, every
+session type, a pending approval). It pins that every view stays reachable, that
+Approve and Deny are reachable from the keyboard, and that the layout holds at
+390px. To write screenshots of each state for design review:
+
+```bash
+ALMS_UI_SHOTS=/absolute/output/dir npx playwright test console.spec.ts
+```
+
+Use a directory outside `test-results/`, which Playwright clears on every run.
 
 ## Commands
 

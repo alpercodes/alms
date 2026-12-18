@@ -1,7 +1,8 @@
-import { html, render, signal, effect, useEffect, useRef, useSignal } from './deps.js';
+import { html, render, effect, useEffect, useRef } from './deps.js';
 import { boot } from './hooks/use-boot.js';
-import { Header } from './components/header.js';
-import { Sidebar } from './components/sidebar/index.js';
+import { TopBar } from './components/header.js';
+import { Sidebar, statusLamp, statusText } from './components/sidebar/index.js';
+import { theme, toggleTheme } from './state/theme.js';
 import { Message, ImageMessage, ThinkingMessage, ErrorMessage, WarningMessage, SystemMessage, DmEndedMessage, RunBoundary, TokenBadge } from './components/chat/message.js';
 import { ToolRow, ToolGroup } from './components/chat/tool-row.js';
 import { ContextDebugRow } from './components/chat/context-debug-row.js';
@@ -22,12 +23,16 @@ import { parentSessionId, navigateToParentSession } from './state/subagents.js';
 import { activeRunId } from './state/runs.js';
 import { isCancelPending, requestSubagentCancel, dismissSubagentCancel, confirmSubagentCancel } from './state/subagent-cancel.js';
 import { DM_END_REASON_LABELS } from './utils/constants.js';
-import { AgentHeaderBar } from './components/chat/agent-header-bar.js';
+import { SessionHeader } from './components/chat/session-header.js';
+import { DecisionStrip } from './components/chat/decision-strip.js';
+import { status, settingsOpen, openSettings, closeSettings } from './state/layout.js';
+import { IconArrowLeft, IconBell, IconCalendar, IconBranch, IconGear, IconSun, IconMoon } from './utils/icons.js';
 import { DmConversationView } from './components/chat/dm-conversation-view.js';
 import { scrollToBottom } from './utils/format.js';
-import { sessionSwitchLoading, agentSwitchLoading, bootRetryAvailable, setRunBoot } from './state/loading.js';
+import { visibleTranscriptRows } from './utils/transcript-rows.js';
+import { sessionSwitchLoading, agentSwitchLoading, bootRetryAvailable, setRunBoot, runBoot } from './state/loading.js';
 import { StreamDeadBanner } from './components/stream-banner.js';
-import { installOnlineReconnectListener } from './state/stream-health.js';
+import { installOnlineReconnectListener, streamDead } from './state/stream-health.js';
 
 // ── Dynamic page title ──
 effect(() => {
@@ -35,8 +40,6 @@ effect(() => {
     document.title = agent ? `ALMS - ${agent.name}` : 'ALMS';
 });
 
-// ── App status ──
-export const status = signal('connecting...');
 
 /**
  * Group consecutive tool messages for parallel display.
@@ -71,8 +74,165 @@ function groupMessages(msgs) {
     return result;
 }
 
-// ── Chat view ──
-function ChatView({ onOpenSettings }) {
+// ── Work area ──
+
+/** Icon and wording for the sessions the operator can read but not write to. */
+function internalSessionMeta(session, notifActive, ownerName) {
+    // Job sessions carry the OWNING agent's name (#1212): the Jobs group in
+    // the session column is cross-agent, so without it the bar can't tell
+    // whose job the operator is reading. Resolved via
+    // `activeSessionOwnerName` (session envelope agent_id -> agents list),
+    // mirroring the "{agent} notifications" wording on notification sessions.
+    if (notifActive) {
+        return {
+            Icon: IconBell,
+            label: session?.agent_name ? session.agent_name + ' notifications' : 'Notification session',
+        };
+    }
+    if (session?.session_type === 'job') {
+        return { Icon: IconCalendar, label: ownerName ? ownerName + ' job session' : 'Job session' };
+    }
+    if (session?.session_type === 'subagent') {
+        return { Icon: IconBranch, label: 'Subagent session' };
+    }
+    return { Icon: IconGear, label: 'Internal session' };
+}
+
+function Transcript({ messagesRef, internalActive }) {
+    // Compute grouping inline — useMemo with signal.value as a dependency
+    // can miss updates because @preact/signals may re-render the component
+    // through an optimised path that skips hook re-evaluation, causing
+    // tool messages added to chatMessages to never appear in the render
+    // output.  groupMessages is O(n) on a small array, so the cost of
+    // recomputing on every render is negligible.
+    //
+    // visibleTranscriptRows leaves out the "Thinking" row of a run that is
+    // stopped for a decision, and nothing else.
+    const visible = visibleTranscriptRows(chatMessages.value);
+    const grouped = groupMessages(visible);
+
+    return html`
+        <div id="messages" class="transcript" role="log" aria-live="polite" ref=${messagesRef}>
+            ${chatMessages.value.length === 0 && html`
+                <div class="empty-state">
+                    ${internalActive
+                        ? 'Nothing has happened in this session yet.'
+                        : 'Nothing here yet. Tell the agent what to do, below.'
+                    }
+                </div>
+            `}
+            ${grouped.map((item) => {
+                if (item._isToolGroup) {
+                    return html`
+                        <${ToolGroup} key=${item.key} count=${item.tools.length}>
+                            ${item.tools.map(t => html`<${ToolRow} key=${t.id} ...${t} />`)}
+                        <//>
+                    `;
+                }
+                const m = item;
+                if (m.type === 'user' || m.type === 'agent') {
+                    return html`<${Message} key=${m.id} type=${m.type} text=${m.text} sealed=${m.sealed} fromAgent=${m.fromAgent} reasoning=${m.reasoning} ts=${m.ts} />`;
+                }
+                if (m.type === 'tool') {
+                    return html`<${ToolRow} key=${m.id} ...${m} />`;
+                }
+                if (m.type === 'context_debug') {
+                    return html`<${ContextDebugRow} key=${m.id} ...${m} />`;
+                }
+                if (m.type === 'approval') {
+                    return html`<${ApprovalCard} key=${m.id} ...${m} />`;
+                }
+                if (m.type === 'job_completed') {
+                    return html`<${JobCompletionCard} key=${m.id} jobName=${m.jobName} status=${m.status} summary=${m.summary} ts=${m.ts} runId=${m.runId} truncated=${m.truncated} jobSessionUuid=${m.jobSessionUuid} jobSessionId=${m.jobSessionId} />`;
+                }
+                if (m.type === 'subagent_completed') {
+                    return html`<${SubagentCompletionCard} key=${m.id}
+                        name=${m.name} task=${m.task} status=${m.status}
+                        toolCount=${m.toolCount} durationMs=${m.durationMs}
+                        sessionId=${m.sessionId} summary=${m.summary} />`;
+                }
+                if (m.type === 'image') {
+                    return html`<${ImageMessage} key=${m.id}
+                        role=${m.role} fromAgent=${m.fromAgent} ts=${m.ts}
+                        url=${m.url} alt=${m.alt} />`;
+                }
+                if (m.type === 'error') {
+                    return html`<${ErrorMessage} key=${m.id} text=${m.text} code=${m.code} />`;
+                }
+                if (m.type === 'warning') {
+                    return html`<${WarningMessage} key=${m.id} id=${m.id} text=${m.text} code=${m.code} />`;
+                }
+                if (m.type === 'run_boundary') {
+                    return html`<${RunBoundary} key=${m.id} status=${m.status} error=${m.error} />`;
+                }
+                if (m.type === 'system') {
+                    return html`<${SystemMessage} key=${m.id} text=${m.text} />`;
+                }
+                if (m.type === 'dm_ended') {
+                    return html`<${DmEndedMessage} key=${m.id} peer=${m.peer} reason=${m.reason} detail=${m.detail} />`;
+                }
+                if (m.type === 'notification') {
+                    // Synthetic system markers restored from session history.
+                    // Route to the correct visual component based on metadata.type.
+                    const md = m.metadata || {};
+                    if (md.type === 'dm_ended_notification') {
+                        return html`<${DmEndedMessage} key=${m.id} peer=${md.peer || 'unknown'} reason=${DM_END_REASON_LABELS[md.reason] || md.reason || 'conversation ended'} detail=${md.detail} />`;
+                    }
+                    // Other synthetic markers: render as system message
+                    return html`<${SystemMessage} key=${m.id} text=${m.text} />`;
+                }
+                if (m.type === 'tokens') {
+                    return html`<${TokenBadge} key=${m.id} usage=${m.usage} />`;
+                }
+                if (m.type === 'thinking') {
+                    return html`<${ThinkingMessage} key=${m.id}
+                        pending=${m.pending} queuedBehind=${m.queuedBehind} source=${m.source} />`;
+                }
+                return null;
+            })}
+        </div>
+    `;
+}
+
+/**
+ * Bar above a subagent's transcript: the way back to the session that
+ * started it, and the control that stops it while it is still running.
+ */
+function SubagentBreadcrumb() {
+    const sessionId = activeSessionId.value;
+    return html`
+        <div class="context-bar sa-breadcrumb">
+            <button class="btn btn-quiet sa-breadcrumb-btn" type="button" onClick=${() => navigateToParentSession()}>
+                <${IconArrowLeft} />
+                Back to parent session
+            </button>
+            ${activeRunId.value && (isCancelPending(sessionId)
+                ? html`
+                    <span class="sa-cancel-confirm-group sa-breadcrumb-cancel" role="group"
+                          aria-label="Confirm cancel subagent"
+                          onKeyDown=${(e) => { if (e.key === 'Escape') { e.preventDefault(); dismissSubagentCancel(); } }}>
+                        <span class="sa-cancel-confirm-label">Cancel this subagent?</span>
+                        <button class="sa-confirm-btn sa-confirm-yes" type="button"
+                                title="Yes, cancel this subagent"
+                                onClick=${() => confirmSubagentCancel(sessionId)}>Yes</button>
+                        <button class="sa-confirm-btn sa-confirm-no" type="button"
+                                title="No, keep it running"
+                                onClick=${() => dismissSubagentCancel()}>No</button>
+                    </span>
+                `
+                : html`
+                    <button class="btn btn-quiet btn-danger sa-breadcrumb-cancel-btn sa-breadcrumb-cancel" type="button"
+                            title="Cancel this subagent"
+                            onClick=${() => requestSubagentCancel(sessionId)}>
+                        Cancel subagent
+                    </button>
+                `
+            )}
+        </div>
+    `;
+}
+
+function WorkArea() {
     const messagesRef = useRef(null);
 
     // Auto-scroll when messages change.
@@ -97,198 +257,104 @@ function ChatView({ onOpenSettings }) {
         return () => { cancelAnimationFrame(rafId); dispose(); };
     }, []);
 
-    // Compute grouping inline — useMemo with signal.value as a dependency
-    // can miss updates because @preact/signals may re-render the component
-    // through an optimised path that skips hook re-evaluation, causing
-    // tool messages added to chatMessages to never appear in the render
-    // output.  groupMessages is O(n) on a small array, so the cost of
-    // recomputing on every render is negligible.
-    const grouped = groupMessages(chatMessages.value);
-
+    const loading = agentSwitchLoading.value || sessionSwitchLoading.value;
     const dmActive = isDmSession.value;
     const internalActive = isInternalSession.value;
     const notifActive = isNotificationSession.value;
     const session = activeSession.value;
-
-    // Label for the internal session header. Job sessions carry the
-    // OWNING agent's name (#1212) — the Jobs sidebar group is
-    // cross-agent, so without it the banner can't tell whose job the
-    // operator is reading. Resolved via `activeSessionOwnerName`
-    // (session envelope agent_id -> agents list), mirroring the
-    // "{agent} notifications" treatment on notification sessions.
-    const ownerName = activeSessionOwnerName.value;
-    const internalLabel = notifActive
-        ? (session?.agent_name ? session.agent_name + ' notifications' : 'Notification session')
-        : session?.session_type === 'job'
-            ? (ownerName ? ownerName + ' job session' : 'Job session')
-        : session?.session_type === 'subagent' ? 'Subagent session'
-        : 'Internal session';
-    const internalIcon = notifActive ? '\u26A1' : session?.session_type === 'job' ? '\u23F0' : '\u2699';
+    const internal = internalSessionMeta(session, notifActive, activeSessionOwnerName.value);
     const internalTypeCls = session?.session_type ? 'internal-session-' + session.session_type : '';
 
     return html`
-        <div id="chat">
-            <${AgentHeaderBar} />
-            <${SummaryFailureBanner} sessionId=${activeSessionId.value} onOpenSettings=${onOpenSettings} />
-            ${(agentSwitchLoading.value || sessionSwitchLoading.value) && html`
-                <div id="messages" role="log" aria-live="polite">
-                    ${agentSwitchLoading.value
-                        ? html`<div class="loading-state">Loading agent...</div>`
-                        : html`<div class="loading-state">Loading session...</div>`
-                    }
+        <main id="chat">
+            <${SessionHeader} />
+            <${SummaryFailureBanner} sessionId=${activeSessionId.value} onOpenSettings=${openSettings} />
+            ${loading && html`
+                <div id="messages" class="transcript" role="log" aria-live="polite">
+                    <div class="loading-state">
+                        ${agentSwitchLoading.value ? 'Loading agent\u2026' : 'Loading session\u2026'}
+                    </div>
                 </div>
             `}
-            ${!agentSwitchLoading.value && !sessionSwitchLoading.value && dmActive && html`
-                <${DmConversationView} />
-            `}
-            ${!agentSwitchLoading.value && !sessionSwitchLoading.value && !dmActive && html`
-            ${internalActive && html`
-                <div class="internal-session-header ${internalTypeCls}">
-                    <span class="internal-session-header-icon" aria-hidden="true">${internalIcon}</span>
-                    <span class="internal-session-header-label">${internalLabel}</span>
-                    <span class="internal-session-header-badge">read-only</span>
-                </div>
-            `}
-            ${parentSessionId.value && html`
-                <div class="sa-breadcrumb">
-                    <button class="sa-breadcrumb-btn" onClick=${() => navigateToParentSession()}>
-                        \u2190 Back to parent session
-                    </button>
-                    ${activeRunId.value && (isCancelPending(activeSessionId.value)
-                        ? html`
-                            <span class="sa-cancel-confirm-group sa-breadcrumb-cancel" role="group"
-                                  aria-label="Confirm cancel subagent"
-                                  onKeyDown=${(e) => { if (e.key === 'Escape') { e.preventDefault(); dismissSubagentCancel(); } }}>
-                                <span class="sa-cancel-confirm-label">Cancel this subagent?</span>
-                                <button class="sa-confirm-btn sa-confirm-yes"
-                                        title="Yes, cancel this subagent"
-                                        onClick=${() => confirmSubagentCancel(activeSessionId.value)}>Yes</button>
-                                <button class="sa-confirm-btn sa-confirm-no"
-                                        title="No, keep it running"
-                                        onClick=${() => dismissSubagentCancel()}>No</button>
-                            </span>
-                        `
-                        : html`
-                            <button class="sa-breadcrumb-cancel-btn sa-breadcrumb-cancel"
-                                    title="Cancel this subagent"
-                                    onClick=${() => requestSubagentCancel(activeSessionId.value)}>
-                                Cancel subagent
-                            </button>
-                        `
-                    )}
-                </div>
-            `}
-            <div id="messages" role="log" aria-live="polite" ref=${messagesRef}>
-                ${chatMessages.value.length === 0 && html`
-                    <div class="empty-state">
-                        ${internalActive
-                            ? 'No activity recorded in this session yet.'
-                            : 'No messages yet. Send a message to start.'
-                        }
+            ${!loading && dmActive && html`<${DmConversationView} />`}
+            ${!loading && !dmActive && html`
+                ${internalActive && html`
+                    <div class="context-bar internal-session-header ${internalTypeCls}">
+                        <span class="internal-session-header-icon"><${internal.Icon} /></span>
+                        <span class="internal-session-header-label">${internal.label}</span>
+                        <span class="tag internal-session-header-badge">Read-only</span>
                     </div>
                 `}
-                ${grouped.map((item) => {
-                    if (item._isToolGroup) {
-                        return html`
-                            <${ToolGroup} key=${item.key} count=${item.tools.length}>
-                                ${item.tools.map(t => html`<${ToolRow} key=${t.id} ...${t} />`)}
-                            <//>
-                        `;
-                    }
-                    const m = item;
-                    if (m.type === 'user' || m.type === 'agent') {
-                        return html`<${Message} key=${m.id} type=${m.type} text=${m.text} sealed=${m.sealed} fromAgent=${m.fromAgent} reasoning=${m.reasoning} ts=${m.ts} />`;
-                    }
-                    if (m.type === 'tool') {
-                        return html`<${ToolRow} key=${m.id} ...${m} />`;
-                    }
-                    if (m.type === 'context_debug') {
-                        return html`<${ContextDebugRow} key=${m.id} ...${m} />`;
-                    }
-                    if (m.type === 'approval') {
-                        return html`<${ApprovalCard} key=${m.id} ...${m} />`;
-                    }
-                    if (m.type === 'job_completed') {
-                        return html`<${JobCompletionCard} key=${m.id} jobName=${m.jobName} status=${m.status} summary=${m.summary} ts=${m.ts} runId=${m.runId} truncated=${m.truncated} jobSessionUuid=${m.jobSessionUuid} jobSessionId=${m.jobSessionId} />`;
-                    }
-                    if (m.type === 'subagent_completed') {
-                        return html`<${SubagentCompletionCard} key=${m.id}
-                            name=${m.name} task=${m.task} status=${m.status}
-                            toolCount=${m.toolCount} durationMs=${m.durationMs}
-                            sessionId=${m.sessionId} summary=${m.summary} />`;
-                    }
-                    if (m.type === 'image') {
-                        return html`<${ImageMessage} key=${m.id}
-                            role=${m.role} fromAgent=${m.fromAgent} ts=${m.ts}
-                            url=${m.url} alt=${m.alt} />`;
-                    }
-                    if (m.type === 'error') {
-                        return html`<${ErrorMessage} key=${m.id} text=${m.text} code=${m.code} />`;
-                    }
-                    if (m.type === 'warning') {
-                        return html`<${WarningMessage} key=${m.id} id=${m.id} text=${m.text} code=${m.code} />`;
-                    }
-                    if (m.type === 'run_boundary') {
-                        return html`<${RunBoundary} key=${m.id} status=${m.status} error=${m.error} />`;
-                    }
-                    if (m.type === 'system') {
-                        return html`<${SystemMessage} key=${m.id} text=${m.text} />`;
-                    }
-                    if (m.type === 'dm_ended') {
-                        return html`<${DmEndedMessage} key=${m.id} peer=${m.peer} reason=${m.reason} detail=${m.detail} />`;
-                    }
-                    if (m.type === 'notification') {
-                        // Synthetic system markers restored from session history.
-                        // Route to the correct visual component based on metadata.type.
-                        const md = m.metadata || {};
-                        if (md.type === 'dm_ended_notification') {
-                            return html`<${DmEndedMessage} key=${m.id} peer=${md.peer || 'unknown'} reason=${DM_END_REASON_LABELS[md.reason] || md.reason || 'conversation ended'} detail=${md.detail} />`;
-                        }
-                        // Other synthetic markers: render as system message
-                        return html`<${SystemMessage} key=${m.id} text=${m.text} />`;
-                    }
-                    if (m.type === 'tokens') {
-                        return html`<${TokenBadge} key=${m.id} usage=${m.usage} />`;
-                    }
-                    if (m.type === 'thinking') {
-                        return html`<${ThinkingMessage} key=${m.id}
-                            pending=${m.pending} queuedBehind=${m.queuedBehind} source=${m.source} />`;
-                    }
-                    return null;
-                })}
-            </div>
-            <${MessageQueue} />
-            <${SubagentBar} />
-            ${internalActive
-                ? html`
-                    <div class="internal-session-footer">
-                        <span class="internal-session-footer-text">This is a read-only view of internal agent activity.</span>
-                    </div>
-                `
-                : html`<${InputArea} />`
-            }
+                ${parentSessionId.value && html`<${SubagentBreadcrumb} />`}
+                <${Transcript} messagesRef=${messagesRef} internalActive=${internalActive} />
+                <${MessageQueue} />
+                <${SubagentBar} />
+                <${DecisionStrip} />
+                ${internalActive
+                    ? html`
+                        <div class="internal-session-footer">
+                            <span class="internal-session-footer-text">
+                                Agents write this session. You can read it, not reply in it.
+                            </span>
+                        </div>
+                    `
+                    : html`<${InputArea} />`
+                }
             `}
-        </div>
+        </main>
     `;
 }
 
 
+/**
+ * Bar above first-run setup. With no agents there is no session column,
+ * so the things it would carry have to live here: the connection state
+ * and its Retry (an unreachable gateway also shows up as "no agents"),
+ * the theme switch, and Settings.
+ */
+function SetupBar() {
+    return html`
+        <header class="setup-bar">
+            <h1 class="wordmark">ALMS</h1>
+            <span class="lamp lamp--${statusLamp(status.value, streamDead.value)}" aria-hidden="true"></span>
+            <!-- Not a live region while the stream-dead banner is up: the
+                 banner announces it, once. See Sidebar. -->
+            <span id="status" role=${streamDead.value ? undefined : 'status'}>${statusText(status.value, streamDead.value)}</span>
+            ${bootRetryAvailable.value && html`
+                <button class="retry-btn" type="button" onClick=${runBoot}>Retry</button>
+            `}
+            <span class="setup-bar-spacer"></span>
+            <button class="icon-btn" type="button"
+                    aria-label=${theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                    title=${theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                    onClick=${toggleTheme}>
+                ${theme.value === 'dark' ? html`<${IconSun} />` : html`<${IconMoon} />`}
+            </button>
+            <button class="btn btn-quiet settings-btn" type="button" onClick=${openSettings}>
+                <${IconGear} />
+                Settings
+            </button>
+        </header>
+    `;
+}
+
 function App() {
-    const settingsOpen = useSignal(false);
     const hasAgents = agents.value.length > 0;
     return html`
-        <${Header} status=${status} onOpenSettings=${() => { settingsOpen.value = true; }} />
         <${StreamDeadBanner} />
         ${hasAgents
             ? html`
+                <${TopBar} />
                 <div id="main">
                     <${Sidebar} />
-                    <${ChatView} onOpenSettings=${() => { settingsOpen.value = true; }} />
+                    <${WorkArea} />
                     <${PanelContainer} />
                 </div>`
-            : html`<${OnboardingView} />`
+            : html`
+                <${SetupBar} />
+                <${OnboardingView} />`
         }
-        <${SettingsModal} open=${settingsOpen.value} onClose=${() => { settingsOpen.value = false; }} />
+        <${SettingsModal} open=${settingsOpen.value} onClose=${closeSettings} />
     `;
 }
 

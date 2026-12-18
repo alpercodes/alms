@@ -1,65 +1,90 @@
-/* ── Responsive panel overlay ── */
-@media (max-width: 900px) {
-  #panel.open {
-    position: absolute;
-    right: 0;
-    top: var(--header-height);
-    bottom: 0;
-    z-index: 100;
-    width: 100%;
-    max-width: var(--drawer-width);
-  }
+/* ══════════════════════════════════════════════════════════════════════
+   Narrow layouts. Loaded last so these rules win over the base layout.
+   ══════════════════════════════════════════════════════════════════════ */
 
-  /* 2a: Collapse sidebar on narrow viewports */
+/* Mid widths: the view buttons keep their icons and lose their words. */
+@media (max-width: 1180px) {
+  .view-btn-label { display: none; }
+  .view-btn { width: 32px; padding: 0; justify-content: center; }
+}
+
+/* With the inspector open there is less room still. */
+@media (max-width: 1500px) {
+  #main:has(#panel.open) .view-btn-label { display: none; }
+  #main:has(#panel.open) .view-btn { width: 32px; padding: 0; justify-content: center; }
+}
+
+@media (max-width: 900px) {
+  :root { --gutter: 32px; --rail-x: 15px; }
+
+  /* The session column becomes a drawer, opened from the top bar. */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    min-height: 44px;
+    padding: 0 var(--s-2);
+    border-bottom: 1px solid var(--line);
+    background: var(--well);
+    flex-shrink: 0;
+  }
+  .topbar-title { font-weight: 700; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar-session { margin-left: var(--s-2); font-weight: 400; font-size: var(--fs-sm); color: var(--ink-2); }
+  .topbar-status { font-size: var(--fs-xs); color: var(--ink-2); margin-right: var(--s-2); }
+
   #sidebar {
     display: none;
-  }
-
-  /* Compact header: wrap controls and hide low-priority items */
-  header {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: var(--header-height);
-    padding: var(--space-2) var(--space-3);
-    gap: var(--space-2);
-  }
-  /* Collapse spacer so it doesn't force premature wrapping at 700-850px */
-  .header-spacer {
-    flex: 0;
-  }
-  .header-btns {
-    flex-wrap: wrap;
-  }
-
-  /* 2c: Show sidebar toggle button (hidden on desktop) */
-  .sidebar-toggle-btn {
-    display: flex;
-  }
-
-  /* 2d: Sidebar as overlay when toggled open */
-  #sidebar.sidebar-open {
-    display: flex;
     position: fixed;
-    top: var(--header-height);
-    left: 0;
-    bottom: 0;
+    inset: 0 auto 0 0;
     z-index: 200;
-    width: var(--sidebar-expanded);
-    max-width: 80vw;
-    box-shadow: var(--shadow-overlay);
+    width: min(var(--side-w), 86vw);
+    box-shadow: var(--shadow-pop);
   }
-
-  /* Backdrop behind sidebar overlay */
+  #sidebar.sidebar-open { display: flex; }
+  .side-close { display: inline-flex; }
   .sidebar-backdrop {
     display: block;
     position: fixed;
     inset: 0;
     z-index: 199;
-    background: var(--overlay-backdrop);
+    background: var(--scrim);
   }
 
-  /* 2e: Stack settings grid to single column */
-  .settings-grid {
-    grid-template-columns: 1fr;
+  /* The inspector covers the work area instead of squeezing it. */
+  #panel.open {
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: 150;
+    width: min(var(--inspector-w), 100vw);
+    box-shadow: var(--shadow-pop);
   }
+
+  .session-head { padding: var(--s-2) var(--s-3); gap: var(--s-2); }
+  .panel-header { padding: 0 var(--s-1); }
+  .panel-tab { padding: 0 6px; }
+  .panel-tab.active::after { left: 6px; right: 6px; }
+  .session-head-agent,
+  .session-head-session { display: none; }
+  .session-head-status { margin-left: 0; flex-shrink: 1; }
+  .context-bar,
+  .decision-strip,
+  .sa-bar,
+  #message-queue,
+  .internal-session-footer,
+  .dm-view-footer { padding-left: var(--s-3); padding-right: var(--s-3); }
+  #input-area { padding: var(--s-2) var(--s-3) var(--s-3); }
+  .transcript { padding-right: var(--s-3); }
+  .dm-thread { padding: var(--s-3); }
+  .dm-msg { max-width: 92%; }
+  .tc-result-size { display: none; }
+  .settings-modal { padding: var(--s-4); }
+  .settings-overlay { padding: var(--s-2); }
+}
+
+@media (max-width: 520px) {
+  .composer-hint { display: none; }
+  .composer-actions { justify-content: flex-end; }
+  .tc-duration { display: none; }
+  .settings-info-row-header { flex-wrap: wrap; }
+  .settings-input-sm { flex: 1 1 100%; }
 }

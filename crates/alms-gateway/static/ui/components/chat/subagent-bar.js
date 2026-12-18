@@ -42,10 +42,10 @@ export function SubagentBar() {
     if (entries.length === 0) return null;
 
     return html`
-        <div class="sa-bar" aria-label="Subagent status bar">
+        <div class="sa-bar" role="group" aria-label="Subagents">
+            <span class="sa-bar-label">Subagents</span>
             ${entries.map(([name, info]) => {
                 const isRunning = info.status === 'running';
-                const icon = info.status === 'done' ? '✓' : '✗';
                 const label = info.displayName || name;
                 const statusLabel = subagentStatusLabel(info);
                 // Navigate straight to the subagent's session. The session id
@@ -111,10 +111,8 @@ export function SubagentBar() {
                          title=${tooltip}
                          onClick=${onClick}
                          onKeyDown=${onKeyDown}>
-                        ${isRunning
-                            ? html`<span class="tc-spinner"></span>`
-                            : html`<span>${icon}</span>`
-                        }
+                        <span class="lamp lamp--${isRunning ? 'busy' : info.status === 'done' ? 'ok' : 'fail'}"
+                              aria-hidden="true"></span>
                         <span class="sa-chip-name">${label}</span>
                         ${statusLabel && html`<span class="sa-chip-status">${statusLabel}</span>`}
                         ${showCancelControl(info) && (confirming
@@ -139,7 +137,7 @@ export function SubagentBar() {
                                         title="Cancel this subagent"
                                         aria-label="Cancel this subagent"
                                         onClick=${onCancelClick}
-                                        onKeyDown=${nestedKey(onCancelClick)}>✕</button>
+                                        onKeyDown=${nestedKey(onCancelClick)}>Cancel</button>
                             `
                         )}
                     </div>

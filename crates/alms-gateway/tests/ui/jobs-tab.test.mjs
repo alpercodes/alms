@@ -78,7 +78,7 @@ test('failed jobs render terminal metadata without a cancel control', async () =
     const rendered = flattenTemplate(tree).replace(/\s+/g, ' ');
     assert.match(rendered, /failed \(retry exhausted\)/);
     assert.match(rendered, /3 dispatch retries/);
-    assert.match(rendered, /last error: provider unavailable/);
+    assert.match(rendered, /Last error: provider unavailable/);
     assert.doesNotMatch(rendered, />Cancel</);
 });
 

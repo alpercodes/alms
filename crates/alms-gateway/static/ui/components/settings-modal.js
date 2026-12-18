@@ -1,4 +1,5 @@
 import { html, useSignal, useEffect } from '../deps.js';
+import { focusOnMount, dialogKeys } from '../utils/dialog.js';
 import { serverDefaults, refreshServerDefaults } from '../state/settings.js';
 import { patchSettings } from '../api/settings.js';
 import { listKeys, setKey, removeKey } from '../api/auth.js';
@@ -40,7 +41,7 @@ function Section({ title, defaultOpen = false, children }) {
             <button type="button" class="settings-section-toggle"
                     aria-expanded=${open.value}
                     onClick=${(e) => { e.stopPropagation(); open.value = !open.value; }}>
-                <span class="settings-section-arrow ${open.value ? 'open' : ''}">▶</span>
+                <span class="chev settings-section-arrow ${open.value ? 'open' : ''}" aria-hidden="true"></span>
                 <span class="settings-section-title">${title}</span>
             </button>
             <div class="settings-section-body ${open.value ? 'open' : ''}"
@@ -68,7 +69,7 @@ function InfoRow({ label, value, desc }) {
 function EditRow({ label, desc, children }) {
     return html`
         <div class="settings-info-row">
-            <div class="settings-info-row-header" style="flex-wrap:wrap;gap:6px;">
+            <div class="settings-info-row-header settings-info-row-header--wrap">
                 <span class="settings-info-row-label">${label}</span>
                 ${children}
             </div>
@@ -579,9 +580,10 @@ export function SettingsModal({ open, onClose }) {
     const enabledTools = tools.enabled || defaults.enabled_tools || [];
 
     return html`
-        <div class="settings-overlay open" onClick=${onOverlayClick}>
-            <div class="settings-modal">
-                <h2>Settings</h2>
+        <div class="settings-overlay open" onClick=${onOverlayClick} onKeyDown=${dialogKeys(onClose)}>
+            <div class="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"
+                 tabindex="-1" ref=${focusOnMount}>
+                <h2 id="settings-title">Settings</h2>
                 <!-- Propagation caveats stated once here rather than repeated
                      per section: a server default that runs read takes effect on
                      the next run, except a Telegram-triggered one, which reads the

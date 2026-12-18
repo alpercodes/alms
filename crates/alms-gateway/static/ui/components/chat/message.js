@@ -3,6 +3,7 @@ import { activeMessageAuthorName } from '../../state/sessions.js';
 import { filterMessages } from '../../state/chat-actions.js';
 import { fmtMessageTime } from '../../utils/format.js';
 import { decorateCodeBlocks } from '../../utils/decorate-code-blocks.js';
+import { IconX } from '../../utils/icons.js';
 
 /**
  * Per-message timestamp (#855) — small grey text rendered next to the
@@ -31,21 +32,18 @@ export function MessageTimestamp({ ts }) {
  * thinking is usually noise the user doesn't want to see until they ask.
  */
 export function ReasoningPanel({ text, live }) {
-    // Hooks must run on every render — never return above them.
     const expanded = useSignal(false);
     if (!text) return null;
     const onToggle = () => { expanded.value = !expanded.value; };
-    const tokenHint = text.length > 0 ? ` (${text.length} chars)` : '';
+    const sizeHint = text.length > 0 ? `${text.length.toLocaleString()} characters` : '';
     const title = live ? 'Thinking\u2026' : 'Reasoning';
-    const arrow = expanded.value ? '\u25BC' : '\u25B6';
     return html`
         <div class="reasoning-panel ${live ? 'reasoning-panel--live' : ''} ${expanded.value ? 'reasoning-panel--open' : ''}">
-            <button class="reasoning-panel-toggle" onClick=${onToggle}
+            <button class="reasoning-panel-toggle" type="button" onClick=${onToggle}
                     aria-expanded=${expanded.value}>
-                <span class="reasoning-panel-arrow">${arrow}</span>
-                <span class="reasoning-panel-glyph">\u{1F4AD}</span>
+                <span class="chev reasoning-panel-arrow" aria-hidden="true"></span>
                 <span class="reasoning-panel-title">${title}</span>
-                <span class="reasoning-panel-hint">${tokenHint}</span>
+                <span class="reasoning-panel-hint">${sizeHint}</span>
             </button>
             ${expanded.value && html`
                 <div class="reasoning-panel-body">
@@ -102,9 +100,11 @@ function authorLabel(isUser, fromAgent) {
     // Read unconditionally, exactly as the inline call sites did — this read
     // is what subscribes the rendering component to owner changes.
     const agentName = activeMessageAuthorName.value;
-    return isUser ? '>'
-        : fromAgent ? `${fromAgent} $`
-        : (agentName ? `${agentName} $` : '$');
+    // The operator's own rows say "You"; an agent's rows carry its name. An
+    // author that cannot be resolved renders blank, never a borrowed name.
+    return isUser ? 'You'
+        : fromAgent ? fromAgent
+        : (agentName || '');
 }
 
 export function Message({ type, role, text, sealed, fromAgent, reasoning, ts }) {
@@ -190,10 +190,10 @@ export function ImageMessage({ role, fromAgent, ts, url, alt }) {
             </div>
             <div class="msg-body">
                 ${url
-                    ? html`<img src=${url} alt=${alt || ''} style="max-width:100%;border-radius:8px;" />`
+                    ? html`<img class="msg-image" src=${url} alt=${alt || ''} />`
                     : `[Image${alt ? ': ' + alt : ''}]`
                 }
-                ${alt && html`<div style="font-size:var(--text-xs);color:var(--text-secondary);margin-top:var(--space-2);">${alt}</div>`}
+                ${alt && html`<div class="msg-image-caption">${alt}</div>`}
             </div>
         </div>
     `;
@@ -210,10 +210,10 @@ export function ImageMessage({ role, fromAgent, ts, url, alt }) {
  * exactly that case), and on it this indicator named the PARENT.
  *
  * `'Agent'` is kept as the neutral placeholder rather than degrading to a
- * bare `$` the way the authored-content labels do. This row is transient
+ * blank label the way the authored-content labels do. This row is transient
  * run status, not something an agent said, and the codebase already
  * prefers a neutral literal over a blank for the same "cannot name the
- * reasoner" case (`Agent reasoning` in `dm-conversation-view.js`, #1162).
+ * reasoner" case (`Agent worked` in `dm-conversation-view.js`, #1162).
  * It is unambiguous for the same reason `(subagent)` is: `validate_agent_name`
  * rejects uppercase, so `Agent` can never be a registered agent's name.
  */
@@ -227,7 +227,7 @@ export function ThinkingMessage({ pending, queuedBehind, source }) {
         // 1-indexed: queuedBehind === 1 means "next up".
         // Source: run_created.queued_behind (initial)
         // and run_queue_position SSE decrements (#831).
-        label = `Queued \u2014 position ${queuedBehind}`;
+        label = `Queued, position ${queuedBehind}`;
         indicatorClass = 'queued-indicator';
     } else if (source && source.startsWith('peer:')) {
         label = 'Replying to message from ' + source.slice(5);
@@ -238,8 +238,10 @@ export function ThinkingMessage({ pending, queuedBehind, source }) {
     }
     const authorName = activeMessageAuthorName.value || 'Agent';
     return html`
-        <div class="msg agent">
-            <div class="msg-label">${authorName} $</div>
+        <div class="msg agent msg--status">
+            <div class="msg-label-row">
+                <div class="msg-label">${authorName}</div>
+            </div>
             <div class="msg-body ${indicatorClass}">${label}</div>
         </div>
     `;
@@ -254,15 +256,15 @@ export function TokenBadge({ usage }) {
     // usage separately (OpenAI o-series, DeepSeek R1, xAI reasoning variants).
     // Absent for non-reasoning runs; in that case the badge keeps its old shape.
     const r = usage.reasoning_tokens;
-    const reasoningPart = (typeof r === 'number' && r > 0) ? ` + ${r}r` : '';
-    return html`<div class="msg-tokens">${p}p + ${c}c${reasoningPart} tokens</div>`;
+    const n = (v) => v.toLocaleString();
+    const reasoningPart = (typeof r === 'number' && r > 0) ? `, ${n(r)} reasoning` : '';
+    return html`<div class="msg-tokens">${n(p)} tokens in, ${n(c)} out${reasoningPart}</div>`;
 }
 
 export function ErrorMessage({ text, code }) {
     const codeCls = code ? `msg-error--${code.toLowerCase()}` : '';
     return html`
         <div class="msg msg-error ${codeCls}" data-code=${code || ''}>
-            <div class="msg-error-icon">\u274C</div>
             <div class="msg-error-body">
                 <div class="msg-error-title">Error</div>
                 <div class="msg-error-text">${text}</div>
@@ -287,20 +289,19 @@ export function WarningMessage({ id, text, code }) {
     const collapsedCls = collapsed.value ? 'msg-warning--collapsed' : '';
     return html`
         <div class="msg msg-warning ${collapsedCls}" data-code=${code || ''}>
-            <div class="msg-warning-icon">\u26A0\uFE0F</div>
             <div class="msg-warning-body">
                 <div class="msg-warning-header" onClick=${onToggle}>
                     <div class="msg-warning-title">Warning</div>
                     ${code && html`<span class="msg-warning-code">${code}</span>`}
-                    <button class="msg-warning-toggle"
+                    <button class="msg-warning-toggle" type="button"
                             title=${collapsed.value ? 'Expand' : 'Collapse'}
                             aria-label=${collapsed.value ? 'Expand warning' : 'Collapse warning'}
                             aria-expanded=${!collapsed.value}>
-                        ${collapsed.value ? '\u25B6' : '\u25BC'}
+                        <span class="chev ${collapsed.value ? '' : 'chev--open'}" aria-hidden="true"></span>
                     </button>
-                    <button class="msg-warning-dismiss" onClick=${onDismiss}
+                    <button class="msg-warning-dismiss" type="button" onClick=${onDismiss}
                             title="Dismiss" aria-label="Dismiss warning">
-                        \u2715
+                        <${IconX} />
                     </button>
                 </div>
                 ${!collapsed.value && html`

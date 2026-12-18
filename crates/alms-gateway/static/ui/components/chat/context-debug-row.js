@@ -52,11 +52,11 @@ function ContextMessage({ msg, index }) {
     }
 
     return html`
-        <div class="cd-msg" role="button" tabindex="0"
+        <div class="cd-msg" role="button" tabindex="0" aria-expanded=${expanded.value}
              onClick=${(e) => { e.stopPropagation(); expanded.value = !expanded.value; }}
              onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); expanded.value = !expanded.value; } }}>
             <div class="cd-msg-header">
-                <span class="cd-msg-chevron">${expanded.value ? '\u25BC' : '\u25B6'}</span>
+                <span class="chev cd-msg-chevron ${expanded.value ? 'chev--open' : ''}" aria-hidden="true"></span>
                 <span class="cd-msg-role ${roleClass(role)}">${role}</span>
                 ${!expanded.value && preview && html`<span class="cd-msg-preview">${preview}</span>`}
             </div>
@@ -106,14 +106,14 @@ export function ContextDebugRow({
         : 'Context sent to LLM';
 
     return html`
-        <div class="cd-row" role="button" tabindex="0"
+        <div class="cd-row" role="button" tabindex="0" aria-expanded=${expanded.value}
              onClick=${toggle} onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(e); } }}>
             <div class="cd-header">
-                <span class="cd-chevron">${expanded.value ? '\u25BC' : '\u25B6'}</span>
-                <span class="cd-icon">CTX</span>
+                <span class="chev cd-chevron ${expanded.value ? 'chev--open' : ''}" aria-hidden="true"></span>
+                <span class="tag cd-icon">Debug</span>
                 <span class="cd-title">${title}</span>
                 <span class="cd-stats">
-                    ${fmt(totalTokens)} tokens | ${msgCount} messages | ${(toolNames || []).length} tools
+                    ${fmt(totalTokens)} tokens, ${msgCount} messages, ${(toolNames || []).length} tools
                 </span>
             </div>
             ${expanded.value && html`

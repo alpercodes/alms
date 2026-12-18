@@ -77,8 +77,10 @@ let backoffTimer = null;
  * first so only one is active at a time.
  *
  * @param {string} agentId
- * @param {{ lastEventId?: number|string, streamEpoch?: string, reconcileOnOpen?: boolean }} [opts]
- *   Replay and reconciliation options.
+ * @param {{ lastEventId?: number|string, streamEpoch?: string, reconcileOnOpen?: boolean, retry?: boolean }} [opts]
+ *   Replay and reconciliation options. `retry` marks a reopen scheduled by
+ *   the backoff timer: it keeps the retry count, where every other open
+ *   (navigation, manual reconnect) starts a fresh budget.
  */
 export function openAgentEventsStream(agentId, opts) {
     const requestedEpoch = (opts && opts.streamEpoch != null)
@@ -116,10 +118,21 @@ export function openAgentEventsStream(agentId, opts) {
     const es = new EventSource(url);
     activeAgentEs = es;
     activeAgentId = agentId;
-    retryCount = 0;
+    // The retry budget counts CONSECUTIVE failed attempts, so a backoff
+    // reopen must not reset it: resetting here on every open kept the
+    // count at 1 forever, and the dead state was never reached. The
+    // budget restarts on a fresh open and when a connection actually
+    // opens (see the `'open'` listener).
+    if (!(opts && opts.retry)) retryCount = 0;
     lastSeenEventId = (opts && opts.lastEventId != null) ? opts.lastEventId : null;
     lastSeenStreamEpoch = requestedEpoch;
     let hasOpened = false;
+    // Whether THIS connection is currently established. Distinguishes a
+    // healthy stream that dropped (the browser reconnects it natively:
+    // same URL; the server replays from the URL's cursor or the
+    // Last-Event-ID header, and the activity store drops events at or
+    // before its applied cursor) from an attempt that never connected.
+    let connected = false;
     let reconciling = false;
     let queuedReconciliation = false;
     let queuedReplayCeiling = null;
@@ -215,6 +228,9 @@ export function openAgentEventsStream(agentId, opts) {
         if (es !== activeAgentEs) return;
         const shouldReconcile = hasOpened || Boolean(opts && opts.reconcileOnOpen);
         hasOpened = true;
+        connected = true;
+        // A real connection: the failures before it no longer count.
+        retryCount = 0;
         clearStreamDead('agent-events');
         if (shouldReconcile) {
             void reconcileActivity(null);
@@ -301,40 +317,53 @@ export function openAgentEventsStream(agentId, opts) {
     });
 
     es.onerror = () => {
-        if (es.readyState === EventSource.CLOSED) {
-            // EventSource auto-reconnect already replays via Last-Event-ID
-            // when the browser triggers it, but if the connection is fully
-            // closed (server-side abort, network teardown) we manually
-            // reopen with exponential backoff up to MAX_RETRIES.
-            retryCount++;
-            if (retryCount >= MAX_RETRIES) {
-                console.error('[agent-events] Max retries reached for agent', agentId);
-                // Surface the dead state to the user (#907). The banner
-                // exposes a click-to-reconnect path that calls back
-                // into `reconnectAgentEventsStream` below; the browser
-                // `online` event runs the same path automatically.
-                markStreamDead('agent-events');
-                return;
-            }
-            const delay = Math.min(2000 * Math.pow(2, retryCount - 1), 30000);
-            const reopenAgentId = agentId;
-            const reopenLastId = lastSeenEventId;
-            const reopenEpoch = lastSeenStreamEpoch;
-            // Track the timer id so the manual-reconnect path can
-            // cancel it (see the clearTimeout at the top of
-            // openAgentEventsStream / closeAgentEventsStream).
-            backoffTimer = setTimeout(() => {
-                backoffTimer = null;
-                // Only reopen if this agent is still the active one.
-                if (activeAgentId === reopenAgentId) {
-                    openAgentEventsStream(reopenAgentId, {
-                        lastEventId: reopenLastId,
-                        streamEpoch: reopenEpoch,
-                        reconcileOnOpen: true,
-                    });
-                }
-            }, delay);
+        if (es !== activeAgentEs) return;
+        const wasConnected = connected;
+        connected = false;
+        // A healthy stream that dropped while the browser is already
+        // reconnecting it: leave that to the browser. It reconnects
+        // natively (same URL; the server replays from the URL's cursor or
+        // the Last-Event-ID header, and the activity store drops events at
+        // or before its applied cursor). If that reconnect fails, the error
+        // arrives here again with `connected` false and is counted below.
+        if (wasConnected && es.readyState !== EventSource.CLOSED) return;
+
+        // Every other error is a failed attempt, whatever the readyState.
+        // A refused connection reports CONNECTING, not CLOSED, and the
+        // browser would retry it by itself every few seconds for ever
+        // without this code hearing of it as a failure. Close the source
+        // to stop that, and take the one backoff path, which gives up at
+        // MAX_RETRIES.
+        es.close();
+        retryCount++;
+        if (retryCount >= MAX_RETRIES) {
+            console.error('[agent-events] Max retries reached for agent', agentId);
+            // Surface the dead state to the user (#907). The banner
+            // exposes a click-to-reconnect path that calls back
+            // into `reconnectAgentEventsStream` below; the browser
+            // `online` event runs the same path automatically.
+            markStreamDead('agent-events');
+            return;
         }
+        const delay = Math.min(2000 * Math.pow(2, retryCount - 1), 30000);
+        const reopenAgentId = agentId;
+        const reopenLastId = lastSeenEventId;
+        const reopenEpoch = lastSeenStreamEpoch;
+        // Track the timer id so the manual-reconnect path can
+        // cancel it (see the clearTimeout at the top of
+        // openAgentEventsStream / closeAgentEventsStream).
+        backoffTimer = setTimeout(() => {
+            backoffTimer = null;
+            // Only reopen if this agent is still the active one.
+            if (activeAgentId === reopenAgentId) {
+                openAgentEventsStream(reopenAgentId, {
+                    lastEventId: reopenLastId,
+                    streamEpoch: reopenEpoch,
+                    reconcileOnOpen: true,
+                    retry: true,
+                });
+            }
+        }, delay);
     };
 }
 
@@ -382,7 +411,10 @@ export function closeAgentEventsStream() {
     activeAgentId = null;
     lastSeenEventId = null;
     lastSeenStreamEpoch = null;
-    retryCount = 0;
+    // The retry count is deliberately NOT reset here. `openAgentEventsStream`
+    // calls this first on every open, backoff reopens included, and a reset
+    // here would wipe the count those reopens have to keep. A fresh open
+    // resets it itself.
     // Cancel any pending backoff reopen — closing is an explicit
     // teardown signal. Without this, a teardown mid-backoff would
     // leave the timer queued to reopen against a stale agentId

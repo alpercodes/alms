@@ -301,7 +301,7 @@ export function mapHistoryMessages(msgs, opts) {
                     // anyway).
                     truncated: m.metadata ? m.metadata.truncated : undefined,
                     // Deep-link handles (#1213/#1217, reload mirror of the SSE
-                    // fields) for the card's "Go to job session" button.
+                    // fields) for the card's "Open job session" button.
                     // `jobSessionUuid` is the job session's REAL SessionId —
                     // what the button navigates by (GET /session/{id} resolves
                     // it). Null on markers persisted before #1217, so the
@@ -641,7 +641,7 @@ export function mapHistoryMessages(msgs, opts) {
             // "the last running tool row" (which can close the WRONG row), a
             // subagent chip rehydrated from it stores the provider id so
             // nothing can terminate it, and the `startedSessionByInvocation`
-            // lookup misses so its "View session" button is dead.
+            // lookup misses so its "Open subagent session" button is dead.
             //
             // `|| toolId` keeps the pre-#5 behaviour for rows written before
             // the column existed — no worse than before, and correlatable

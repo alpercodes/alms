@@ -32,7 +32,7 @@ import { closeSessionStream } from '../hooks/use-session-stream.js';
 import { saveActiveSession, switchAgent } from '../hooks/use-boot.js';
 import { selectGeneration, bumpSelectGeneration } from '../state/select-generation.js';
 import { loadSession } from './load-session.js';
-import { closeSidebar } from '../components/header.js';
+import { closeSidebar } from '../state/layout.js';
 
 /**
  * Navigate to `sessionId` via the same in-app path used by the sidebar

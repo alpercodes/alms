@@ -714,6 +714,26 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   already in the secrets store, and skippable when it is not: a key wired into `alms.toml`
   via `[llm.providers.<name>].api_key_env` works but is invisible to `GET /auth/keys`, so
   the step is never a gate. Keys set here apply to the running gateway immediately.
+- **The web console is redesigned.** Same capabilities, new layout. The top header is gone:
+  the session column on the left now carries the wordmark, the connection state, the server
+  posture, the theme switch, and the Agents, Jobs and Settings entry points. Workspace,
+  Timeline, Runs, Audit and Agent settings open from the header of the work area. All six
+  side views now sit in one inspector with a tab strip, where before they opened from two
+  different bars. The transcript draws every event on a rail whose markers
+  show what happened and how it went. A pending approval is also stated in a strip above
+  the composer that stays put while you scroll, and its card leads with the command or
+  path as a summary. The exact request is still on the card in full beneath it, never
+  truncated and never behind a click, because the summary can leave parts out. Message labels read `You`
+  and the agent's name instead of `>` and `name $`. With no stored preference the theme now
+  follows the system setting instead of defaulting to dark. Fonts are B612 and B612 Mono,
+  bundled with the gateway; the console still makes no request to any other origin.
+- **The "live updates stopped" banner now appears when the gateway is unreachable.** It could
+  not before: the console's retry count was reset on every reconnect attempt, and a refused
+  connection was left to the browser's own retry, so the console retried for ever without
+  telling you that what was on screen might be stale. Both event streams now give up after ten
+  consecutive failed attempts (about three minutes, backing off 2, 4, 8, 16, then 30 s), show
+  the banner, and reconnect when you click it or the browser comes back online. A stream that
+  connects again restarts the count.
 
 ### Internal
 

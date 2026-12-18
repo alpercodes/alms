@@ -1,66 +1,25 @@
 /* ══════════════════════════════════════════════════════════════════════
-   ALMS UI — styles barrel
+   ALMS console: styles barrel
    ══════════════════════════════════════════════════════════════════════
 
-   This file is intentionally thin. Each @import pulls in a per-component
-   stylesheet from ./styles/. Imports are listed in the same order as the
-   original monolithic styles.css so the CSS cascade resolves identically.
+   Each @import is one area of the console. Order matters in two places:
 
-   Add new rules to the most specific component file below, or create a
-   new file under ./styles/ and add an @import entry in the right place.
+     - tokens.css comes first. It defines the custom properties, the
+       light-theme overrides, the reset and the shared primitives
+       (.btn, .tag, .lamp, .chev) that every other file builds on.
+     - responsive.css comes last, so its media queries override the
+       base layout rules.
 
-   Source-order notes:
-     - base.css must come first (defines :root tokens + html[data-theme]
-       overrides used by every other file).
-     - model-display.css contains light-theme overrides for
-       .model-provider-badge--* rules; both the defaults and overrides
-       live in that file so cascade stays correct.
-     - responsive.css sits near the end on purpose — its @media (max-width)
-       rules override earlier base rules for header, #sidebar, #panel,
-       .settings-grid, etc.
+   Add a rule to the file for the area it belongs to. Colours, sizes and
+   spacing come from the custom properties in tokens.css, never literals.
    ══════════════════════════════════════════════════════════════════════ */
 
-@import url("styles/base.css");
-@import url("styles/header.css");
-@import url("styles/layout.css");
-@import url("styles/sidebar.css");
-@import url("styles/chat.css");
-@import url("styles/tool-calls.css");
-@import url("styles/context-debug.css");
-@import url("styles/approval-card.css");
-@import url("styles/input-area.css");
-@import url("styles/panel.css");
-@import url("styles/workspace-tab.css");
-@import url("styles/jobs-tab.css");
-@import url("styles/settings-modal.css");
-@import url("styles/model-display.css");
-@import url("styles/agents-tab.css");
-@import url("styles/onboarding.css");
-@import url("styles/animations.css");
-@import url("styles/panel-header.css");
+@import url("styles/tokens.css");
+@import url("styles/shell.css");
+@import url("styles/sessions.css");
+@import url("styles/transcript.css");
+@import url("styles/tools.css");
+@import url("styles/dm.css");
+@import url("styles/inspector.css");
+@import url("styles/dialogs.css");
 @import url("styles/responsive.css");
-@import url("styles/subagents.css");
-@import url("styles/utilities.css");
-@import url("styles/job-card.css");
-@import url("styles/chat-extras.css");
-@import url("styles/dm-sidebar.css");
-@import url("styles/dm-view.css");
-@import url("styles/subagent-card.css");
-@import url("styles/runs-tab.css");
-@import url("styles/timeline-tab.css");
-@import url("styles/session-types.css");
-@import url("styles/reasoning-panel.css");
-@import url("styles/stream-banner.css");
-
-.contract-error-banner {
-    position: relative;
-    z-index: 10000;
-    display: flex;
-    gap: 0.75rem;
-    align-items: center;
-    padding: 0.75rem 1rem;
-    color: #7f1d1d;
-    background: #fef2f2;
-    border-bottom: 1px solid #fecaca;
-    font-size: 0.875rem;
-}

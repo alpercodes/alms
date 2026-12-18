@@ -33,7 +33,7 @@
 // `renderToolOutput(tool, result, params)` and asserts:
 //   1. The structured renderer returned a non-null tree (i.e. it didn't
 //      fall through to the raw-JSON path).
-//   2. Specific class names from styles/tool-calls.css appear (proving
+//   2. Specific class names from styles/tools.css appear (proving
 //      the structured layout was used).
 //   3. Specific text fragments from the payload appear in the rendered
 //      tree (proving the renderer plumbed through the right fields).

@@ -39,10 +39,11 @@ export function StreamDeadBanner() {
             onClick=${reconnectAllStreams}
             title="Click to reconnect live updates"
         >
-            <span class="stream-dead-banner-icon" aria-hidden="true">⚠</span>
+            <span class="lamp lamp--hold stream-dead-banner-icon" aria-hidden="true"></span>
             <span class="stream-dead-banner-text">
-                Live updates disconnected — click to reconnect or reload.
+                Live updates stopped. What you see may be out of date.
             </span>
+            <span class="stream-dead-banner-action">Reconnect</span>
         </button>
     `;
 }

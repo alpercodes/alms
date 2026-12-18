@@ -48,7 +48,7 @@ export function shouldFetchFullOutput({ runId, summary, truncated } = {}) {
 }
 
 /**
- * Resolve the target the "Go to job session" button should navigate to.
+ * Resolve the target the "Open job session" button should navigate to.
  *
  * The button MUST navigate by the job session's real `SessionId` UUID
  * (`jobSessionUuid`, added #1217) — the value `GET /session/{id}`

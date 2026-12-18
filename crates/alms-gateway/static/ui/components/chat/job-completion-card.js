@@ -27,7 +27,7 @@ import { navigateToSession } from '../../utils/navigate-session.js';
  *               output is fetchable via GET /runs/{runId} (optional)
  *   jobSessionUuid - string, the job session's REAL `SessionId` (UUID),
  *               optional; carried by the SSE payload / marker metadata since
- *               #1217. When present, renders a "Go to job session" button that
+ *               #1217. When present, renders an "Open job session" button that
  *               jumps to the job session via the shared `navigateToSession`
  *               path. This is the value `GET /session/{id}` resolves — the
  *               button navigates by it, NOT by the `job_{jobId}` context handle
@@ -60,15 +60,6 @@ function statusLabel(status) {
         case 'error': return 'Failed';
         case 'cancelled': return 'Cancelled';
         default: return 'Finished';
-    }
-}
-
-function statusIcon(status) {
-    switch (status) {
-        case 'success': return '\u2713';   // checkmark
-        case 'error': return '\u2717';     // cross
-        case 'cancelled': return '\u2013'; // en-dash
-        default: return '\u2022';          // bullet
     }
 }
 
@@ -116,7 +107,6 @@ export function JobCompletionCard({ jobName, status, summary, ts, runId, truncat
 
     const statusCls = `job-card--${status || 'success'}`;
     const time = formatTimestamp(ts);
-    const icon = statusIcon(status);
     const label = statusLabel(status);
 
     const toggle = () => {
@@ -145,12 +135,11 @@ export function JobCompletionCard({ jobName, status, summary, ts, runId, truncat
     return html`
         <div class="job-card ${statusCls}">
             <div class="job-card-header">
-                <span class="job-card-icon">${icon}</span>
-                <span class="job-card-badge">${label}</span>
-                <span class="job-card-label">Scheduled Job</span>
+                <span class="job-card-label">Scheduled job</span>
+                <span class="job-card-name">${jobName || 'unnamed job'}</span>
+                <span class="tag job-card-badge">${label}</span>
                 ${time && html`<span class="job-card-time">${time}</span>`}
             </div>
-            <div class="job-card-name">${jobName || 'unnamed job'}</div>
             ${summary && html`
                 <div class="job-card-body">
                     ${showBody
@@ -165,13 +154,13 @@ export function JobCompletionCard({ jobName, status, summary, ts, runId, truncat
             ${(isLong || jobSessionTarget) && html`
                 <div class="job-card-actions">
                     ${isLong && html`
-                        <button class="job-card-toggle" onClick=${toggle}>
+                        <button class="link-btn job-card-toggle" type="button" onClick=${toggle}>
                             ${expanded.value ? 'Show less' : 'Show more'}
                         </button>
                     `}
                     ${jobSessionTarget && html`
-                        <button class="job-card-goto" onClick=${gotoJobSession}>
-                            Go to job session →
+                        <button class="btn btn-quiet job-card-goto" type="button" onClick=${gotoJobSession}>
+                            Open job session
                         </button>
                     `}
                 </div>

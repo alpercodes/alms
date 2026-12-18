@@ -1,4 +1,5 @@
 import { html, useEffect, useSignal } from '../../deps.js';
+import { focusOnMount, dialogKeys } from '../../utils/dialog.js';
 import { agents, activeAgentId, replaceAgents } from '../../state/agents.js';
 import { expandedAgentId } from '../../state/sessions.js';
 import { serverDefaults } from '../../state/settings.js';
@@ -325,9 +326,10 @@ export function AgentEditModal({ agent, onClose }) {
     const hasTelegram = !!agent.has_telegram;
 
     return html`
-        <div class="settings-overlay open" onClick=${onOverlayClick}>
-            <div class="settings-modal agent-edit-modal">
-                <h2>${agent.name}</h2>
+        <div class="settings-overlay open" onClick=${onOverlayClick} onKeyDown=${dialogKeys(onClose)}>
+            <div class="settings-modal agent-edit-modal" role="dialog" aria-modal="true"
+                 aria-labelledby="agent-edit-title" tabindex="-1" ref=${focusOnMount}>
+                <h2 id="agent-edit-title">${agent.name} settings</h2>
 
                 <div class="settings-row">
                     <label class="settings-label">Description</label>
@@ -381,7 +383,7 @@ export function AgentEditModal({ agent, onClose }) {
                 </div>
 
                 <div class="agent-edit-section-divider"></div>
-                <div class="agent-edit-section-title">Reasoning &amp; thinking</div>
+                <div class="agent-edit-section-title">Reasoning and thinking</div>
 
                 <span class="settings-hint">${providerScopeHint('row')}</span>
 
@@ -453,7 +455,7 @@ export function AgentEditModal({ agent, onClose }) {
 
                 <div class="settings-row">
                     <label class="settings-label">Token</label>
-                    <div class="settings-info-row-header" style="flex-wrap:wrap;gap:6px;">
+                    <div class="settings-info-row-header settings-info-row-header--wrap">
                         <span class="settings-info-row-value">
                             ${hasTelegram ? 'configured (token hidden)' : 'not configured'}
                         </span>
@@ -522,6 +524,11 @@ function AgentCard({ agent, isActive, onEdit }) {
         switchAgent(agent.id);
     };
     const onCardKeyDown = (e) => {
+        // Only when the card itself has focus. Enter or Space on a button
+        // inside the card (Edit, Make default, Delete) bubbles up here, and
+        // the preventDefault below would cancel that button's click: Enter
+        // on Edit used to select the agent instead of opening the editor.
+        if (e.target !== e.currentTarget) return;
         if (!shouldActivateFromKey(e)) return;
         e.preventDefault();
         switchAgent(agent.id);
@@ -595,18 +602,18 @@ function AgentCard({ agent, isActive, onEdit }) {
                 ${agent.is_default && html`<span class="agent-badge">default</span>`}
             </div>
             <div class="agent-card-meta agent-card-meta--model">
-                <span class="agent-card-meta-label">model:</span>
+                <span class="agent-card-meta-label">Model</span>
                 <${ModelDisplay} value=${agent.model} defaultValue=${serverModelId} />
             </div>
             ${agent.provider && html`
                 <div class="agent-card-meta agent-card-meta--provider">
-                    <span class="agent-card-meta-label">provider:</span>
+                    <span class="agent-card-meta-label">Provider</span>
                     <${ProviderDisplay} value=${agent.provider} defaultValue=${serverProvider} />
                 </div>
             `}
             ${agent.posture && html`
                 <div class="agent-card-meta agent-card-meta--posture">
-                    <span class="agent-card-meta-label">posture:</span>
+                    <span class="agent-card-meta-label">Posture</span>
                     <span>${agent.posture}</span>
                 </div>
             `}
@@ -614,14 +621,14 @@ function AgentCard({ agent, isActive, onEdit }) {
             <div class="agent-card-actions">
                 <button class="agent-card-btn" onClick=${onEditClick}>Edit</button>
                 ${!agent.is_default && html`
-                    <button class="agent-card-btn" onClick=${onSetDefault}>Set Default</button>
+                    <button class="agent-card-btn" onClick=${onSetDefault}>Make default</button>
                 `}
                 ${confirming.value
                     ? html`
-                        <button class="agent-card-btn" style="color:var(--error); font-weight:600;" onClick=${onDeleteConfirm}>Confirm?</button>
+                        <button class="agent-card-btn agent-card-btn--danger agent-card-btn--confirm" onClick=${onDeleteConfirm}>Confirm delete</button>
                         <button class="agent-card-btn" onClick=${onDeleteCancel}>Cancel</button>
                     `
-                    : html`<button class="agent-card-btn" style="color:var(--error);" onClick=${onDeleteClick}>Delete</button>`
+                    : html`<button class="agent-card-btn agent-card-btn--danger" onClick=${onDeleteClick}>Delete</button>`
                 }
             </div>
         </div>
@@ -701,7 +708,7 @@ export function AgentsTab() {
                        onKeyDown=${e => { if (e.key === 'Enter') onCreate(); }} />
                 <button class="agent-card-btn agent-create-btn" onClick=${onCreate}
                         disabled=${loading.value}>
-                    ${loading.value ? '...' : '+ Create'}
+                    ${loading.value ? 'Creating\u2026' : 'Create agent'}
                 </button>
             </div>
             ${showPreview && html`

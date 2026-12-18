@@ -1,4 +1,5 @@
 import { html, useEffect, useSignal } from '../../deps.js';
+import { IconRefresh } from '../../utils/icons.js';
 import { activeAgentId } from '../../state/agents.js';
 import { activePanelTab } from '../../state/panel.js';
 import { getAgentTimeline } from '../../api/timeline.js';
@@ -7,18 +8,6 @@ import { navigateToSession } from '../../utils/navigate-session.js';
 const PAGE_SIZE = 50;
 
 /* ── Event type display config ── */
-
-const EVENT_ICONS = {
-    run_started:      '\u25B6',   // right-pointing triangle
-    run_completed:    '\u2713',   // checkmark
-    run_failed:       '\u2717',   // X mark
-    run_cancelled:    '\u2298',   // circled slash
-    run_ended:        '\u25A0',   // filled square (generic terminal)
-    tool_call:        '\u2699',   // gear
-    message_received: '\u25CF',   // filled circle
-    message_sent:     '\u25CB',   // empty circle
-    marker:           '\u2691',   // flag
-};
 
 const EVENT_LABELS = {
     run_started:      'started',
@@ -134,7 +123,7 @@ export function TimelineTab() {
         return html`
             <div>
                 <div class="tl-error">${error.value}</div>
-                <button class="tl-retry" onClick=${() => fetchTimeline(false)}>Retry</button>
+                <button class="btn btn-quiet tl-retry" type="button" onClick=${() => fetchTimeline(false)}>Retry</button>
             </div>
         `;
     }
@@ -157,9 +146,9 @@ export function TimelineTab() {
         <div class="tl-tab">
             <div class="tl-header">
                 <span class="tl-count">${events.value.length} event${events.value.length !== 1 ? 's' : ''}</span>
-                <button class="tl-refresh" onClick=${() => fetchTimeline(false)}
-                        disabled=${loading.value} title="Refresh">
-                    ${loading.value ? '...' : '\u21BB'}
+                <button class="icon-btn tl-refresh" type="button" onClick=${() => fetchTimeline(false)}
+                        disabled=${loading.value} title="Refresh" aria-label="Refresh timeline">
+                    <${IconRefresh} />
                 </button>
             </div>
             <div class="tl-list">
@@ -179,10 +168,12 @@ export function TimelineTab() {
                         `}
                         <div class="tl-event tl-event--${ev.event_type}${isToolCall ? ' tl-event--indent' : ''}${isRun ? ' tl-event--run' : ''}"
                              key=${evKey}
+                             role="button" tabindex="0"
                              onClick=${() => navigateToSession(ev.session_id)}
+                             onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigateToSession(ev.session_id); } }}
                              title=${'Session ' + (ev.session_id || '').slice(0, 8) + (ev.run_id ? ' | Run ' + ev.run_id.slice(0, 8) : '')}>
                             <span class="tl-time">${fmtTime(ev.timestamp)}</span>
-                            <span class="tl-icon tl-icon--${ev.event_type}">${EVENT_ICONS[ev.event_type] || '\u00B7'}</span>
+                            <span class="tl-icon tl-icon--${ev.event_type}" aria-hidden="true"></span>
                             <span class="tl-session-badge tl-session-badge--${ev.session_type || 'chat'}">
                                 ${SESSION_TYPE_LABELS[ev.session_type] || ev.session_type || 'chat'}
                             </span>

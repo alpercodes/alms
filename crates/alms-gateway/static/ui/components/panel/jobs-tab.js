@@ -174,7 +174,7 @@ export function JobsTab() {
     return html`
         <div>
             <div class="jobs-form">
-                <select class="jobs-select" value=${agentId.value}
+                <select class="jobs-select" aria-label="Agent that runs the job" value=${agentId.value}
                         onChange=${e => { agentId.value = e.target.value; }}>
                     ${agents.value.map(a => html`
                         <option value=${a.id}>${a.name}</option>
@@ -210,6 +210,7 @@ export function JobsTab() {
 
                     ${customMode.value && html`
                         <input class="jobs-input" type="text" placeholder="min hour dom mon dow"
+                               aria-label="Cron expression"
                                value=${cron.value}
                                onInput=${e => { cron.value = e.target.value; }} />
                     `}
@@ -218,13 +219,14 @@ export function JobsTab() {
                         <div class="cron-preview">${cronDesc}</div>
                     `}
                 ` : html`
-                    <input class="jobs-input" type="datetime-local"
+                    <input class="jobs-input" type="datetime-local" aria-label="Run at"
                            value=${runAt.value}
                            min=${nowLocal()}
                            onInput=${e => { runAt.value = e.target.value; }} />
                 `}
 
-                <textarea class="jobs-textarea" rows="2" placeholder="Prompt for the agent..."
+                <textarea class="jobs-textarea" rows="2" placeholder="What should the agent do?"
+                          aria-label="Prompt for the agent"
                           value=${prompt.value}
                           onInput=${e => { prompt.value = e.target.value; }}></textarea>
 
@@ -236,7 +238,7 @@ export function JobsTab() {
 
                 <button class="jobs-submit" onClick=${onCreate}
                         disabled=${loading.value || !canSubmit}>
-                    ${loading.value ? 'Scheduling...' : 'Schedule'}
+                    ${loading.value ? 'Scheduling\u2026' : 'Schedule job'}
                 </button>
             </div>
 
@@ -252,12 +254,12 @@ export function JobsTab() {
                         <div class="job-prompt">${j.prompt || j.task || '(no prompt)'}</div>
                         <div class="job-meta">
                             <span>${describeCron(j.schedule?.cron) || (j.schedule?.type === 'once' ? 'Once at ' + fmtDate(j.schedule.run_at) : JSON.stringify(j.schedule))}</span>
-                            ${j.next_run_at && html`<span> | next: ${fmtDate(j.next_run_at)}</span>`}
-                            ${j.last_run_at && html`<span> | last run: ${fmtDate(j.last_run_at)}</span>`}
-                            ${retryLabel(j) && html`<span> | ${retryLabel(j)}</span>`}
-                            ${j.last_error && html`<span class="job-last-error"> | last error: ${j.last_error}</span>`}
+                            ${j.next_run_at && html`<span>Next: ${fmtDate(j.next_run_at)}</span>`}
+                            ${j.last_run_at && html`<span>Last run: ${fmtDate(j.last_run_at)}</span>`}
+                            ${retryLabel(j) && html`<span>${retryLabel(j)}</span>`}
+                            ${j.last_error && html`<span class="job-last-error">Last error: ${j.last_error}</span>`}
                         </div>
-                        <span class="job-status-${j.status || 'active'}">${jobStatusLabel(j)}</span>
+                        <span class="tag job-status job-status-${j.status || 'active'}">${jobStatusLabel(j)}</span>
                         ${isCancellableStatus(j.status || 'active') && !j.optimistic && html`
                             <button class="job-cancel" onClick=${() => onCancel(j.id)}>Cancel</button>
                         `}

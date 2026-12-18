@@ -84,7 +84,7 @@ function KeyStep({ onSaved, onSkip }) {
             <div class="onboard-error">${error.value}</div>
             <p class="onboard-footnote">
                 The provider, the chat model and the summary model can all be changed later in
-                Settings (the gear in the header).
+                Settings, at the top of this page.
             </p>
         </form>
     `;

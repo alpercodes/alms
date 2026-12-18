@@ -86,11 +86,12 @@ the chat. Send it anything: a new agent's opening reply is a short interview abo
 are and what it is for, and what it learns becomes workspace files it carries into every
 later session.
 
-- **Sidebar** — this agent's sessions; *+ New session* starts another.
-- **Agents**, in the header — create more agents and set each one's model, provider, and
-  posture.
-- **Gear** — server-wide settings: provider keys, default model and provider, and the
-  context budget.
+- **Session column** (left) — every session, grouped by agent; *New session* starts
+  another.
+- **Agents**, at the foot of the session column — create more agents and set each one's
+  model, provider, and posture.
+- **Settings**, beside it — provider keys, default model and provider, and the context
+  budget. During first-run setup, Settings is at the top right.
 
 New agents inherit the server's default posture, `guarded`, so the first risky tool call
 in a run you start raises an approval card in the chat and waits for you. Telegram has no

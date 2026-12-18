@@ -136,7 +136,7 @@ test('#1196: resolveDisplayedSummary never returns null/undefined', () => {
 // resolveJobSessionTarget (#1217)
 // ---------------------------------------------------------------------------
 //
-// Regression for Tim's C1 on PR #1217: the "Go to job session" button was
+// Regression for Tim's C1 on PR #1217: the "Open job session" button was
 // wired to `jobSessionId`, which is the job's CONTEXT handle (`job_{jobId}`),
 // not a SessionId. `navigateToSession` -> GET /session/{id} (`Path<SessionId>`)
 // can't parse the handle, so the button 400'd and the session never loaded.

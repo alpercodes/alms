@@ -71,6 +71,9 @@ test("loads the existing dashboard through the bundled typed entrypoint", async 
 
   await expect(page).toHaveTitle(/ALMS - atlas/);
   await expect(page.locator("#app")).not.toBeEmpty();
-  await expect(page.getByText("atlas", { exact: false }).first()).toBeVisible();
+  // The agent is named in the work area's header. (`getByText("atlas").first()`
+  // would now find the narrow-viewport top bar, which is in the DOM but hidden
+  // at this width.)
+  await expect(page.getByRole("heading", { name: "atlas" })).toBeVisible();
   await expect(page.locator("[data-alms-contract-boundary]")).toHaveCount(0);
 });

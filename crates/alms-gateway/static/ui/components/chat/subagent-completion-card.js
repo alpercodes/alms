@@ -23,20 +23,11 @@ function statusLabel(status) {
     }
 }
 
-function statusIcon(status) {
-    switch (status) {
-        case 'done': return '\u2713';
-        case 'fail': return '\u2717';
-        case 'cancelled': return '\u2013';
-        default: return '\u2713';
-    }
-}
-
 /**
  * Persistent subagent completion card rendered in the chat after a subagent
  * finishes. Replaces the plain "Subagent 'X' completed." system message
  * with a rich summary including name, task, status, tool count, duration,
- * result preview, and a "View session" button for drill-down navigation.
+ * result preview, and a "Open subagent session" button for drill-down navigation.
  *
  * Props:
  *   name        - string, subagent display name
@@ -51,7 +42,6 @@ export function SubagentCompletionCard({ name, task, status, toolCount, duration
     const expanded = useSignal(false);
 
     const statusCls = `sa-card--${status || 'done'}`;
-    const icon = statusIcon(status);
     const label = statusLabel(status);
     const duration = fmtDuration(durationMs);
 
@@ -70,19 +60,18 @@ export function SubagentCompletionCard({ name, task, status, toolCount, duration
     return html`
         <div class="sa-card ${statusCls}">
             <div class="sa-card-header">
-                <span class="sa-card-icon">${icon}</span>
-                <span class="sa-card-badge">${label}</span>
                 <span class="sa-card-label">Subagent</span>
+                <span class="sa-card-name">${name || 'subagent'}</span>
+                <span class="tag sa-card-badge">${label}</span>
                 ${duration && html`<span class="sa-card-meta">${duration}</span>`}
                 ${toolCount > 0 && html`<span class="sa-card-meta">${toolCount} tool${toolCount !== 1 ? 's' : ''}</span>`}
             </div>
-            <div class="sa-card-name">${name || 'subagent'}</div>
             ${task && html`<div class="sa-card-task">${task}</div>`}
             ${summary && html`
                 <div class="sa-card-body">
                     <div class="sa-card-summary">${displaySummary}</div>
                     ${isLong && html`
-                        <button class="sa-card-toggle" onClick=${() => { expanded.value = !expanded.value; }}>
+                        <button class="link-btn sa-card-toggle" type="button" onClick=${() => { expanded.value = !expanded.value; }}>
                             ${expanded.value ? 'Show less' : 'Show more'}
                         </button>
                     `}
@@ -90,8 +79,8 @@ export function SubagentCompletionCard({ name, task, status, toolCount, duration
             `}
             ${sessionId && html`
                 <div class="sa-card-actions">
-                    <button class="sa-card-view-btn" onClick=${onViewSession}>
-                        View session \u2192
+                    <button class="btn btn-quiet sa-card-view-btn" type="button" onClick=${onViewSession}>
+                        Open subagent session
                     </button>
                 </div>
             `}

@@ -2,6 +2,7 @@ import { html } from '../../deps.js';
 import { messageQueue } from '../../state/queue.js';
 import { activeSessionId } from '../../state/sessions.js';
 import { saveQueue } from '../../state/composer-storage.js';
+import { IconX } from '../../utils/icons.js';
 
 function removeQueued(index) {
     const next = messageQueue.value.filter((_, i) => i !== index);
@@ -20,10 +21,11 @@ export function MessageQueue() {
         <div id="message-queue">
             ${queue.map((item, i) => html`
                 <div class="queued-msg">
-                    <span class="queued-msg-label">queued</span>
+                    <span class="tag queued-msg-label">Queued</span>
                     <span class="queued-msg-text">${item.text}</span>
-                    <button class="queued-msg-remove" title="Remove from queue"
-                            onClick=${() => removeQueued(i)}>\u00d7</button>
+                    <button class="icon-btn queued-msg-remove" type="button"
+                            title="Remove from queue" aria-label="Remove queued message"
+                            onClick=${() => removeQueued(i)}><${IconX} /></button>
                 </div>
             `)}
         </div>

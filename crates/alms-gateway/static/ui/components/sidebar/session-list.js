@@ -29,17 +29,18 @@ import {
     filterSubagentSessions,
     isSessionDeletable,
 } from '../../utils/sidebar-grouping.js';
+import { IconChat, IconSwap, IconBell, IconCalendar, IconBranch, IconPlane, IconPlus, IconX } from '../../utils/icons.js';
 
 /**
  * Session type metadata: icon character and CSS class suffix.
  */
 const SESSION_TYPE_META = {
-    chat:         { icon: '\u25B8', cls: '',              label: 'Chat session' },
-    dm:           { icon: '\u2194', cls: 'dm',            label: 'DM conversation' },
-    notification: { icon: '\u26A1', cls: 'notification',  label: 'Notification session' },
-    job:          { icon: '\u23F0', cls: 'job',           label: 'Job session' },
-    subagent:     { icon: '\u2699', cls: 'subagent',      label: 'Subagent session' },
-    telegram:     { icon: '\u2709', cls: 'telegram',      label: 'Telegram session' },
+    chat:         { Icon: IconChat,     cls: '',              label: 'Chat session' },
+    dm:           { Icon: IconSwap,     cls: 'dm',            label: 'DM conversation' },
+    notification: { Icon: IconBell,     cls: 'notification',  label: 'Notification session' },
+    job:          { Icon: IconCalendar, cls: 'job',           label: 'Job session' },
+    subagent:     { Icon: IconBranch,   cls: 'subagent',      label: 'Subagent session' },
+    telegram:     { Icon: IconPlane,    cls: 'telegram',      label: 'Telegram session' },
 };
 
 function getSessionMeta(session) {
@@ -136,12 +137,12 @@ async function newSession() {
 
 /**
  * Format a DM session label from its participants array.
- * e.g. ["alice", "bob"] -> "alice <-> bob"
+ * e.g. ["alice", "bob"] -> "alice and bob"
  */
 function dmLabel(session) {
     const parts = session.participants;
     if (Array.isArray(parts) && parts.length >= 2) {
-        return parts.join(' <-> ');
+        return parts.join(' and ');
     }
     // Fallback: use context_id
     return session.context_id || session.id.slice(0, 8);
@@ -205,7 +206,7 @@ function subagentLabel(session) {
 /**
  * Derive a human-readable label for any session type.
  */
-function sessionLabel(session) {
+export function sessionLabel(session) {
     if (session.session_type === 'dm') return dmLabel(session);
     if (session.session_type === 'notification') return notificationLabel(session);
     if (session.session_type === 'job') return jobLabel(session);
@@ -360,8 +361,9 @@ function SessionItem({ session, activeAgentName }) {
              title=${'ID: ' + session.id + '\nContext: ' + session.context_id + typeLabel}
              onClick=${() => selectSession(session.id)}
              onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectSession(session.id); } }}>
-            ${session.session_type !== 'chat' && html`<span class="session-type-icon session-type-icon-${meta.cls || 'default'}" aria-hidden="true" title=${meta.label}>${meta.icon}</span>`}
+            <span class="session-type-icon session-type-icon-${meta.cls || 'default'}" title=${meta.label}><${meta.Icon} /></span>
             <span class="session-label">${label}</span>
+            ${hasRun && html`<span class="lamp lamp--busy session-run-lamp" role="img" aria-label="Run in progress"></span>`}
             ${ownerName && html`<span class="session-agent-attribution" title=${attributionTitle(session, ownerName)}>${ownerName}</span>`}
             ${isSessionDeletable(session) && (confirming.value
                 ? html`
@@ -383,7 +385,7 @@ function SessionItem({ session, activeAgentName }) {
                             title="Delete session"
                             aria-label="Delete session"
                             onClick=${onDeleteClick}
-                            onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDeleteClick(e); } }}>\u00D7</button>
+                            onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDeleteClick(e); } }}><${IconX} /></button>
                 `
             )}
         </div>
@@ -420,9 +422,8 @@ function SectionDivider({ label, cls, id }) {
  * Interaction contract mirrors `AgentGroupHeader`: `role="button"`,
  * Enter/Space activation, `aria-expanded`, chevron rotated via the
  * `.session-section-toggle.expanded .agent-group-chevron` rule in
- * styles/session-types.css (the agent accordion's rotation selector is
- * scoped to `.agent-group-header` and doesn't match this divider
- * variant). The body downstream reuses the `.agent-group-body` grid
+ * styles/sessions.css, which lists it beside the agent accordion's
+ * `.agent-group-header.expanded` selector. The body downstream reuses the `.agent-group-body` grid
  * transition so the two accordions animate identically.
  */
 function JobsSectionHeader({ expanded, count, headerId }) {
@@ -439,11 +440,8 @@ function JobsSectionHeader({ expanded, count, headerId }) {
              title=${expanded ? 'Collapse jobs' : 'Expand jobs'}
              onClick=${onToggle}
              onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(e); } }}>
-            <span class="agent-group-chevron" aria-hidden="true">${'\u25B8'}</span>
-            <span class="session-section-divider-label">
-                <span class="session-type-icon session-type-icon-job" aria-hidden="true">${'\u23F0'}</span>
-                Jobs
-            </span>
+            <span class="chev agent-group-chevron" aria-hidden="true"></span>
+            <span class="session-section-divider-label">Jobs</span>
             <span class="agent-group-count" title=${count + ' job session' + (count === 1 ? '' : 's')}>${count}</span>
         </div>
     `;
@@ -517,7 +515,7 @@ function AgentGroupHeader({ agent, expanded, sessionCount, isActive, headerId })
              title=${titleText}
              onClick=${onClick}
              onKeyDown=${onKeyDown}>
-            <span class="agent-group-chevron" aria-hidden="true">${'\u25B8'}</span>
+            <span class="chev agent-group-chevron" aria-hidden="true"></span>
             <span class="agent-group-name">${agent.name}</span>
             ${sessionCount != null && html`
                 <span class="agent-group-count" title=${sessionCount + ' session' + (sessionCount === 1 ? '' : 's')}>
@@ -676,8 +674,7 @@ export function SessionList() {
         && jobSessions.length === 0;
 
     return html`
-        <div class="sidebar-section" style="flex:1; min-height:0">
-            <div class="sidebar-label">Sessions</div>
+        <div class="sidebar-section">
             <div id="session-list" role="listbox" aria-label="Sessions">
                 ${noContent
                     ? html`<div class="empty-state">No sessions</div>`
@@ -780,7 +777,10 @@ export function SessionList() {
                     </div>
                 `}
             </div>
-            <button id="new-session-btn" onClick=${newSession}>+ New session</button>
+            <button id="new-session-btn" class="btn btn-quiet" type="button" onClick=${newSession}>
+                <${IconPlus} />
+                New session
+            </button>
         </div>
     `;
 }

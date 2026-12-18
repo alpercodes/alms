@@ -4,9 +4,23 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ALMS</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='16' fill='%2316a34a'/><text x='16' y='22' text-anchor='middle' font-family='monospace' font-size='20' font-weight='bold' fill='white'>A</text></svg>">
-  <script type="module" crossorigin src="/ui/assets/index-B3pHGfiH.js"></script>
-  <link rel="stylesheet" crossorigin href="/ui/assets/index-OTh2lzZ3.css">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231b2530'/><path d='M16 4v24' stroke='%236c8098' stroke-width='2'/><circle cx='16' cy='16' r='5.5' fill='%231b2530' stroke='%235fd3e6' stroke-width='3'/></svg>">
+  <!-- Set the theme before the stylesheet paints. state/theme.js makes the
+       same choice later, from a deferred module; without this an operator on
+       the light theme sees a dark first frame. Keep the two in step. -->
+  <script>
+    (function () {
+      var theme = null;
+      try { theme = localStorage.getItem('alms_theme'); } catch (e) { /* storage blocked */ }
+      if (theme !== 'dark' && theme !== 'light') {
+        theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      }
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
+  <script type="module" crossorigin src="/ui/assets/index-Cftv7abC.js"></script>
+  <link rel="stylesheet" crossorigin href="/ui/assets/index-CRP5ZcYi.css">
 </head>
 <body>
   <div id="app"></div>
