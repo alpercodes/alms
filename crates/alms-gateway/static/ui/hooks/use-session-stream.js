@@ -473,8 +473,10 @@ function sealLastAgent() {
  * Stays open across runs -- all events for this session arrive here.
  *
  * @param {string} sessionId
- * @param {{ lastEventId?: number, streamEpoch?: string, sealedReasoningRunIds?: Set<string> }} [opts]
+ * @param {{ lastEventId?: number, streamEpoch?: string, sealedReasoningRunIds?: Set<string>, retry?: boolean }} [opts]
  *   Replay cursor, stream epoch, and load-time reasoning dedupe state.
+ *   `retry` marks a reopen scheduled by the backoff timer: it keeps the
+ *   retry count, where every other open starts a fresh budget.
  */
 export function openSessionStream(sessionId, opts) {
     const requestedStreamEpoch = opts && opts.streamEpoch != null
