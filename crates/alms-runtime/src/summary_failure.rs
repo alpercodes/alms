@@ -54,16 +54,16 @@ pub struct SummaryFailure {
 }
 
 /// The fix that always applies, whatever went wrong: use a different model.
-const CHANGE_MODEL: &str = "change the summary model in Settings (Summary section, or the Agents \
-                            panel if this agent overrides it; unset it to use the agent's own \
-                            model)";
+const CHANGE_MODEL: &str = "change the summary model in Settings (Summaries, or the agent's own \
+                            Agent settings if it overrides them; unset both fields to use the \
+                            agent's own model)";
 
 /// The same fix for a key failure. A different model on the same provider
 /// would need the same key, so it has to be a different provider; and
 /// `PATCH /settings` refuses a provider that needs a key it does not have.
 const CHANGE_PROVIDER: &str = "switch summaries to a provider that has a key or needs none, in \
-                               Settings (Summary section, or the Agents panel if this agent \
-                               overrides it; unset both fields to use the agent's own model)";
+                               Settings (Summaries, or the agent's own Agent settings if it \
+                               overrides them; unset both fields to use the agent's own model)";
 
 /// Display name and article for a provider with a key row in Settings.
 ///
@@ -168,10 +168,10 @@ fn message(
     };
     let add_key = match (keyed, key_env) {
         (Some((display, article)), None) => {
-            format!("add {article} {display} key in Settings (API Keys)")
+            format!("add {article} {display} key in Settings (API keys)")
         }
         (Some((display, article)), Some(var)) => format!(
-            "add {article} {display} key in Settings (API Keys), or {}",
+            "add {article} {display} key in Settings (API keys), or {}",
             env_fix("set", var)
         ),
         (None, Some(var)) => env_fix("set", var),
@@ -181,9 +181,9 @@ fn message(
         ),
     };
     let replace_key = match (keyed, key_env) {
-        (Some((display, _)), None) => format!("replace the {display} key in Settings (API Keys)"),
+        (Some((display, _)), None) => format!("replace the {display} key in Settings (API keys)"),
         (Some((display, _)), Some(var)) => format!(
-            "replace the {display} key in Settings (API Keys), or {}",
+            "replace the {display} key in Settings (API keys), or {}",
             env_fix("correct", var)
         ),
         (None, Some(var)) => env_fix("correct", var),
@@ -283,15 +283,24 @@ mod tests {
         );
         assert!(
             f.message
-                .contains("needs none, in Settings (Summary section"),
+                .contains("needs none, in Settings (Summaries, or the agent's own Agent settings"),
             "{}",
             f.message
         );
         assert!(
             f.message
-                .contains("add an OpenRouter key in Settings (API Keys)"),
+                .contains("add an OpenRouter key in Settings (API keys)"),
             "{}",
             f.message
+        );
+        // Kept in step with the mock in `frontend/e2e/summary-failure.spec.ts`.
+        assert_eq!(
+            f.message,
+            "Conversation summaries failed: no API key is set for OpenRouter (summary model: \
+             google/gemma-4-31b-it). To fix this, switch summaries to a provider that has a key \
+             or needs none, in Settings (Summaries, or the agent's own Agent settings if it \
+             overrides them; unset both fields to use the agent's own model), or add an \
+             OpenRouter key in Settings (API keys)."
         );
     }
 
@@ -339,7 +348,7 @@ mod tests {
             f.message
         );
         assert!(!f.message.contains("OpenRouter"), "{}", f.message);
-        assert!(!f.message.contains("API Keys"), "{}", f.message);
+        assert!(!f.message.contains("API keys"), "{}", f.message);
     }
 
     #[test]
@@ -472,8 +481,8 @@ mod tests {
             f.message,
             "Conversation summaries failed: OpenRouter did not return a usable summary (summary \
              model: google/gemma-4-31b-it). To fix this, change the summary model in Settings \
-             (Summary section, or the Agents panel if this agent overrides it; unset it to use \
-             the agent's own model)."
+             (Summaries, or the agent's own Agent settings if it overrides them; unset both \
+             fields to use the agent's own model)."
         );
     }
 
