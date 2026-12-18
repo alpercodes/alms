@@ -55,15 +55,16 @@ pub struct SummaryFailure {
 
 /// The fix that always applies, whatever went wrong: use a different model.
 const CHANGE_MODEL: &str = "change the summary model in Settings (Summaries, or the agent's own \
-                            Agent settings if it overrides them; unset both fields to use the \
-                            agent's own model)";
+                            Agent settings if it overrides them; unset the summary provider and \
+                            model to use the agent's own model)";
 
 /// The same fix for a key failure. A different model on the same provider
 /// would need the same key, so it has to be a different provider; and
 /// `PATCH /settings` refuses a provider that needs a key it does not have.
 const CHANGE_PROVIDER: &str = "switch summaries to a provider that has a key or needs none, in \
                                Settings (Summaries, or the agent's own Agent settings if it \
-                               overrides them; unset both fields to use the agent's own model)";
+                               overrides them; unset the summary provider and model to use the \
+                               agent's own model)";
 
 /// Display name and article for a provider with a key row in Settings.
 ///
@@ -299,8 +300,8 @@ mod tests {
             "Conversation summaries failed: no API key is set for OpenRouter (summary model: \
              google/gemma-4-31b-it). To fix this, switch summaries to a provider that has a key \
              or needs none, in Settings (Summaries, or the agent's own Agent settings if it \
-             overrides them; unset both fields to use the agent's own model), or add an \
-             OpenRouter key in Settings (API keys)."
+             overrides them; unset the summary provider and model to use the agent's own \
+             model), or add an OpenRouter key in Settings (API keys)."
         );
     }
 
@@ -481,8 +482,8 @@ mod tests {
             f.message,
             "Conversation summaries failed: OpenRouter did not return a usable summary (summary \
              model: google/gemma-4-31b-it). To fix this, change the summary model in Settings \
-             (Summaries, or the agent's own Agent settings if it overrides them; unset both \
-             fields to use the agent's own model)."
+             (Summaries, or the agent's own Agent settings if it overrides them; unset the \
+             summary provider and model to use the agent's own model)."
         );
     }
 
@@ -498,7 +499,11 @@ mod tests {
             "{}",
             f.message
         );
-        assert!(f.message.contains("unset both fields"), "{}", f.message);
+        assert!(
+            f.message.contains("unset the summary provider and model"),
+            "{}",
+            f.message
+        );
         let f = SummaryFailure::unusable_output(&client("openrouter", "k"), MODEL);
         assert!(!f.message.contains("switch summaries"), "{}", f.message);
     }
