@@ -12,7 +12,7 @@ const sessionId = "22222222-2222-4222-8222-222222222222";
 const otherSessionId = "33333333-3333-4333-8333-333333333333";
 const message =
   "Conversation summaries failed: no API key is set for OpenRouter. To fix this, change the " +
-  "summary model in Settings, or add an OpenRouter key in Settings (API Keys).";
+  "summary model in Settings, or add an OpenRouter key in Settings (API keys).";
 
 /** What the gateway sends, through the same validation the live stream uses. */
 function validated(input: unknown) {

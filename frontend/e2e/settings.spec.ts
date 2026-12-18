@@ -448,6 +448,67 @@ test("Settings: what is typed while a save is in flight is kept, and counts as u
   expect(patches[1]).toEqual({ tools: { sandbox_root: "./work/second", timeout_secs: 45 } });
 });
 
+test("Settings: closed and reopened while a save is in flight, it shows the saved values and nothing unsaved", async ({
+  page,
+}) => {
+  // Reopening fills the form from the values stored before the save. When
+  // the save lands, those must not be kept as if they had been typed: the
+  // dialog would offer to change every saved field back.
+  const patches: unknown[] = [];
+  const updates: unknown[] = [];
+  await open(page, {
+    onSettingsPatch: (body) => void patches.push(body),
+    onAgentUpdate: (_id, body) => void updates.push(body),
+  });
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/settings", async (route) => {
+    if (route.request().method() === "PATCH") await held;
+    await route.fallback();
+  });
+  let dialog = await openSettings(page);
+
+  await section(dialog, "Summaries").click();
+  await dialog.getByLabel("Provider", { exact: true }).selectOption("openrouter");
+  await dialog.getByLabel("Model", { exact: true }).fill("z-ai/glm-5.2  ");
+  await section(dialog, "Tools").click();
+  await dialog.getByLabel("Sandbox root").fill("./work");
+  await section(dialog, "Diagnostics").click();
+  await dialog.getByRole("switch", { name: "Debug mode for atlas" }).check();
+  await save(dialog).click();
+  await expect(status(dialog)).toHaveText("Saving\u2026");
+
+  // Close with the request still out, and open again.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  dialog = await openSettings(page);
+  await expect(status(dialog)).toHaveText("No unsaved changes");
+  await section(dialog, "Tools").click();
+  await expect(dialog.getByLabel("Sandbox root")).toHaveValue(".");
+
+  release();
+
+  // The saved values arrive in the open dialog, as stored.
+  await expect(dialog.getByLabel("Sandbox root")).toHaveValue("./work");
+  await section(dialog, "Summaries").click();
+  await expect(dialog.getByLabel("Model", { exact: true })).toHaveValue("z-ai/glm-5.2");
+  await expect(dialog.getByLabel("Provider", { exact: true })).toHaveValue("openrouter");
+  await section(dialog, "Diagnostics").click();
+  await expect(dialog.getByRole("switch", { name: "Debug mode for atlas" })).toBeChecked();
+  expect(updates).toEqual([{ debug_mode: true }]);
+
+  // Nothing is unsaved, nothing is marked, and this opening claims no save.
+  await expect(status(dialog)).toHaveText("No unsaved changes");
+  await expect(save(dialog)).toBeDisabled();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  for (const name of SETTINGS_SECTIONS) {
+    await expect(section(dialog, name)).toHaveAccessibleName(name);
+  }
+  expect(patches).toHaveLength(1);
+});
+
 test("Settings: a stored value the dialog has no option for is shown as itself", async ({
   page,
 }) => {

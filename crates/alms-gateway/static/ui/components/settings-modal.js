@@ -1,4 +1,4 @@
-import { html, useSignal, useEffect } from '../deps.js';
+import { html, useSignal, useEffect, useRef } from '../deps.js';
 import { serverDefaults, refreshServerDefaults } from '../state/settings.js';
 import { patchSettings } from '../api/settings.js';
 import { listKeys, setKey, removeKey } from '../api/auth.js';
@@ -271,6 +271,10 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
     const saving = useSignal(false);
     const saved = useSignal('');
     const error = useSignal(null);
+    // Counts the times the dialog has opened. A save that is still out
+    // when the dialog is closed and opened again belongs to the earlier
+    // opening: it compares this number before and after to find out.
+    const opening = useRef(0);
 
     const refreshKeys = async () => {
         try {
@@ -296,6 +300,8 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
 
     useEffect(() => {
         if (!open) return;
+        opening.current += 1;
+        saving.value = false;
         section.value = SECTIONS.some(s => s.id === opensOn) ? opensOn : 'keys';
         saved.value = '';
         error.value = null;
@@ -338,6 +344,13 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
         saved.value = '';
         // The form as it is being sent. `patch` was built from it.
         const sent = f;
+        // What the form holds for the values stored before this save, which
+        // is what a dialog reopened during the save is filled with.
+        const before = settingsFormFrom(defaults);
+        const openedAs = opening.current;
+        // True once the dialog has been closed and opened again since the
+        // click. The form on screen is then a new one, not the one sent.
+        const reopened = () => opening.current !== openedAs;
 
         // The two halves are stored separately, so either can fail alone.
         // `null` means that half had nothing to send.
@@ -368,11 +381,17 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
                 // and only where they still hold what was sent. The request
                 // takes time, and anything typed while it was in flight is
                 // an edit of its own: it stays, and counts as unsaved.
+                //
+                // A dialog reopened meanwhile was filled from the values
+                // stored before the save. Those are not edits: left alone
+                // they would read as "change it back". There a sent field
+                // takes the stored value where it still holds the old one.
                 if (readBack) {
                     const stored = settingsFormFrom(serverDefaults.value);
+                    const untouched = reopened() ? before : sent;
                     const next = { ...form.value };
                     for (const key of patch.changed) {
-                        if (next[key] === sent[key]) next[key] = stored[key];
+                        if (next[key] === untouched[key]) next[key] = stored[key];
                     }
                     form.value = next;
                 }
@@ -401,6 +420,16 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
                     )));
                 }
             }
+        }
+
+        // The outcome belongs to the opening that sent it. A dialog opened
+        // again since then started clean and says nothing about a save it
+        // did not make; its form was brought up to date above.
+        if (reopened()) {
+            if (debug?.ok && debugMode.value === !debugDelta.debug_mode) {
+                debugMode.value = !!debugDelta.debug_mode;
+            }
+            return;
         }
 
         saving.value = false;
