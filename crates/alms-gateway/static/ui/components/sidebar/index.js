@@ -5,6 +5,7 @@ import { activePanel, togglePanel } from '../../state/panel.js';
 import { serverDefaults } from '../../state/settings.js';
 import { theme, toggleTheme } from '../../state/theme.js';
 import { bootRetryAvailable, runBoot } from '../../state/loading.js';
+import { streamDead } from '../../state/stream-health.js';
 import { IconGear, IconSun, IconMoon, IconUsers, IconCalendar, IconX } from '../../utils/icons.js';
 
 /**
@@ -20,19 +21,37 @@ const POSTURE_HINTS = {
     full_control: 'Server default posture: tool calls run without asking for approval',
 };
 
-/** Map the app status string onto a lamp state. */
-export function statusLamp(value) {
+/**
+ * Map the app status onto a lamp state.
+ *
+ * `value` is the boot status, which stays "connected" once the first load
+ * succeeds. `streamsDown` is the live-update state: when the event streams
+ * have given up, what is on screen may be stale, and "Connected" next to
+ * the banner that says so would contradict it.
+ */
+export function statusLamp(value, streamsDown = false) {
+    if (value === 'connected' && streamsDown) return 'hold';
     if (value === 'connected') return 'ok';
     if (value === 'running') return 'busy';
     if (value === 'error' || value === 'offline') return 'fail';
     return 'idle';
 }
 
-export function statusText(value) {
+export function statusText(value, streamsDown = false) {
+    if (value === 'connected' && streamsDown) return 'Live updates stopped';
     if (value === 'connected') return 'Connected';
     if (value === 'offline') return 'Gateway unreachable';
     if (value === 'connecting...') return 'Connecting';
     return value;
+}
+
+/** Escape closes the drawer and returns focus to the button that opened it. */
+function onDrawerKeyDown(e) {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    closeSidebar();
+    const opener = document.querySelector('.topbar [aria-controls="sidebar"]');
+    if (opener) opener.focus({ preventScroll: true });
 }
 
 /**
@@ -49,7 +68,8 @@ export function Sidebar() {
     const panel = activePanel.value;
     return html`
         ${open && html`<div class="sidebar-backdrop" onClick=${closeSidebar}></div>`}
-        <aside id="sidebar" class=${open ? 'sidebar-open' : ''} aria-label="Sessions and system">
+        <aside id="sidebar" class=${open ? 'sidebar-open' : ''} aria-label="Sessions and system"
+               onKeyDown=${open ? onDrawerKeyDown : undefined}>
             <div class="side-head">
                 <h1 class="wordmark">ALMS</h1>
                 <span id="posture-badge" class="tag posture-${posture}"
@@ -63,9 +83,9 @@ export function Sidebar() {
                 <button class="icon-btn side-close" type="button" aria-label="Close sessions"
                         onClick=${closeSidebar}><${IconX} /></button>
             </div>
-            <div class="side-status" role="status">
-                <span class="lamp lamp--${statusLamp(status.value)}" aria-hidden="true"></span>
-                <span id="status">${statusText(status.value)}</span>
+            <div class="side-status">
+                <span class="lamp lamp--${statusLamp(status.value, streamDead.value)}" aria-hidden="true"></span>
+                <span id="status" role="status">${statusText(status.value, streamDead.value)}</span>
                 ${bootRetryAvailable.value && html`
                     <button class="retry-btn" type="button" onClick=${runBoot}>Retry</button>
                 `}
@@ -76,11 +96,13 @@ export function Sidebar() {
             <nav class="side-nav" aria-label="System">
                 <button class="side-nav-btn ${panel === 'agents' ? 'active' : ''}" type="button"
                         aria-pressed=${panel === 'agents'}
+                        data-opens-view="agents"
                         onClick=${() => togglePanel('agents')}>
                     <${IconUsers} /><span>Agents</span>
                 </button>
                 <button class="side-nav-btn ${panel === 'jobs' ? 'active' : ''}" type="button"
                         aria-pressed=${panel === 'jobs'}
+                        data-opens-view="jobs"
                         onClick=${() => togglePanel('jobs')}>
                     <${IconCalendar} /><span>Jobs</span>
                 </button>

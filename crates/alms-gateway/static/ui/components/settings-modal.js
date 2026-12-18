@@ -1,5 +1,5 @@
 import { html, useSignal, useEffect } from '../deps.js';
-import { focusOnMount, closeOnEscape } from '../utils/dialog.js';
+import { focusOnMount, dialogKeys } from '../utils/dialog.js';
 import { serverDefaults, refreshServerDefaults } from '../state/settings.js';
 import { patchSettings } from '../api/settings.js';
 import { listKeys, setKey, removeKey } from '../api/auth.js';
@@ -580,7 +580,7 @@ export function SettingsModal({ open, onClose }) {
     const enabledTools = tools.enabled || defaults.enabled_tools || [];
 
     return html`
-        <div class="settings-overlay open" onClick=${onOverlayClick} onKeyDown=${closeOnEscape(onClose)}>
+        <div class="settings-overlay open" onClick=${onOverlayClick} onKeyDown=${dialogKeys(onClose)}>
             <div class="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"
                  tabindex="-1" ref=${focusOnMount}>
                 <h2 id="settings-title">Settings</h2>

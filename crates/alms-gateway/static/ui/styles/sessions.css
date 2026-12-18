@@ -150,7 +150,8 @@
 .session-item:hover .session-delete-btn,
 .session-item:focus-within .session-delete-btn,
 .session-delete-btn:focus-visible { opacity: 1; }
-.session-delete-btn:hover { color: var(--fail); background: color-mix(in srgb, var(--fail) 14%, transparent); }
+.session-delete-btn:hover,
+.session-item.active .session-delete-btn:hover { color: var(--on-fail); background: var(--fail); }
 @media (pointer: coarse) { .session-delete-btn { opacity: 1; } }
 
 .session-delete-confirm-group { display: inline-flex; gap: 2px; flex-shrink: 0; }

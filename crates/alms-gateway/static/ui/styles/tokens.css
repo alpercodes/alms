@@ -80,6 +80,10 @@
   --fail: #ff7a70;
   --busy: #ffffff;
 
+  /* Hover for rows that carry state-coloured text (a failed run, a Cancel
+     control). Lighter than --hover so that text keeps 4.5:1 on it. */
+  --hover-soft: color-mix(in srgb, var(--hover) 45%, transparent);
+
   /* Ink that sits on a filled state colour. */
   --on-act: #06262d;
   --on-ok: #062a14;
@@ -300,7 +304,7 @@ h1, h2, h3, h4 { font-weight: 700; line-height: 1.25; }
 .btn-quiet:hover:not(:disabled) { background: var(--hover); }
 
 .btn-danger { border-color: var(--fail); color: var(--fail); }
-.btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--fail) 14%, transparent); }
+.btn-danger:hover:not(:disabled) { background: var(--fail); color: var(--on-fail); }
 
 .btn-stop { border-color: var(--fail); color: var(--fail); }
 .btn-stop:hover:not(:disabled) { background: var(--fail); color: var(--on-fail); }

@@ -73,7 +73,7 @@
   border-top: 1px solid var(--line);
   cursor: pointer;
 }
-.agent-card:hover { background: color-mix(in srgb, var(--hover) 55%, transparent); }
+.agent-card:hover { background: var(--hover-soft); }
 .agent-card.active { box-shadow: inset 2px 0 0 var(--ink); background: var(--panel); }
 .agent-card:focus-visible { outline-offset: -2px; }
 .agent-card-header { display: flex; align-items: center; gap: var(--s-2); margin-bottom: var(--s-1); }
@@ -106,7 +106,7 @@
 .agent-card-btn:hover:not(:disabled) { background: var(--hover); }
 .agent-card-btn:disabled { opacity: 0.5; }
 .agent-card-btn--danger { border-color: transparent; color: var(--fail); }
-.agent-card-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--fail) 14%, transparent); }
+.agent-card-btn--danger:hover:not(:disabled) { background: var(--fail); color: var(--on-fail); }
 .agent-card-btn--confirm { border-color: var(--fail); background: var(--fail); color: var(--on-fail); font-weight: 700; }
 .agent-card-btn--confirm:hover:not(:disabled) { background: var(--fail); }
 .agent-create-btn { min-height: 32px; border-color: var(--act); background: var(--act); color: var(--on-act); font-weight: 700; }
@@ -247,7 +247,7 @@
   border-top: 1px solid var(--line);
   cursor: pointer;
 }
-.runs-tab-row:hover { background: var(--hover); }
+.runs-tab-row:hover { background: var(--hover-soft); }
 .runs-tab-row:focus-visible { outline-offset: -2px; }
 .runs-tab-row-top,
 .runs-tab-row-bottom {

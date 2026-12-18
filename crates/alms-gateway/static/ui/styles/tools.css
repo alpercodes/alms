@@ -6,7 +6,7 @@
   border-radius: var(--r-2);
   cursor: pointer;
 }
-.tc-row:hover { background: color-mix(in srgb, var(--hover) 55%, transparent); }
+.tc-row:hover { background: var(--hover-soft); }
 .tc-row.tc-open { background: transparent; cursor: default; }
 .tc-row:focus-visible { outline-offset: -2px; border-radius: var(--r-2); }
 

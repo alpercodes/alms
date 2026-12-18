@@ -1,5 +1,5 @@
 import { html, useEffect, useSignal } from '../../deps.js';
-import { focusOnMount, closeOnEscape } from '../../utils/dialog.js';
+import { focusOnMount, dialogKeys } from '../../utils/dialog.js';
 import { agents, activeAgentId, replaceAgents } from '../../state/agents.js';
 import { expandedAgentId } from '../../state/sessions.js';
 import { serverDefaults } from '../../state/settings.js';
@@ -326,7 +326,7 @@ export function AgentEditModal({ agent, onClose }) {
     const hasTelegram = !!agent.has_telegram;
 
     return html`
-        <div class="settings-overlay open" onClick=${onOverlayClick} onKeyDown=${closeOnEscape(onClose)}>
+        <div class="settings-overlay open" onClick=${onOverlayClick} onKeyDown=${dialogKeys(onClose)}>
             <div class="settings-modal agent-edit-modal" role="dialog" aria-modal="true"
                  aria-labelledby="agent-edit-title" tabindex="-1" ref=${focusOnMount}>
                 <h2 id="agent-edit-title">${agent.name} settings</h2>

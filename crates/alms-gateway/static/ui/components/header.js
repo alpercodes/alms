@@ -4,6 +4,7 @@ import { sidebarOpen, toggleSidebar, status } from '../state/layout.js';
 import { IconMenu, IconX } from '../utils/icons.js';
 import { statusLamp, statusText } from './sidebar/index.js';
 import { activeSession } from '../state/sessions.js';
+import { streamDead } from '../state/stream-health.js';
 import { sessionLabel } from './sidebar/session-list.js';
 
 /**
@@ -35,8 +36,8 @@ export function TopBar() {
                 ${agent ? agent.name : 'ALMS'}
                 ${ownSession && html`<span class="topbar-session">${sessionLabel(session)}</span>`}
             </span>
-            <span class="lamp lamp--${statusLamp(status.value)}" aria-hidden="true"></span>
-            <span class="topbar-status">${statusText(status.value)}</span>
+            <span class="lamp lamp--${statusLamp(status.value, streamDead.value)}" aria-hidden="true"></span>
+            <span class="topbar-status">${statusText(status.value, streamDead.value)}</span>
         </header>
     `;
 }

@@ -107,6 +107,7 @@ select.settings-input-sm { flex-basis: 260px; max-width: 100%; }
 .api-key-btn:hover:not(:disabled) { background: var(--hover); }
 .api-key-btn.save { border-color: var(--act); background: var(--act); color: var(--on-act); font-weight: 700; }
 .api-key-btn.remove { border-color: transparent; color: var(--fail); }
+.api-key-btn.remove:hover:not(:disabled) { background: var(--fail); color: var(--on-fail); }
 
 .settings-error { font-size: var(--fs-sm); color: var(--fail); }
 .settings-footer {

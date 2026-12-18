@@ -8,18 +8,12 @@ import { html } from '../deps.js';
 const icon = (body, size = 16) => html`<svg class="icon" width=${size} height=${size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
 
 export const IconChat = () => icon(html`<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/>`);
-export const IconClock = () => icon(html`<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/>`);
 export const IconUsers = () => icon(html`<circle cx="6" cy="5.5" r="2.25"/><path d="M2 13c0-2.2 1.8-3.5 4-3.5s4 1.3 4 3.5"/><path d="M10.5 3.6a2.25 2.25 0 010 3.8M12 9.8c1.2.5 2 1.6 2 3.2"/>`);
 export const IconFolder = () => icon(html`<path d="M2 4.5a1 1 0 011-1h3l1.5 1.5H13a1 1 0 011 1v6a1 1 0 01-1 1H3a1 1 0 01-1-1z"/>`);
 export const IconCalendar = () => icon(html`<rect x="2.5" y="3.5" width="11" height="10" rx="1"/><path d="M5.5 2v3M10.5 2v3M2.5 7h11"/>`);
-export const IconShield = () => icon(html`<path d="M8 2l5 2v4c0 3-2.1 4.9-5 6-2.9-1.1-5-3-5-6V4z"/><path d="M6 8l1.5 1.5L10 7"/>`);
-export const IconChevronDown = () => icon(html`<path d="M4 6l4 4 4-4"/>`);
-export const IconChevronLeft = () => icon(html`<path d="M10 4L6 8l4 4"/>`);
-export const IconChevronRight = () => icon(html`<path d="M6 4l4 4-4 4"/>`);
 export const IconX = () => icon(html`<path d="M4 4l8 8M12 4l-8 8"/>`);
 export const IconSend = () => icon(html`<path d="M8 13V3M8 3L4 7M8 3l4 4"/>`);
 export const IconStop = () => icon(html`<rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor"/>`);
-export const IconPlay = () => icon(html`<path d="M5 3.5l7 4.5-7 4.5z"/>`);
 export const IconGear = () => icon(html`<circle cx="8" cy="8" r="2"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/>`);
 export const IconPlus = () => icon(html`<path d="M8 3.5v9M3.5 8h9"/>`);
 export const IconMenu = () => icon(html`<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>`);
@@ -34,5 +28,4 @@ export const IconBell = () => icon(html`<path d="M4 11V7.5a4 4 0 018 0V11l1 1.5H
 export const IconSwap = () => icon(html`<path d="M2.5 5.5h10M12.5 5.5l-2.5-2.5M13.5 10.5h-10M3.5 10.5l2.5 2.5"/>`);
 export const IconBranch = () => icon(html`<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M4.5 9.5c0-2 7-1 7-2"/>`);
 export const IconPlane = () => icon(html`<path d="M14 2L2 7l4.5 2L9 14z"/><path d="M6.5 9L14 2"/>`);
-export const IconCheck = () => icon(html`<path d="M3.5 8.5l3 3 6-7"/>`);
 export const IconRefresh = () => icon(html`<path d="M13 8a5 5 0 11-1.5-3.6"/><path d="M13 3v2.5h-2.5"/>`);

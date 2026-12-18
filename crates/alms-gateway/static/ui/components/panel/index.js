@@ -31,8 +31,16 @@ function TabBody({ tab }) {
     return null;
 }
 
+/**
+ * Close the inspector and hand focus back to the control that opens the
+ * view it was showing, so a keyboard user is not dropped on <body>.
+ */
 function closePanel() {
+    const view = activePanel.value;
     activePanel.value = null;
+    const opener = Array.from(document.querySelectorAll(`[data-opens-view="${view}"]`))
+        .find(el => el.getClientRects().length > 0);
+    if (opener) opener.focus({ preventScroll: true });
 }
 
 function selectTab(id) {
@@ -70,7 +78,8 @@ export function PanelContainer() {
     const current = activePanelTab.value;
 
     return html`
-        <aside id="panel" class="open" aria-label="Inspector">
+        <aside id="panel" class="open" aria-label="Inspector"
+               onKeyDown=${(e) => { if (e.key === 'Escape') { e.stopPropagation(); closePanel(); } }}>
             <div class="panel-header">
                 <div class="panel-tabs" role="tablist" aria-label="Inspector views"
                      onKeyDown=${onTabKeyDown}>

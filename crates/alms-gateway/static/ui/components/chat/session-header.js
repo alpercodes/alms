@@ -73,8 +73,7 @@ export function SessionHeader() {
                 ${ownSession && html`
                     <span class="session-head-session" title=${'Session ' + session.id}>${sessionLabel(session)}</span>
                 `}
-                <span class="agent-status-label session-head-status session-head-status--${state.lamp}"
-                      role="status">${state.text}</span>
+                <span class="agent-status-label session-head-status session-head-status--${state.lamp}">${state.text}</span>
             </div>
             <div class="view-switch" role="group" aria-label="Inspect">
                 ${VIEWS.map(({ id, label, title, Icon }) => html`
@@ -82,6 +81,7 @@ export function SessionHeader() {
                             title=${title}
                             aria-label=${label}
                             aria-pressed=${panel === id}
+                            data-opens-view=${id}
                             onClick=${() => togglePanel(id)}>
                         <${Icon} />
                         <span class="view-btn-label">${label}</span>
