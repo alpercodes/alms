@@ -466,6 +466,13 @@ export interface ConsoleOptions {
   readonly live?: boolean;
   /** Tool and params of the pending approval, in place of the default shell call. */
   readonly approval?: { readonly tool: string; readonly params: Record<string, unknown> };
+  /**
+   * Kill the activity stream: serve it one frame that fails the contract
+   * and carries no event id. With no cursor to resume from, the console
+   * cannot skip the frame and reconcile, so it closes the stream and
+   * declares live updates dead.
+   */
+  readonly streamsDown?: boolean;
 }
 
 function frame(id: number, event: string, data: object) {
@@ -499,7 +506,7 @@ function liveFrames() {
 
 /** Route every request the console makes to the fixtures above. */
 export async function installConsole(page: Page, options: ConsoleOptions = {}) {
-  const { onDecision, idle = false, live = false, approval } = options;
+  const { onDecision, idle = false, live = false, approval, streamsDown = false } = options;
   let liveServed = false;
   await page.route("**/*", async (route) => {
     const request = route.request();
@@ -603,6 +610,9 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
         },
       });
     }
+    if (/^\/agents\/[^/]+\/workspace\/[^/]+$/.test(path) && method === "PUT") {
+      return route.fulfill({ json: { ok: true, file: path.split("/").pop() } });
+    }
     if (/^\/agents\/[^/]+\/workspace$/.test(path)) {
       return route.fulfill({
         json: {
@@ -641,6 +651,14 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
       });
     }
     if (path.includes("/events")) {
+      if (streamsDown && path === "/events/session-activity") {
+        return route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          headers: { "cache-control": "no-cache" },
+          body: "event: session_activity_started\ndata: {}\n\n",
+        });
+      }
       return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     }
     return route.continue();

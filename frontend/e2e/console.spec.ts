@@ -166,6 +166,93 @@ test("dialogs keep Tab inside and give focus back when they close", async ({ pag
   await expect(runs).toBeFocused();
 });
 
+test("Escape inside an inspector field keeps the inspector and the draft", async ({ page }) => {
+  // The Workspace editor keeps its draft in component state, so closing the
+  // inspector discards it. Escape closes the inspector from its chrome, and
+  // must not from inside a field.
+  await installConsole(page, { idle: true });
+  await open(page);
+
+  await page
+    .locator(".view-switch")
+    .getByRole("button", { name: "Workspace", exact: true })
+    .click();
+  const editor = page.locator(".ws-textarea").first();
+  await expect(editor).toHaveValue(/Coordinator/);
+  // The editor copies the loaded file into its draft in an effect, a frame
+  // after it mounts. Let that land before typing, as any person would.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  await editor.fill("# atlas\n\nUnsaved line.");
+  await expect(editor).toHaveValue("# atlas\n\nUnsaved line.");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#panel")).toBeVisible();
+  await expect(editor).toHaveValue("# atlas\n\nUnsaved line.");
+
+  // Same for the Jobs prompt and the new-agent name.
+  await page.getByRole("tab", { name: "Jobs", exact: true }).click();
+  const prompt = page.getByRole("textbox", { name: "Prompt for the agent" });
+  await prompt.fill("Run make ci.");
+  await page.keyboard.press("Escape");
+  await expect(prompt).toHaveValue("Run make ci.");
+  await page.getByRole("tab", { name: "Agents", exact: true }).click();
+  const name = page.getByRole("textbox", { name: "Agent name" });
+  await name.fill("larry");
+  await page.keyboard.press("Escape");
+  await expect(name).toHaveValue("larry");
+
+  // From a tab, Escape still closes it.
+  await page.getByRole("tab", { name: "Agents", exact: true }).focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#panel")).toHaveCount(0);
+});
+
+test("Enter on an agent card's Edit button opens the editor", async ({ page }) => {
+  // The card is itself a keyboard target (Enter selects the agent). Its
+  // handler used to swallow Enter from the buttons inside it too, so Edit
+  // could only be reached with a mouse.
+  await installConsole(page, { idle: true });
+  await open(page);
+
+  await page.locator(".side-nav").getByRole("button", { name: "Agents", exact: true }).click();
+  const heph = page.locator(".agent-card", { hasText: "heph" });
+  await heph.getByRole("button", { name: "Edit" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "heph settings" })).toBeVisible();
+  // It did not select heph on the way.
+  await expect(page.locator(".session-head-agent")).toHaveText("atlas");
+  await page.keyboard.press("Escape");
+
+  // Enter on the card itself still selects the agent.
+  await heph.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".session-head-agent")).toHaveText("heph");
+});
+
+test("when live updates are dead, the status line says so and the banner announces it once", async ({
+  page,
+}) => {
+  await installConsole(page, { idle: true, streamsDown: true });
+  await open(page);
+
+  const banner = page.locator(".stream-dead-banner");
+  await expect(banner).toContainText("Live updates stopped");
+  await expect(banner).toContainText("Reconnect");
+
+  // "Connected" beside that banner would contradict it.
+  const status = page.locator("#sidebar #status");
+  await expect(status).toHaveText("Live updates stopped");
+  await expect(page.locator(".side-status .lamp")).toHaveClass(/lamp--hold/);
+  await expect(page.locator(".side-status .lamp")).not.toHaveClass(/lamp--ok/);
+
+  // One announcement, not two: the banner is the alert, and the status
+  // line stands down as a live region while it is up.
+  await expect(banner).toHaveAttribute("role", "alert");
+  await expect(status).not.toHaveAttribute("role", "status");
+  await shot(page, "desktop-dark-stream-dead");
+});
+
 test("Approve and Deny are reachable from the keyboard and send the decision", async ({ page }) => {
   const decisions: unknown[] = [];
   await installConsole(page, { onDecision: (d) => decisions.push(d) });
@@ -372,6 +459,22 @@ test.describe("narrow viewport", () => {
     await shot(page, "narrow-dark-sessions");
     await sidebar.getByRole("button", { name: "Close sessions" }).click();
     await expect(sidebar).toBeHidden();
+
+    // Agents and Jobs are reachable only from the drawer at this width.
+    // Choosing one must close the drawer, which otherwise sits on top of
+    // the view it just opened.
+    for (const view of ["Agents", "Jobs"]) {
+      await page.getByRole("button", { name: "Open sessions" }).click();
+      await sidebar.getByRole("button", { name: view, exact: true }).click();
+      await expect(sidebar).toBeHidden();
+      await expect(page.locator(".sidebar-backdrop")).toHaveCount(0);
+      await expect(page.getByRole("tab", { name: view, exact: true })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      await page.getByRole("button", { name: "Close inspector" }).click();
+      await expect(page.locator("#panel")).toHaveCount(0);
+    }
 
     // Escape closes the drawer too, and returns focus to the button that opened it.
     await page.getByRole("button", { name: "Open sessions" }).click();

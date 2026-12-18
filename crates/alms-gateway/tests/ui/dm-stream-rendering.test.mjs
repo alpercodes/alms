@@ -1360,7 +1360,7 @@ test('#1166: a DM run with no recoverable source is labelled neutrally, never wi
     const block = reasoningBlock('R');
     assert.ok(block, 'the queued run still becomes a dm_reasoning block');
     assert.equal(block.agentName, null,
-        'an unattributable DM run renders the neutral "Agent reasoning" label '
+        'an unattributable DM run renders the neutral "Agent worked" label '
         + 'rather than borrowing the UI-selected agent');
 });
 
