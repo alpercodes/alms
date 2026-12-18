@@ -701,6 +701,18 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   already in the secrets store, and skippable when it is not: a key wired into `alms.toml`
   via `[llm.providers.<name>].api_key_env` works but is invisible to `GET /auth/keys`, so
   the step is never a gate. Keys set here apply to the running gateway immediately.
+- **The web console is redesigned.** Same capabilities, new layout. The top header is gone:
+  the session column on the left now carries the wordmark, the connection state, the server
+  posture, the theme switch, and the Agents, Jobs and Settings entry points. Workspace,
+  Timeline, Runs, Audit and Agent settings open from the header of the work area. All six
+  side views share one inspector with a tab strip, so switching between them no longer
+  means closing the panel first. The transcript draws every event on a rail whose markers
+  show what happened and how it went. A pending approval is also stated in a strip above
+  the composer that stays put while you scroll, and its request is shown as the command or
+  path rather than raw JSON (the JSON is one disclosure away). Message labels read `You`
+  and the agent's name instead of `>` and `name $`. With no stored preference the theme now
+  follows the system setting instead of defaulting to dark. Fonts are B612 and B612 Mono,
+  bundled with the gateway; the console still makes no request to any other origin.
 
 ### Internal
 
