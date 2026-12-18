@@ -26,6 +26,32 @@ Contract failures are logged, rejected, and shown in a visible alert. They do
 not continue into state stores. Persisted SSE failures trigger an authoritative
 REST reconciliation before the stream resumes beyond the rejected frame.
 
+### When a stream cannot connect
+
+Both SSE hooks (`hooks/use-session-stream.js`, `hooks/use-agent-events.js`) run
+the same reconnect loop, and report to `state/stream-health.js`:
+
+- A healthy stream that drops is left to the browser's native reconnect first.
+  Any error before `open` is a failed attempt, whatever the `readyState`; the
+  hook closes the source and reopens it itself after 2, 4, 8, 16 and then every
+  30 s. It never gives up, and there is one backoff timer per stream.
+- At `STREAM_BANNER_AFTER_FAILURES` (4) consecutive failures, about 15 s, the
+  hook calls `markStreamReconnecting`. The banner reads "Live updates lost.
+  Reconnecting…" and the status line turns amber. The retries carry on.
+- The failure count resets only on `open`, on a manual retry, and on a fresh
+  open (navigation). `open` is also the only thing that takes the banner down
+  for a stream that is still wanted, so it clears by itself when a background
+  retry connects. A backoff reopen or a manual retry never clears it.
+- The banner's button and the browser `online` event call
+  `reconnectAllStreams()`: reopen now, backoff back to 2 s.
+- `markStreamDead` is the other state, "stopped": a frame that broke the
+  contract with no event id to resume after, or a failed reconciliation. The
+  hook has closed the stream and is not retrying, the banner reads "Live updates
+  stopped" with a Reconnect button, and a click moves it into the loop above.
+
+The banner (`role="alert"`) is the one live announcement; the status lines drop
+their `role="status"` while it is up.
+
 ## Pinned toolchain
 
 - Node.js is pinned in `.node-version`.

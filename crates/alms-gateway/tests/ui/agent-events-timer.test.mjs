@@ -26,7 +26,7 @@
 // is byte-for-byte the same shape (`backoffTimer = setTimeout(...)` /
 // `clearTimeout(backoffTimer)` at the same call sites).
 //
-// The retry-budget cases at the end of this file do have a session-stream
+// The failure-count cases at the end of this file do have a session-stream
 // twin: it lives in `dm-stream-rendering.test.mjs`, which already carries
 // a harness that can load that hook under Node.
 
@@ -316,25 +316,31 @@ test('a timer that fires before any reconnect does still trigger a reopen', asyn
 });
 
 // ---------------------------------------------------------------------
-// Retry budget — round-3 review of PR #225
+// Failure count, banner threshold and endless retry
 // ---------------------------------------------------------------------
 //
-// The stream-dead banner could not be raised by a connection failure:
+// History (round-3 review of PR #225): the banner could not be raised by a
+// connection failure at all:
 //
 //   a. `openAgentEventsStream` reset `retryCount` on every open, and so
 //      did the `closeAgentEventsStream` it calls first. The backoff
 //      reopen therefore started each attempt at zero, the count never
-//      passed 1, the delay never grew past 2 s, and MAX_RETRIES was
-//      unreachable.
+//      passed 1 and the delay never grew past 2 s.
 //   b. `onerror` acted only on readyState CLOSED. A refused connection
 //      reports CONNECTING while the browser retries it natively every
 //      few seconds, so the hook never counted it at all.
 //
-// The budget is MAX_RETRIES (10) consecutive failures, with reopen delays
-// of 2, 4, 8, 16 s and then 30 s. These tests drive the real hook.
+// The behaviour now: reopen delays of 2, 4, 8, 16 s and then 30 s for
+// ever. The banner goes up at the 4th consecutive failure (0, 2, 6, 14 s:
+// "down for about 15 seconds"), the stream keeps retrying behind it, and
+// the first attempt that opens takes the banner down with no click. The
+// banner's button is "retry now". These tests drive the real hook.
 
-const MAX_RETRIES = 10;
+// The spec's number, written out here on purpose: the test must fail if the
+// constant in `state/stream-health.js` drifts from it.
+const BANNER_AFTER_FAILURES = 4;
 const DELAYS = [2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000, 30000];
+const MAX_DELAY = 30000;
 
 /**
  * Fail the newest EventSource `count` times in a row with the given
@@ -345,30 +351,65 @@ function failRepeatedly(harness, count, readyState) {
     for (let i = 0; i < count; i++) {
         const es = harness.created[harness.created.length - 1];
         es._fireError(readyState);
-        if (i < DELAYS.length) mock.timers.tick(DELAYS[i]);
+        mock.timers.tick(i < DELAYS.length ? DELAYS[i] : MAX_DELAY);
     }
 }
 
+test('both hooks share one banner threshold', async () => {
+    active = await loadHook();
+    assert.equal(active.health.STREAM_BANNER_AFTER_FAILURES, BANNER_AFTER_FAILURES);
+});
+
 for (const [shape, readyState] of [['CLOSED', 2], ['CONNECTING', 0]]) {
-    test(`${MAX_RETRIES} consecutive ${shape} failures mark the stream dead`, async () => {
+    test(`the banner goes up at the 4th consecutive ${shape} failure, not before`, async () => {
         mock.timers.enable({ apis: ['setTimeout'] });
         active = await loadHook();
         active.mod.openAgentEventsStream('agent-1');
 
-        failRepeatedly(active, MAX_RETRIES - 1, readyState);
-        assert.equal(active.health.streamDead.value, false,
-            'one failure short of the budget is not dead yet');
-        assert.equal(active.created.length, MAX_RETRIES,
-            'each failure before the last schedules exactly one reopen');
+        // Failures 1 to 3, at 0, 2 and 6 s.
+        for (let n = 1; n < BANNER_AFTER_FAILURES; n++) {
+            active.created[active.created.length - 1]._fireError(readyState);
+            assert.equal(active.health.streamDead.value, false,
+                `failure ${n} is too early for the banner`);
+            mock.timers.tick(DELAYS[n - 1]);
+        }
+        assert.equal(active.created.length, BANNER_AFTER_FAILURES,
+            'each failure schedules exactly one reopen');
 
+        // Failure 4, at 14 s.
         active.created[active.created.length - 1]._fireError(readyState);
         assert.equal(active.health.streamDead.value, true,
-            `failure ${MAX_RETRIES} must mark the stream dead — if this is `
-            + 'false the retry count is being reset between attempts');
+            'failure 4 must raise the banner — if this is false the count is '
+            + 'being reset between attempts, or the threshold is still 10');
+        assert.equal(active.health.streamStopped.value, false,
+            'and it is reported as still retrying, not as stopped');
+    });
 
-        mock.timers.tick(600000);
-        assert.equal(active.created.length, MAX_RETRIES,
-            'a dead stream stops retrying until someone reconnects it');
+    test(`${shape} failures keep retrying past 10, every 30 s`, async () => {
+        mock.timers.enable({ apis: ['setTimeout'] });
+        active = await loadHook();
+        active.mod.openAgentEventsStream('agent-1');
+
+        failRepeatedly(active, 10, readyState);
+        assert.equal(active.created.length, 11,
+            'the 10th failure schedules a reopen like every one before it');
+
+        // And so on: failures 11 to 25 each reopen after exactly 30 s.
+        for (let n = 11; n <= 25; n++) {
+            const before = active.created.length;
+            active.created[before - 1]._fireError(readyState);
+            mock.timers.tick(MAX_DELAY - 1);
+            assert.equal(active.created.length, before,
+                `failure ${n}: no reopen before 30 s`);
+            mock.timers.tick(1);
+            assert.equal(active.created.length, before + 1,
+                `failure ${n}: reopen at 30 s`);
+            assert.equal(active.health.streamDead.value, true,
+                `failure ${n}: the reopen itself must not take the banner down`);
+            mock.timers.tick(600000);
+            assert.equal(active.created.length, before + 1,
+                `failure ${n}: and only one, however long the wait`);
+        }
     });
 
     test(`${shape} failures back off 2, 4, 8, 16, then 30 s`, async () => {
@@ -391,6 +432,28 @@ for (const [shape, readyState] of [['CLOSED', 2], ['CONNECTING', 0]]) {
     });
 }
 
+test('a background retry that opens takes the banner down with no click', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    active = await loadHook();
+    active.mod.openAgentEventsStream('agent-1');
+
+    // Down for a long time: well past the old limit of 10.
+    failRepeatedly(active, 14, 2);
+    assert.equal(active.health.streamDead.value, true);
+    const sources = active.created.length;
+    assert.equal(sources, 15, 'every one of the 14 failures was followed by a reopen');
+
+    // The gateway comes back; the reopen that was already scheduled and
+    // made by the last tick connects. Nobody called reconnectAllStreams.
+    active.created[sources - 1]._fireOpen();
+    assert.equal(active.health.streamDead.value, false,
+        'an open on a background retry must clear the banner by itself');
+
+    mock.timers.tick(600000);
+    assert.equal(active.created.length, sources,
+        'and a connected stream schedules nothing further');
+});
+
 test('a refused connection is closed so the browser stops retrying it natively', async () => {
     mock.timers.enable({ apis: ['setTimeout'] });
     active = await loadHook();
@@ -400,24 +463,24 @@ test('a refused connection is closed so the browser stops retrying it natively',
     es._fireError(0);
     assert.equal(es.readyState, 2,
         'the hook must close() a source that failed before opening; left '
-        + 'CONNECTING, the browser retries it for ever outside the budget');
+        + 'CONNECTING, the browser retries it for ever outside the count');
 });
 
-test('an open between failures restarts the budget', async () => {
+test('an open between failures restarts the count', async () => {
     mock.timers.enable({ apis: ['setTimeout'] });
     active = await loadHook();
     active.mod.openAgentEventsStream('agent-1');
 
-    failRepeatedly(active, MAX_RETRIES - 1, 2);
+    failRepeatedly(active, BANNER_AFTER_FAILURES - 1, 2);
     assert.equal(active.health.streamDead.value, false);
 
     // The gateway comes back: this attempt connects.
     active.created[active.created.length - 1]._fireOpen();
 
-    // It then goes away again. The earlier nine failures must not count.
-    failRepeatedly(active, MAX_RETRIES - 1, 2);
+    // It then goes away again. The earlier three failures must not count.
+    failRepeatedly(active, BANNER_AFTER_FAILURES - 1, 2);
     assert.equal(active.health.streamDead.value, false,
-        'nine failures after a successful open are still within the budget');
+        'three failures after a successful open are still under the threshold');
 
     active.created[active.created.length - 1]._fireError(2);
     assert.equal(active.health.streamDead.value, true);
@@ -449,36 +512,52 @@ test('a healthy stream that drops is left to the browser, then counted if that f
     assert.equal(active.created.length, 2, 'which reopens after the first backoff delay');
 });
 
-test('a manual reconnect after the stream died starts a fresh budget', async () => {
+test('Reconnect retries immediately and resets the backoff', async () => {
     mock.timers.enable({ apis: ['setTimeout'] });
     active = await loadHook();
     active.mod.openAgentEventsStream('agent-1');
 
-    failRepeatedly(active, MAX_RETRIES, 2);
+    // Seven failures: the banner is up and the next reopen is 30 s away.
+    for (let i = 0; i < 7; i++) {
+        active.created[active.created.length - 1]._fireError(2);
+        if (i < 6) mock.timers.tick(DELAYS[i]);
+    }
     assert.equal(active.health.streamDead.value, true);
+    const waiting = active.created.length;
+    mock.timers.tick(1000);
+    assert.equal(active.created.length, waiting, 'mid-backoff: nothing has reopened yet');
 
     // Banner click / browser `online` event.
     active.health.reconnectAllStreams();
-    const reopened = active.created.length;
-    assert.equal(reopened, MAX_RETRIES + 1, 'reconnect opens a new source');
+    assert.equal(active.created.length, waiting + 1,
+        'Reconnect opens a new source at once, without waiting out the 30 s');
+    assert.equal(active.health.streamDead.value, true,
+        'the banner stays up until that source actually opens');
 
-    // Still down: it takes the whole budget again to die, not one failure.
-    active.created[reopened - 1]._fireError(2);
-    assert.equal(active.health.streamDead.value, false,
-        'one failure after a manual reconnect must not re-raise the banner');
-    mock.timers.tick(2000);
-    assert.equal(active.created.length, reopened + 1,
-        'and the first retry after it comes at the first backoff delay');
+    // The reopen the click superseded must not fire as well.
+    mock.timers.tick(MAX_DELAY);
+    assert.equal(active.created.length, waiting + 1,
+        'one timer at a time: the superseded backoff reopen was cancelled');
 
-    // And a successful open clears the dead state for good.
+    // Still down: the backoff starts again from 2 s, not from 30 s.
+    active.created[waiting]._fireError(2);
+    mock.timers.tick(1999);
+    assert.equal(active.created.length, waiting + 1);
+    mock.timers.tick(1);
+    assert.equal(active.created.length, waiting + 2,
+        'the first retry after Reconnect comes at the first backoff delay');
+    assert.equal(active.health.streamDead.value, true,
+        'and the banner never flickered off in between');
+
+    // And a successful open clears it.
     active.created[active.created.length - 1]._fireOpen();
     assert.equal(active.health.streamDead.value, false);
 });
 
-test('a fresh open after the stream died starts a fresh budget', async () => {
+test('a fresh open after the banner went up starts a fresh count', async () => {
     // Navigation, not a backoff reopen: the operator switches agent while
-    // the banner is up. The new stream gets the whole budget. Every other
-    // case here reaches a zero count through an `open` event or the manual
+    // the banner is up. The new stream starts from zero. Every other case
+    // here reaches a zero count through an `open` event or the manual
     // reconnect, both of which reset it themselves; this is the only one
     // that depends on `openAgentEventsStream` resetting it for a non-retry
     // open.
@@ -486,16 +565,21 @@ test('a fresh open after the stream died starts a fresh budget', async () => {
     active = await loadHook();
     active.mod.openAgentEventsStream('agent-1');
 
-    failRepeatedly(active, MAX_RETRIES, 2);
+    failRepeatedly(active, 6, 2);
     assert.equal(active.health.streamDead.value, true);
 
     active.mod.openAgentEventsStream('agent-2');
-    active.created[active.created.length - 1]._fireError(2);
     assert.equal(active.health.streamDead.value, false,
-        'one failure on a freshly opened stream must not mark it dead — if '
-        + 'it does, the count from the previous stream was carried over');
+        'a different stream, freshly loaded: it starts with no banner');
     const before = active.created.length;
-    mock.timers.tick(2000);
-    assert.equal(active.created.length, before + 1,
-        'and its first retry comes at the first backoff delay');
+    active.created[before - 1]._fireError(2);
+    assert.equal(active.health.streamDead.value, false,
+        'one failure on a freshly opened stream must not raise the banner — '
+        + 'if it does, the count from the previous stream was carried over');
+    mock.timers.tick(1999);
+    assert.equal(active.created.length, before,
+        'the first retry of a freshly opened stream waits the first backoff '
+        + 'delay — sooner or later than 2 s means the count was carried over');
+    mock.timers.tick(1);
+    assert.equal(active.created.length, before + 1);
 });

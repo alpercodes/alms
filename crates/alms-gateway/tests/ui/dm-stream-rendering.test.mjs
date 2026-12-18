@@ -25,8 +25,8 @@
 // `use-session-stream.js` loaded under Node, because the harness below is the
 // only one that can do it. Besides the DM-rendering cases it also holds the
 // `summary_status` cases, the contract-reconciliation cases, the #1166
-// reasoning-label cases, and the session stream's retry-budget cases. The
-// last are at the end of the file, under "Retry budget of the session
+// reasoning-label cases, and the session stream's failure-count cases. The
+// last are at the end of the file, under "Failure count of the session
 // stream"; their agent-events twins are in `agent-events-timer.test.mjs`.
 
 import { test, mock } from 'node:test';
@@ -41,6 +41,16 @@ const __dirname = path.dirname(__filename);
 const STREAM_JS_PATH = path.resolve(
     __dirname,
     '../../static/ui/hooks/use-session-stream.js'
+);
+
+// The banner threshold the hook imports from `state/stream-health.js`. The
+// stub block below replaces that import, so the real value is read out of
+// the real file: a stub with its own copy of the number would let the hook
+// and the module drift apart unnoticed.
+const STREAM_BANNER_AFTER_FAILURES = Number(
+    /^export const STREAM_BANNER_AFTER_FAILURES = (\d+);$/m.exec(
+        fs.readFileSync(path.resolve(__dirname, '../../static/ui/state/stream-health.js'), 'utf8'),
+    )?.[1],
 );
 
 // ---------------------------------------------------------------------------
@@ -140,11 +150,15 @@ function confirmOptimisticMessage() {}
 function rollbackOptimisticMessage() {}
 function saveQueue() {}
 const DM_END_REASON_LABELS = { ignored: 'no further replies', depth_exceeded: 'message limit reached', user_cancelled: 'cancelled by user', errored: 'run failed' };
-// stream-health: record the calls so the retry-budget tests at the end of
-// this file can see when the hook declares the stream dead.
-const streamHealth = { dead: false, reconnect: null };
-function markStreamDead() { streamHealth.dead = true; }
-function clearStreamDead() { streamHealth.dead = false; }
+// stream-health: record the calls so the failure-count tests at the end of
+// this file can see when the hook raises and clears the banner, and which
+// of the two reports it used: "stopped" is markStreamDead (not retrying),
+// the other is markStreamReconnecting (retrying in the background).
+const STREAM_BANNER_AFTER_FAILURES = ${STREAM_BANNER_AFTER_FAILURES};
+const streamHealth = { dead: false, stopped: false, reconnect: null };
+function markStreamDead() { streamHealth.dead = true; streamHealth.stopped = true; }
+function markStreamReconnecting() { streamHealth.dead = true; streamHealth.stopped = false; }
+function clearStreamDead() { streamHealth.dead = false; streamHealth.stopped = false; }
 function registerSessionReconnect(fn) { streamHealth.reconnect = fn; }
 const __sealedSets = new Map();
 function setSealedReasoningRunIds(id, set) { __sealedSets.set(id, set); }
@@ -1578,18 +1592,25 @@ test('summary_status: a reconnect drops a banner whose clear the stream missed',
 });
 
 // ---------------------------------------------------------------------------
-// Retry budget of the session stream — round-3 review of PR #225.
+// Failure count of the session stream: banner threshold and endless retry.
 //
 // The twin of the cases in `agent-events-timer.test.mjs`; see the comment
-// there for the two defects. They live in this file because this is where
-// the harness that can load `use-session-stream.js` under Node already is.
+// there for the history and the behaviour. They live in this file because
+// this is where the harness that can load `use-session-stream.js` under
+// Node already is.
 //
-// The budget is MAX_SESSION_RETRIES (10) consecutive failures, with reopen
-// delays of 2, 4, 8, 16 s and then 30 s.
+// Reopen delays of 2, 4, 8, 16 s and then 30 s for ever. The banner goes up
+// at the 4th consecutive failure and comes down when an attempt opens.
 // ---------------------------------------------------------------------------
 
-const MAX_SESSION_RETRIES = 10;
+// The spec's number, written out on purpose (see the twin).
+const SESSION_BANNER_AFTER_FAILURES = 4;
 const SESSION_DELAYS = [2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000, 30000];
+const SESSION_MAX_DELAY = 30000;
+
+test('session stream: the harness uses the real shared banner threshold', () => {
+    assert.equal(STREAM_BANNER_AFTER_FAILURES, SESSION_BANNER_AFTER_FAILURES);
+});
 
 /** Open a session stream the way navigation does, with timers mocked. */
 function openForRetryTest(t, sessionId) {
@@ -1600,8 +1621,8 @@ function openForRetryTest(t, sessionId) {
         T.activeSessionId.value = null;
         reset();
     });
-    // Start every case from a zero retry count, whatever ran before it. The
-    // count is module state, and `reset()` does not touch it. The manual
+    // Start every case from a zero failure count, whatever ran before it.
+    // The count is module state, and `reset()` does not touch it. The manual
     // reconnect path zeroes it unconditionally; with no active session it
     // does nothing else. Doing it here, rather than relying on the fresh
     // open below to reset it, keeps each case independent of test order and
@@ -1611,6 +1632,7 @@ function openForRetryTest(t, sessionId) {
     // The backoff reopen is guarded by `activeSessionId.value === sessionId`.
     T.activeSessionId.value = sessionId;
     T.streamHealth.dead = false;
+    T.streamHealth.stopped = false;
     FakeEventSource.count = 0;
     const es = openStream(sessionId);
     // FakeEventSource starts OPEN for the DM tests above; a real one starts
@@ -1623,28 +1645,55 @@ function openForRetryTest(t, sessionId) {
 function failSessionRepeatedly(count, readyState) {
     for (let i = 0; i < count; i++) {
         FakeEventSource.last.fail(readyState);
-        if (i < SESSION_DELAYS.length) mock.timers.tick(SESSION_DELAYS[i]);
+        mock.timers.tick(i < SESSION_DELAYS.length ? SESSION_DELAYS[i] : SESSION_MAX_DELAY);
     }
 }
 
 for (const [shape, readyState] of [['CLOSED', 2], ['CONNECTING', 0]]) {
-    test(`session stream: ${MAX_SESSION_RETRIES} consecutive ${shape} failures mark it dead`, (t) => {
+    test(`session stream: the banner goes up at the 4th consecutive ${shape} failure, not before`, (t) => {
         openForRetryTest(t, 'sess-retry');
 
-        failSessionRepeatedly(MAX_SESSION_RETRIES - 1, readyState);
-        assert.equal(T.streamHealth.dead, false,
-            'one failure short of the budget is not dead yet');
-        assert.equal(FakeEventSource.count, MAX_SESSION_RETRIES,
-            'each failure before the last schedules exactly one reopen');
+        // Failures 1 to 3, at 0, 2 and 6 s.
+        for (let n = 1; n < SESSION_BANNER_AFTER_FAILURES; n++) {
+            FakeEventSource.last.fail(readyState);
+            assert.equal(T.streamHealth.dead, false,
+                `failure ${n} is too early for the banner`);
+            mock.timers.tick(SESSION_DELAYS[n - 1]);
+        }
+        assert.equal(FakeEventSource.count, SESSION_BANNER_AFTER_FAILURES,
+            'each failure schedules exactly one reopen');
 
+        // Failure 4, at 14 s.
         FakeEventSource.last.fail(readyState);
         assert.equal(T.streamHealth.dead, true,
-            `failure ${MAX_SESSION_RETRIES} must mark the stream dead — if this `
-            + 'is false the retry count is being reset between attempts');
+            'failure 4 must raise the banner — if this is false the count is '
+            + 'being reset between attempts, or the threshold is still 10');
+        assert.equal(T.streamHealth.stopped, false,
+            'and it is reported as still retrying, not as stopped');
+    });
 
-        mock.timers.tick(600000);
-        assert.equal(FakeEventSource.count, MAX_SESSION_RETRIES,
-            'a dead stream stops retrying until someone reconnects it');
+    test(`session stream: ${shape} failures keep retrying past 10, every 30 s`, (t) => {
+        openForRetryTest(t, 'sess-retry');
+
+        failSessionRepeatedly(10, readyState);
+        assert.equal(FakeEventSource.count, 11,
+            'the 10th failure schedules a reopen like every one before it');
+
+        for (let n = 11; n <= 25; n++) {
+            const before = FakeEventSource.count;
+            FakeEventSource.last.fail(readyState);
+            mock.timers.tick(SESSION_MAX_DELAY - 1);
+            assert.equal(FakeEventSource.count, before,
+                `failure ${n}: no reopen before 30 s`);
+            mock.timers.tick(1);
+            assert.equal(FakeEventSource.count, before + 1,
+                `failure ${n}: reopen at 30 s`);
+            assert.equal(T.streamHealth.dead, true,
+                `failure ${n}: the reopen itself must not take the banner down`);
+            mock.timers.tick(600000);
+            assert.equal(FakeEventSource.count, before + 1,
+                `failure ${n}: and only one, however long the wait`);
+        }
     });
 
     test(`session stream: ${shape} failures back off 2, 4, 8, 16, then 30 s`, (t) => {
@@ -1663,6 +1712,26 @@ for (const [shape, readyState] of [['CLOSED', 2], ['CONNECTING', 0]]) {
     });
 }
 
+test('session stream: a background retry that opens takes the banner down with no click', (t) => {
+    openForRetryTest(t, 'sess-retry');
+
+    // Down for a long time: well past the old limit of 10.
+    failSessionRepeatedly(14, 2);
+    assert.equal(T.streamHealth.dead, true);
+    const sources = FakeEventSource.count;
+    assert.equal(sources, 15, 'every one of the 14 failures was followed by a reopen');
+
+    // The gateway comes back; the reopen the last tick made connects.
+    // Nobody called the reconnect callback.
+    FakeEventSource.last.open();
+    assert.equal(T.streamHealth.dead, false,
+        'an open on a background retry must clear the banner by itself');
+
+    mock.timers.tick(600000);
+    assert.equal(FakeEventSource.count, sources,
+        'and a connected stream schedules nothing further');
+});
+
 test('session stream: a refused connection is closed so the browser stops retrying it', (t) => {
     const es = openForRetryTest(t, 'sess-retry');
     es.fail(0);
@@ -1670,15 +1739,15 @@ test('session stream: a refused connection is closed so the browser stops retryi
         'the hook must close() a source that failed before opening');
 });
 
-test('session stream: an open between failures restarts the budget', (t) => {
+test('session stream: an open between failures restarts the count', (t) => {
     openForRetryTest(t, 'sess-retry');
 
-    failSessionRepeatedly(MAX_SESSION_RETRIES - 1, 2);
+    failSessionRepeatedly(SESSION_BANNER_AFTER_FAILURES - 1, 2);
     FakeEventSource.last.open();
 
-    failSessionRepeatedly(MAX_SESSION_RETRIES - 1, 2);
+    failSessionRepeatedly(SESSION_BANNER_AFTER_FAILURES - 1, 2);
     assert.equal(T.streamHealth.dead, false,
-        'nine failures after a successful open are still within the budget');
+        'three failures after a successful open are still under the threshold');
 
     FakeEventSource.last.fail(2);
     assert.equal(T.streamHealth.dead, true);
@@ -1706,49 +1775,71 @@ test('session stream: a healthy stream that drops is left to the browser, then c
     assert.equal(FakeEventSource.count, 2, 'which reopens after the first backoff delay');
 });
 
-test('session stream: a manual reconnect after it died starts a fresh budget', (t) => {
+test('session stream: Reconnect retries immediately and resets the backoff', (t) => {
     openForRetryTest(t, 'sess-retry');
 
-    failSessionRepeatedly(MAX_SESSION_RETRIES, 2);
+    // Seven failures: the banner is up and the next reopen is 30 s away.
+    for (let i = 0; i < 7; i++) {
+        FakeEventSource.last.fail(2);
+        if (i < 6) mock.timers.tick(SESSION_DELAYS[i]);
+    }
     assert.equal(T.streamHealth.dead, true);
+    const waiting = FakeEventSource.count;
+    mock.timers.tick(1000);
+    assert.equal(FakeEventSource.count, waiting, 'mid-backoff: nothing has reopened yet');
 
     // Banner click / browser `online` event.
     T.streamHealth.reconnect();
-    assert.equal(FakeEventSource.count, MAX_SESSION_RETRIES + 1, 'reconnect opens a new source');
+    assert.equal(FakeEventSource.count, waiting + 1,
+        'Reconnect opens a new source at once, without waiting out the 30 s');
+    assert.equal(T.streamHealth.dead, true,
+        'the banner stays up until that source actually opens');
     FakeEventSource.last.readyState = 0;
 
+    // The reopen the click superseded must not fire as well.
+    mock.timers.tick(SESSION_MAX_DELAY);
+    assert.equal(FakeEventSource.count, waiting + 1,
+        'one timer at a time: the superseded backoff reopen was cancelled');
+
+    // Still down: the backoff starts again from 2 s, not from 30 s.
     FakeEventSource.last.fail(2);
-    assert.equal(T.streamHealth.dead, false,
-        'one failure after a manual reconnect must not re-raise the banner');
-    mock.timers.tick(2000);
-    assert.equal(FakeEventSource.count, MAX_SESSION_RETRIES + 2,
-        'and the first retry after it comes at the first backoff delay');
+    mock.timers.tick(1999);
+    assert.equal(FakeEventSource.count, waiting + 1);
+    mock.timers.tick(1);
+    assert.equal(FakeEventSource.count, waiting + 2,
+        'the first retry after Reconnect comes at the first backoff delay');
+    assert.equal(T.streamHealth.dead, true,
+        'and the banner never flickered off in between');
 
     FakeEventSource.last.open();
     assert.equal(T.streamHealth.dead, false);
 });
 
-test('session stream: a fresh open after it died starts a fresh budget', (t) => {
+test('session stream: a fresh open after the banner went up starts a fresh count', (t) => {
     // Navigation, not a backoff reopen: the operator switches session while
     // the banner is up. Every other case reaches a zero count through an
     // `open` event or the manual reconnect; this is the only one that
     // depends on `openSessionStream` resetting it for a non-retry open.
     openForRetryTest(t, 'sess-a');
 
-    failSessionRepeatedly(MAX_SESSION_RETRIES, 2);
+    failSessionRepeatedly(6, 2);
     assert.equal(T.streamHealth.dead, true);
 
     T.activeSessionId.value = 'sess-b';
     const es = openStream('sess-b');
     es.readyState = 0;
-    T.streamHealth.dead = false;
+    assert.equal(T.streamHealth.dead, false,
+        'a different stream, freshly loaded: it starts with no banner');
 
+    const before = FakeEventSource.count;
     es.fail(2);
     assert.equal(T.streamHealth.dead, false,
-        'one failure on a freshly opened stream must not mark it dead — if '
-        + 'it does, the count from the previous session was carried over');
-    const before = FakeEventSource.count;
-    mock.timers.tick(2000);
-    assert.equal(FakeEventSource.count, before + 1,
-        'and its first retry comes at the first backoff delay');
+        'one failure on a freshly opened stream must not raise the banner — '
+        + 'if it does, the count from the previous session was carried over');
+    mock.timers.tick(1999);
+    assert.equal(FakeEventSource.count, before,
+        'the first retry of a freshly opened stream waits the first backoff '
+        + 'delay — sooner or later than 2 s means the count was carried over');
+    mock.timers.tick(1);
+    assert.equal(FakeEventSource.count, before + 1);
 });

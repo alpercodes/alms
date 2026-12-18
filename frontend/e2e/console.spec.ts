@@ -230,9 +230,11 @@ test("Enter on an agent card's Edit button opens the editor", async ({ page }) =
   await expect(page.locator(".session-head-agent")).toHaveText("heph");
 });
 
-test("when live updates are dead, the status line says so and the banner announces it once", async ({
+test("when a stream has stopped for good, the status line says so and the banner announces it once", async ({
   page,
 }) => {
+  // Not a connection failure: the stream delivered a frame the console
+  // cannot recover from, so it closed the stream and is not retrying.
   await installConsole(page, { idle: true, streamsDown: true });
   await open(page);
 
@@ -253,35 +255,97 @@ test("when live updates are dead, the status line says so and the banner announc
   await shot(page, "desktop-dark-stream-dead");
 });
 
+// A gateway that cannot be reached. The console reopens each stream after
+// 2, 4, 8, 16 and then every 30 s, for ever. The 4th failure in a row, at
+// about 14 s, raises the banner; the retries carry on behind it, and the
+// first one that connects takes it down again. `page.clock` drives the
+// console's timers. The clock also keeps running in real time, so every
+// "not yet" check below leaves seconds of margin.
+
+/**
+ * Advance the console's clock a second at a time. A reopen that a timer
+ * fires only fails once the browser has heard back from the network, so
+ * `runFor` in one piece would fire a single retry and stop there: the next
+ * one is not scheduled until the failure arrives. The short real wait
+ * after each step is for that.
+ */
+async function advance(page: Page, seconds: number) {
+  for (let i = 0; i < seconds; i += 1) {
+    await page.clock.runFor(1_000);
+    await page.waitForTimeout(40);
+  }
+}
 for (const mode of ["502", "refused"] as const) {
-  test(`a gateway that stays down (${mode}) raises the banner, and Reconnect clears it`, async ({
+  test(`a gateway that stays down (${mode}) raises the banner at about 15 s, and it clears itself when the gateway returns`, async ({
     page,
   }) => {
-    // Neither failure used to raise the banner at all: the retry count was
-    // reset on every reopen, and a refused connection was left to the
-    // browser's own endless retry. The budget is ten failures, about three
-    // minutes of backoff, so drive the console's timers instead of waiting.
     const streamFault: { mode: "502" | "refused" | null } = { mode };
     await page.clock.install();
     await installConsole(page, { idle: true, streamFault });
     await open(page);
 
     const banner = page.locator(".stream-dead-banner");
+    const status = page.locator("#sidebar #status");
     await expect(banner).toHaveCount(0);
-    for (let i = 0; i < 30 && (await banner.count()) === 0; i += 1) {
-      await page.clock.runFor(10_000);
-    }
-    await expect(banner).toContainText("Live updates stopped");
-    await expect(page.locator("#sidebar #status")).toHaveText("Live updates stopped");
 
-    // The gateway comes back. Reconnect reopens the streams, the banner
-    // goes, and it stays gone.
+    // 10 s in: three failures (0, 2, 6 s). Too early to say anything.
+    await advance(page, 10);
+    await expect(banner).toHaveCount(0);
+    await expect(status).toHaveText("Connected");
+
+    // 17 s in: the 4th failure was at 14 s.
+    await advance(page, 7);
+    await expect(banner).toContainText("Live updates lost. Reconnecting");
+    await expect(banner).toContainText("Retry now");
+    await expect(status).toHaveText("Reconnecting…");
+    await expect(page.locator(".side-status .lamp")).toHaveClass(/lamp--hold/);
+    // Still one announcement, not two.
+    await expect(banner).toHaveAttribute("role", "alert");
+    await expect(status).not.toHaveAttribute("role", "status");
+    await shot(page, `desktop-dark-stream-reconnecting-${mode}`);
+
+    // It keeps trying, and the banner stays up while it does: past the
+    // retries at 30 and 62 s.
+    await advance(page, 60);
+    await expect(banner).toHaveCount(1);
+
+    // The gateway comes back. Nobody clicks anything: the next background
+    // retry (at 92 s) connects, and the banner and the amber status go.
+    streamFault.mode = null;
+    await expect(banner).toHaveCount(1);
+    await advance(page, 30);
+    await expect(banner).toHaveCount(0);
+    await expect(status).toHaveText("Connected");
+    await expect(page.locator(".side-status .lamp")).toHaveClass(/lamp--ok/);
+
+    // And it stays gone.
+    await page.clock.runFor(120_000);
+    await expect(banner).toHaveCount(0);
+  });
+
+  test(`the banner's button retries at once (${mode})`, async ({ page }) => {
+    const streamFault: { mode: "502" | "refused" | null } = { mode };
+    await page.clock.install();
+    await installConsole(page, { idle: true, streamFault });
+    await open(page);
+
+    // Get to the 30 s plateau: failures at 14, 30 and 62 s, next retry at 92 s.
+    const banner = page.locator(".stream-dead-banner");
+    await advance(page, 70);
+    await expect(banner).toContainText("Retry now");
+
+    // The gateway comes back. The click reopens the streams now, with the
+    // clock left alone and the background retry some 20 s away, so this is
+    // not that retry arriving. (A click while the gateway is still down
+    // keeps the banner up; the behaviour suites pin that, because here the
+    // 2 s retry that follows such a click would race the next step.)
     streamFault.mode = null;
     await banner.click();
     await expect(banner).toHaveCount(0);
-    await page.clock.runFor(60_000);
-    await expect(banner).toHaveCount(0);
     await expect(page.locator("#sidebar #status")).toHaveText("Connected");
+
+    await page.clock.runFor(120_000);
+    await expect(banner).toHaveCount(0);
   });
 }
 
