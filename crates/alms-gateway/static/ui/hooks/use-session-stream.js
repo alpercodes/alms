@@ -584,8 +584,10 @@ export function openSessionStream(sessionId, opts) {
     // when a connection actually opens (see the `'open'` listener).
     if (!(opts && opts.retry)) sessionRetryCount = 0;
     // Whether THIS connection is currently established. Distinguishes a
-    // healthy stream that dropped (the browser reconnects it natively, with
-    // Last-Event-ID) from an attempt that never connected.
+    // healthy stream that dropped (the browser reconnects it natively: same
+    // URL; the server replays from the URL's cursor or the Last-Event-ID
+    // header, and `seenEventIds` drops duplicates) from an attempt that
+    // never connected.
     let connected = false;
     lastSeenEventId = (opts && opts.lastEventId != null) ? opts.lastEventId : null;
 
@@ -2328,10 +2330,12 @@ export function openSessionStream(sessionId, opts) {
         const wasConnected = connected;
         connected = false;
         // A healthy stream that dropped while the browser is already
-        // reconnecting it: leave that to the browser, which replays via
-        // Last-Event-ID and keeps this stream's in-flight state. If that
-        // reconnect fails, the error arrives here again with `connected`
-        // false and is counted below.
+        // reconnecting it: leave that to the browser. It reconnects natively
+        // (same URL; the server replays from the URL's cursor or the
+        // Last-Event-ID header, and `seenEventIds` drops duplicates), and
+        // this stream's in-flight state is kept. If that reconnect fails,
+        // the error arrives here again with `connected` false and is
+        // counted below.
         if (wasConnected && es.readyState !== EventSource.CLOSED) return;
 
         // Every other error is a failed attempt, whatever the readyState.

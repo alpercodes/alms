@@ -128,8 +128,10 @@ export function openAgentEventsStream(agentId, opts) {
     lastSeenStreamEpoch = requestedEpoch;
     let hasOpened = false;
     // Whether THIS connection is currently established. Distinguishes a
-    // healthy stream that dropped (the browser reconnects it natively,
-    // with Last-Event-ID) from an attempt that never connected.
+    // healthy stream that dropped (the browser reconnects it natively:
+    // same URL; the server replays from the URL's cursor or the
+    // Last-Event-ID header, and the activity store drops events at or
+    // before its applied cursor) from an attempt that never connected.
     let connected = false;
     let reconciling = false;
     let queuedReconciliation = false;
@@ -319,9 +321,11 @@ export function openAgentEventsStream(agentId, opts) {
         const wasConnected = connected;
         connected = false;
         // A healthy stream that dropped while the browser is already
-        // reconnecting it: leave that to the browser, which replays via
-        // Last-Event-ID. If that reconnect fails, the error arrives here
-        // again with `connected` false and is counted below.
+        // reconnecting it: leave that to the browser. It reconnects
+        // natively (same URL; the server replays from the URL's cursor or
+        // the Last-Event-ID header, and the activity store drops events at
+        // or before its applied cursor). If that reconnect fails, the error
+        // arrives here again with `connected` false and is counted below.
         if (wasConnected && es.readyState !== EventSource.CLOSED) return;
 
         // Every other error is a failed attempt, whatever the readyState.
