@@ -114,6 +114,16 @@
   --s-6: 24px;
   --s-8: 32px;
 
+  /* ── Transcript rhythm ──
+     One scale for the space between rows, named for how the two rows
+     relate. Each row type takes its margins from here and adjacent
+     margins collapse to the larger, so the gap between any two rows is
+     the wider of what each asks for. */
+  --gap-rel: var(--s-2);    /* a row and what belongs to it: prose, then its tool calls */
+  --gap-block: var(--s-4);  /* separate blocks inside one turn */
+  --gap-aside: var(--s-5);  /* something that interrupts the flow: a card, an error, a run's end */
+  --gap-turn: var(--s-8);   /* the operator speaks: a new turn */
+
   /* ── Radius, by what the thing is ── */
   --r-1: 3px;   /* tags, inline code */
   --r-2: 6px;   /* controls, rows */

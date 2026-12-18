@@ -236,6 +236,21 @@ export function formatProviderLabel(providerOrModelId) {
     return PROVIDER_LABELS[getProvider(providerOrModelId)];
 }
 
+/**
+ * Name of a provider slot, for a picker or a row heading.
+ *
+ * Unlike `formatProviderLabel` this takes a provider key only, never a
+ * model id, and it does not collapse the unknown into "Custom": a
+ * provider the table has no name for is shown as its own key, so two
+ * custom providers stay distinguishable in one list.
+ */
+export function providerName(provider) {
+    if (!provider) return '';
+    if (provider === 'gemini') return 'Gemini';
+    const label = PROVIDER_LABELS[provider];
+    return label && provider !== 'unknown' ? label : provider;
+}
+
 // ── Components ──────────────────────────────────────────────────────────────
 
 /**

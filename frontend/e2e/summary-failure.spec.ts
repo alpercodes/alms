@@ -75,7 +75,16 @@ test("a summary_status on the session stream shows a banner that leads to Settin
   await expect(banner).toContainText(message);
   await expect(page.locator("[data-alms-contract-boundary]")).toHaveCount(0);
 
-  await expect(page.getByText("Summary provider")).toHaveCount(0);
+  // The banner opens Settings on the section its message names, not on the
+  // first one.
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings).toHaveCount(0);
   await banner.getByRole("button", { name: "Open Settings" }).click();
-  await expect(page.getByText("Summary provider")).toHaveCount(1);
+  await expect(settings.getByRole("tab", { name: "Summaries" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const section = settings.getByRole("tabpanel", { name: "Summaries" });
+  await expect(section.getByLabel("Provider")).toBeVisible();
+  await expect(section.getByLabel("Model")).toBeVisible();
 });

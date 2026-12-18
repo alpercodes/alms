@@ -1,5 +1,16 @@
 /* ══════════════════════════════════════════════════════════════════════
    Dialogs: Settings, Agent settings, first-run setup
+   ══════════════════════════════════════════════════════════════════════
+
+   Both settings dialogs are one frame (components/settings/dialog.js):
+   a heading, a list of sections on the left, the section showing on the
+   right, and a footer that says what is unsaved. The frame has a fixed
+   size and only the section scrolls, so nothing moves when the operator
+   changes section, and Save is always in the same place.
+
+   Colour keeps its meaning from tokens.css. Amber is the only hue the
+   form uses by itself, for the two things that are waiting on the
+   operator: a value not saved yet, and a value the server will refuse.
    ══════════════════════════════════════════════════════════════════════ */
 
 .settings-overlay {
@@ -7,117 +18,161 @@
   inset: 0;
   z-index: 500;
   display: none;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  padding: 6vh var(--s-4) var(--s-4);
+  padding: var(--s-6);
   background: var(--scrim);
-  overflow-y: auto;
 }
 .settings-overlay.open { display: flex; }
 
 .settings-modal {
-  width: 100%;
-  max-width: 620px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-3);
-  padding: var(--s-6);
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'head head'
+    'nav  pane'
+    'foot foot';
+  width: min(900px, 100%);
+  height: min(660px, 100%);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-3);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+.settings-modal {
+  /* Width of the label column, shared by every kind of row. */
+  --sf-label-w: 12.5rem;
 }
 .settings-modal:focus-visible { outline: none; }
-.settings-modal h2 { font-size: var(--fs-lg); }
-.settings-subtitle { font-size: var(--fs-sm); color: var(--ink-2); max-width: var(--measure); }
-.settings-subtitle code,
-.settings-hint code { padding: 0 4px; border-radius: var(--r-1); background: var(--well); }
+.settings-modal code {
+  padding: 0 4px;
+  border-radius: var(--r-1);
+  background: var(--well);
+}
 
-.settings-row { display: flex; flex-direction: column; gap: var(--s-1); }
-.settings-label { font-size: var(--fs-sm); font-weight: 700; }
-.settings-hint { font-size: var(--fs-sm); color: var(--ink-2); max-width: var(--measure); }
-.settings-effective { display: inline-flex; align-items: center; gap: var(--s-1); font-size: var(--fs-sm); color: var(--ink-2); }
-.settings-divider,
-.agent-edit-section-divider { border-top: 1px solid var(--line); margin: var(--s-1) 0; }
-.agent-edit-section-title { font-size: var(--fs-md); font-weight: 700; }
+/* ── Heading ── */
+.sd-head {
+  grid-area: head;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-4);
+  padding: var(--s-5) var(--s-4) var(--s-4) var(--s-6);
+  border-bottom: 1px solid var(--line);
+}
+.sd-head-text { flex: 1; min-width: 0; }
+.sd-head h2 { font-size: var(--fs-lg); overflow-wrap: anywhere; }
+.sd-lead {
+  margin-top: var(--s-1);
+  max-width: var(--measure);
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+.sd-close { margin-top: -4px; }
 
-.settings-section { border-top: 1px solid var(--line); }
-.settings-section-toggle {
+/* ── Section list ── */
+.sd-nav {
+  grid-area: nav;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s-4) var(--s-3);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+.sd-tab {
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  width: 100%;
-  min-height: 40px;
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 0 var(--s-3);
   border: none;
-  background: transparent;
-  font-size: var(--fs-base);
-  font-weight: 700;
-  text-align: left;
-}
-.settings-section-toggle:hover .settings-section-title { text-decoration: underline; text-underline-offset: 3px; }
-.settings-section-body { display: none; flex-direction: column; gap: var(--s-3); padding: 0 0 var(--s-4) 19px; }
-.settings-section-body.open { display: flex; }
-.settings-llm-subhead { margin-top: var(--s-2); font-size: var(--fs-sm); color: var(--ink-2); }
-
-.settings-info-row { display: flex; flex-direction: column; gap: 2px; }
-.settings-info-row-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-3);
-}
-.settings-info-row-header--wrap { flex-wrap: wrap; gap: var(--s-2); }
-.settings-info-row-label { font-size: var(--fs-sm); }
-.settings-info-row-value,
-.settings-info-value { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
-.settings-info { font-size: var(--fs-sm); color: var(--ink-2); }
-.settings-input-sm { width: auto; min-width: 0; flex: 0 1 260px; }
-select.settings-input-sm { flex-basis: 260px; max-width: 100%; }
-
-.settings-toggle { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--fs-sm); cursor: pointer; }
-.settings-toggle input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--act); }
-
-.agent-tristate { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-.agent-tristate-mode { width: auto; flex: 1 1 200px; }
-.agent-tristate-value { width: auto; flex: 1 1 120px; }
-
-.api-key-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--s-2);
-  min-height: 40px;
-  padding: var(--s-1) 0;
-  border-top: 1px solid var(--line);
-}
-.api-key-provider { flex: 0 0 6.5em; font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 700; }
-.api-key-row .settings-input { flex: 1 1 180px; width: auto; }
-.api-key-value { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.api-key-value.unset { font-family: var(--font-ui); color: var(--ink-3); }
-.api-key-source { font-size: var(--fs-xs); color: var(--ok); }
-.api-key-actions { display: flex; gap: var(--s-1); margin-left: auto; }
-.api-key-btn {
-  min-height: 26px;
-  padding: 0 var(--s-2);
-  border: 1px solid var(--line-strong);
   border-radius: var(--r-2);
   background: transparent;
-  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  font-size: var(--fs-base);
+  text-align: left;
 }
-.api-key-btn:hover:not(:disabled) { background: var(--hover); }
-.api-key-btn.save { border-color: var(--act); background: var(--act); color: var(--on-act); font-weight: 700; }
-.api-key-btn.remove { border-color: transparent; color: var(--fail); }
-.api-key-btn.remove:hover:not(:disabled) { background: var(--fail); color: var(--on-fail); }
-
-.settings-error { font-size: var(--fs-sm); color: var(--fail); }
-.settings-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--s-2);
-  margin-top: var(--s-2);
-  padding-top: var(--s-4);
+.sd-tab:hover { background: var(--hover-soft); color: var(--ink); }
+/* The selected section is marked the way the selected session is. */
+.sd-tab.active {
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+.sd-tab:focus-visible { outline-offset: -2px; border-radius: var(--r-2); }
+.sd-tab-label { flex: 1; min-width: 0; }
+/* What a new install must set comes first; tuning starts below a rule. */
+.sd-tab--group { position: relative; margin-top: calc(var(--s-3) * 2 + 1px); }
+.sd-tab--group::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(-1 * var(--s-3) - 1px);
   border-top: 1px solid var(--line);
 }
+.sd-tab-mark {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hold);
+}
+
+/* ── The section showing ── */
+.sd-pane {
+  grid-area: pane;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--s-5) var(--s-6) var(--s-8);
+}
+.sd-pane-title { font-size: var(--fs-md); }
+.sd-pane-lead {
+  margin-top: var(--s-1);
+  max-width: 64ch;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+.sd-pane-title + .sf,
+.sd-pane-lead + .sf,
+.sd-pane-title + .key-list,
+.sd-pane-lead + .key-list { margin-top: var(--s-3); }
+
+/* ── Footer ── */
+.sd-foot {
+  grid-area: foot;
+  padding: var(--s-3) var(--s-6);
+  border-top: 1px solid var(--line);
+}
+.sd-foot-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); }
+.sd-status {
+  flex: 1 1 12rem;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+.sd-status--unsaved,
+.sd-status--saved { color: var(--ink); }
+.sd-error {
+  margin-bottom: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--fail);
+  border-radius: var(--r-2);
+  background: color-mix(in srgb, var(--fail) 10%, transparent);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+  max-height: 9em;
+  overflow-y: auto;
+}
+.sd-error strong { color: var(--fail); }
+.sd-error ul { margin-top: var(--s-1); padding-left: 1.4em; }
 .settings-cancel {
   min-height: 32px;
   padding: 0 var(--s-4);
@@ -127,6 +182,228 @@ select.settings-input-sm { flex-basis: 260px; max-width: 100%; }
   font-size: var(--fs-sm);
 }
 .settings-cancel:hover { background: var(--hover); }
+
+/* ── Rows ──
+   Every row is the same two columns, so a section reads down two straight
+   edges. The row reserves a 2px edge on its left for the unsaved mark, so
+   marking a row does not move it. */
+.sf {
+  display: grid;
+  grid-template-columns: var(--sf-label-w) minmax(0, 1fr);
+  column-gap: var(--s-5);
+  margin-left: calc(-1 * var(--s-3) - 2px);
+  padding: 10px 0 10px var(--s-3);
+  border-left: 2px solid transparent;
+}
+.sf--changed { border-left-color: var(--hold); }
+/* Centred on the first line of a 32px control. */
+.sf-label { padding-top: 5px; overflow-wrap: anywhere; }
+.sf-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sf-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  min-height: 32px;
+}
+.sf-control .settings-input,
+.sf-control .settings-select { max-width: 21rem; }
+.sf-control .settings-select.sf-select--short { max-width: 12rem; }
+.sf-control .sf-num { text-align: right; }
+.sf-control .sf-num--sm { width: 5.5rem; }
+.sf-control .sf-num--md { width: 7.5rem; }
+.sf-control .sf-num--lg { width: 9.5rem; }
+.sf-mono { font-family: var(--font-mono); }
+.sf-unit { font-size: var(--fs-sm); color: var(--ink-2); }
+.sf-unit--note { color: var(--ink-3); }
+.sf-hint,
+.sf-readback { max-width: 58ch; font-size: var(--fs-sm); color: var(--ink-2); }
+.sf-readback { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-2); }
+.sf-warn { max-width: 58ch; font-size: var(--fs-sm); color: var(--hold); }
+.sf-warn--block { margin-top: var(--s-3); }
+/* Text standing where a control would: on the label's line. */
+.sf-static { padding-top: 5px; font-size: var(--fs-sm); color: var(--ink-2); }
+.sf-tags { display: flex; flex-wrap: wrap; gap: var(--s-1); padding-top: 6px; list-style: none; }
+
+/* A titled block of rows inside a section. */
+.sf-group { margin-top: var(--s-5); padding-top: var(--s-5); border-top: 1px solid var(--line); }
+.sd-pane-title + .sf-group,
+.sd-pane-lead + .sf-group { border-top: none; padding-top: 0; }
+.sf-group-title { font-size: var(--fs-base); }
+.sf-group-note { margin-top: var(--s-1); max-width: 64ch; font-size: var(--fs-sm); color: var(--ink-2); }
+.sf-group-title + .sf,
+.sf-group-note + .sf,
+.sf-group-title + .sf-facts,
+.sf-group-note + .sf-facts { margin-top: var(--s-2); }
+
+/* ── Switch ── */
+.sf-switch {
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 36px;
+  height: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+  transition: background var(--fast), border-color var(--fast);
+}
+.sf-switch::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  transition: transform var(--fast), background var(--fast);
+}
+.sf-switch:checked { background: var(--ink); border-color: var(--ink); }
+.sf-switch:checked::before { transform: translateX(16px); background: var(--raised); }
+.sf-switch:focus-visible { outline-offset: 2px; border-radius: 10px; }
+.sf-switch:disabled { opacity: 0.5; cursor: not-allowed; }
+.sf-switch-text { min-width: 2em; font-size: var(--fs-sm); color: var(--ink-2); }
+
+/* ── Choice: a few options, each saying what it does ── */
+.sf-choice { display: flex; flex-direction: column; gap: 2px; width: 100%; }
+.sf-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: 6px var(--s-2);
+  margin-left: calc(-1 * var(--s-2));
+  border-radius: var(--r-2);
+  cursor: pointer;
+}
+.sf-option:hover { background: var(--hover-soft); }
+.sf-option input { flex-shrink: 0; width: 15px; height: 15px; margin-top: 3px; accent-color: var(--act); }
+.sf-option-text { min-width: 0; }
+.sf-option-label { display: block; }
+.sf-option.selected .sf-option-label { font-weight: 700; }
+.sf-option-desc { display: block; max-width: 54ch; font-size: var(--fs-sm); color: var(--ink-2); }
+
+/* The same choice with short labels, set in a row. */
+.sf-choice--inline { flex-direction: row; flex-wrap: wrap; gap: var(--s-1); }
+.sf-choice--inline .sf-option {
+  position: relative;
+  align-items: center;
+  min-height: 30px;
+  margin-left: 0;
+  padding: 0 var(--s-3);
+  border: 1px solid var(--line-strong);
+  font-size: var(--fs-sm);
+}
+.sf-choice--inline .sf-option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.sf-choice--inline .sf-option:hover { background: var(--hover); }
+.sf-choice--inline .sf-option.selected { background: var(--ink); border-color: var(--ink); color: var(--raised); }
+.sf-choice--inline .sf-option:has(input:focus-visible) { outline: 2px solid var(--act); outline-offset: 2px; }
+
+/* ── Values shown, not edited ── */
+.sf-fact {
+  display: grid;
+  grid-template-columns: var(--sf-label-w) minmax(0, 1fr);
+  column-gap: var(--s-5);
+  padding: 6px 0;
+}
+.sf-fact dd { color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* ── API keys ── */
+.key-list { list-style: none; }
+.key-row {
+  display: grid;
+  grid-template-columns: var(--sf-label-w) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-2) var(--s-5);
+  min-height: 56px;
+  padding: var(--s-3) 0;
+}
+.key-row + .key-row { border-top: 1px solid var(--line); }
+.key-id { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-2); min-width: 0; }
+.key-name { font-weight: 700; }
+.sf-body > .key-state { min-height: 32px; }
+.key-state { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); min-width: 0; font-size: var(--fs-sm); }
+.key-state code { color: var(--ink-2); overflow-wrap: anywhere; }
+.key-none { color: var(--ink-2); }
+.key-actions { display: flex; gap: var(--s-1); justify-content: flex-end; }
+.key-edit { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.key-edit .settings-input { flex: 1 1 12rem; width: auto; font-family: var(--font-mono); }
+.key-remove { color: var(--fail); }
+.key-remove:hover:not(:disabled) { background: var(--fail); color: var(--on-fail); }
+.key-error { grid-column: 1 / -1; color: var(--fail); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ── Narrow: the dialog fills the screen and the section list lies
+   across the top, wrapping so every section stays in view. ── */
+@media (max-width: 720px) {
+  .settings-overlay { padding: 0; }
+  .settings-modal {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: 'head' 'nav' 'pane' 'foot';
+    width: 100%;
+    height: 100%;
+    border: none;
+    border-radius: 0;
+  }
+  .sd-head { padding: var(--s-3) var(--s-2) var(--s-3) var(--s-4); }
+  .sd-lead { font-size: var(--fs-xs); }
+  .sd-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 2px var(--s-1);
+    padding: var(--s-2) var(--s-3);
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    overflow: visible;
+  }
+  .sd-tab { min-height: 30px; padding: 0 var(--s-2); font-size: var(--fs-sm); }
+  .sd-tab.active { box-shadow: inset 0 -2px 0 var(--ink); }
+  .sd-tab--group { margin-top: 0; }
+  .sd-tab--group::before { display: none; }
+  .sd-pane { padding: var(--s-4) var(--s-4) var(--s-6); }
+  .sd-foot { padding: var(--s-3) var(--s-4); }
+
+  /* Rows stack: the label sits on its control. */
+  .sf,
+  .sf-fact { grid-template-columns: minmax(0, 1fr); row-gap: var(--s-1); }
+  /* Stacked, a label needs to read as a label without a column to say so:
+     smaller and heavier than the group title above it. */
+  .sf-label,
+  .sf-fact dt { padding-top: 0; font-size: var(--fs-sm); font-weight: 700; color: var(--ink-2); }
+  .sf-static,
+  .sf-tags { padding-top: 0; }
+  .sd-status { flex-basis: 0; }
+  .sf-control .settings-input,
+  .sf-control .settings-select { max-width: none; }
+  .key-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .key-row .key-id { grid-column: 1 / -1; }
+  .key-edit { grid-column: 1 / -1; }
+}
+
+@media (pointer: coarse) {
+  .sd-tab { min-height: 40px; }
+  .settings-cancel,
+  .settings-save { min-height: 40px; }
+}
 
 /* ── First-run setup ── */
 #onboarding {

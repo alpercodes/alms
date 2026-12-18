@@ -25,7 +25,17 @@ export function closeSidebar() {
  */
 export const settingsOpen = signal(false);
 
-export function openSettings() {
+/** The section Settings shows when it opens. */
+export const settingsSection = signal('keys');
+
+/**
+ * Open Settings, on `section` when one is named: the summary-failure
+ * banner opens it where the summary model is set. Used directly as a
+ * click handler too, so anything that is not a section id (the click
+ * event) means "the first section".
+ */
+export function openSettings(section) {
+    settingsSection.value = typeof section === 'string' ? section : 'keys';
     settingsOpen.value = true;
 }
 

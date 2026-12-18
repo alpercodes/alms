@@ -7,7 +7,7 @@ import { chatMessages } from '../../state/chat.js';
 import { activeSession } from '../../state/sessions.js';
 import { sessionLabel } from '../sidebar/session-list.js';
 import { IconFolder, IconActivity, IconRuns, IconAudit, IconSliders } from '../../utils/icons.js';
-import { AgentEditModal } from '../panel/agents-tab.js';
+import { AgentEditModal } from '../agent-settings-modal.js';
 
 /**
  * Views that open in the inspector from the session header. Workspace,

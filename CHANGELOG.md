@@ -740,6 +740,24 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   immediately instead of waiting out the backoff. The older "Live updates stopped" banner with
   its **Reconnect** button remains for the one case where the console is not retrying: a stream
   that delivered an event it could not recover from.
+- **Settings and Agent settings are rebuilt.** Each is now a fixed-size dialog with a list of
+  sections on the left instead of one long page of collapsed groups: API keys, Models,
+  Summaries, Reasoning, Context, Tools, Sessions and Diagnostics for the server; General,
+  Reasoning, Summaries, Telegram and Debug for an agent. Every setting is still there and is
+  sent to the gateway exactly as before. What changed in use: the footer counts unsaved
+  changes and each changed field and its section are marked, so **Save changes** (was
+  **Apply** / **Save**) is enabled only when there is something to send; after a save the
+  dialog stays open and says "Saved" rather than closing; a value the gateway will refuse
+  (a compaction share out of range, half a summary pair) is said beside the field while
+  you type, and a refused save lists each reason and keeps what you typed. An API key is
+  still stored by its own row, and removing one now asks first. Choosing a default or
+  summary provider that has no stored key says so, with a link to API keys. The
+  summary-failure banner opens Settings on Summaries.
+- **The transcript has more room.** Spacing between rows now follows one scale: tool calls
+  in a run sit together, an agent's message sits close to the calls it announces, cards and
+  errors are set apart, and each message of yours starts a visibly new turn. In rendered
+  markdown a heading sits nearer to what it heads than to what came before, and code,
+  tables and quotes are set off from prose. DM threads follow the same scale.
 
 ### Internal
 

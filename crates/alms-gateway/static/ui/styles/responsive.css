@@ -15,7 +15,14 @@
 }
 
 @media (max-width: 900px) {
-  :root { --gutter: 32px; --rail-x: 15px; }
+  /* Less room, so the transcript's scale tightens. Its order is kept. */
+  :root {
+    --gutter: 32px;
+    --rail-x: 15px;
+    --gap-block: var(--s-3);
+    --gap-aside: var(--s-4);
+    --gap-turn: var(--s-6);
+  }
 
   /* The session column becomes a drawer, opened from the top bar. */
   .topbar {
@@ -73,18 +80,19 @@
   .internal-session-footer,
   .dm-view-footer { padding-left: var(--s-3); padding-right: var(--s-3); }
   #input-area { padding: var(--s-2) var(--s-3) var(--s-3); }
-  .transcript { padding-right: var(--s-3); }
-  .dm-thread { padding: var(--s-3); }
+  .transcript { padding: var(--s-4) var(--s-3) var(--s-6) 0; }
+  .dm-thread { padding: var(--s-4) var(--s-3) var(--s-6); }
+  .msg.user { padding: var(--s-2) var(--s-3); }
+  .transcript > .msg.user::before { top: 12px; }
+  .approval-card { padding: var(--s-3) var(--s-4) var(--s-4); }
+  .dm-msg-bubble { padding: var(--s-2) var(--s-3); }
+  .markdown-body pre { padding: var(--s-3); }
   .dm-msg { max-width: 92%; }
   .tc-result-size { display: none; }
-  .settings-modal { padding: var(--s-4); }
-  .settings-overlay { padding: var(--s-2); }
 }
 
 @media (max-width: 520px) {
   .composer-hint { display: none; }
   .composer-actions { justify-content: flex-end; }
   .tc-duration { display: none; }
-  .settings-info-row-header { flex-wrap: wrap; }
-  .settings-input-sm { flex: 1 1 100%; }
 }

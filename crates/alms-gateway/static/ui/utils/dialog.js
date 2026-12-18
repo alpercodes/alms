@@ -44,8 +44,10 @@ export function focusOnMount(el) {
 
 /** The elements Tab can land on inside `root`, in order. */
 export function focusableWithin(root) {
+    // tabindex="-1" takes an element out of the Tab order whatever it is:
+    // the unselected tabs of a tablist are buttons, and Tab skips them.
     return Array.from(root.querySelectorAll(FOCUSABLE))
-        .filter(el => el.getClientRects().length > 0);
+        .filter(el => el.getAttribute('tabindex') !== '-1' && el.getClientRects().length > 0);
 }
 
 /**

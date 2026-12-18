@@ -66,6 +66,21 @@ function settings() {
   value.model = "anthropic/claude-haiku-5.5";
   value.provider = "openrouter";
   value.llm_providers = ["openrouter", "anthropic", "openai", "gemini"];
+  // What a running gateway reports, so the Settings dialog shows real choices.
+  value.context.strategy = "truncate";
+  value.tools.shell_policy = "sandboxed";
+  value.tools.sandbox_root = ".";
+  value.tools.enabled = [
+    "shell",
+    "fs_read",
+    "fs_write",
+    "fs_edit",
+    "fs_grep",
+    "http_get",
+    "send_message",
+    "invoke_agent",
+    "workspace_write",
+  ];
   return value;
 }
 
@@ -261,6 +276,159 @@ function dmMessages() {
       "Good. I'll ping you when it lands, since your branch will need the new helper.",
       2,
     ),
+  ];
+}
+
+/**
+ * A long finished session: the kind of content that shows whether the
+ * transcript has a rhythm. A run of nine tool calls, then a report with
+ * headings, nested lists, a table, a quote and code, then a second turn.
+ */
+function reportMessages() {
+  seq = 100;
+  const files = [
+    "crates/alms-sandbox/src/landlock.rs",
+    "crates/alms-sandbox/src/shell.rs",
+    "crates/alms-sandbox/src/fs_read.rs",
+    "crates/alms-sandbox/src/fs_write.rs",
+    "crates/alms-sandbox/src/registry.rs",
+    "docs/security-model.md",
+  ];
+  return [
+    text(
+      "user",
+      "Audit the Landlock rules against docs/security-model.md section 4.4 and tell me where the code and the document disagree.",
+      -90,
+    ),
+    text("assistant", "I'll read the rules and the document side by side.", -89, {
+      reasoning_blocks: [
+        {
+          text: "Section 4.4 makes three claims: the shell is confined to the project root, writes outside it fail closed, and the ruleset is applied before exec. Each needs a line of code to point at.",
+        },
+      ],
+    }),
+    ...files.flatMap((path, i) => call("fs_read", { path }, -88 + i, { content: `// ${path}` })),
+    ...call(
+      "fs_grep",
+      { pattern: "restrict_self", path: "crates/alms-sandbox/src", output_mode: "content" },
+      -81,
+      { matches: [] },
+    ),
+    ...call("shell", { command: "cargo test -p alms-sandbox landlock -- --nocapture" }, -80, {
+      stdout: "test result: ok. 14 passed; 0 failed",
+      stderr: "",
+      exit_code: 0,
+    }),
+    ...call(
+      "shell",
+      { command: "cargo test -p alms-sandbox --test landlock_escape" },
+      -78,
+      { stdout: "", stderr: "error: no test target named `landlock_escape`", exit_code: 101 },
+      false,
+    ),
+    text(
+      "assistant",
+      [
+        "# Landlock audit",
+        "",
+        "The code matches section 4.4 on two of its three claims. The third is true on Linux 6.2 and later only, and the document does not say so.",
+        "",
+        "## What matches",
+        "",
+        "- **Shell confinement.** `shell.rs` canonicalises the working directory and refuses anything outside the project root before it builds the ruleset.",
+        "- **Fail closed.** A ruleset that cannot be created is an error, not a warning:",
+        "  - `landlock.rs` returns `SandboxError::Unavailable`",
+        "  - the tool call fails and the run continues",
+        "- **Ordering.** `restrict_self` runs in the child, after fork and before exec.",
+        "",
+        "## Where they disagree",
+        "",
+        "1. The document says writes outside the root fail on every kernel. On kernels older than 6.2 the `TRUNCATE` right does not exist, so truncating an existing file outside the root is not blocked.",
+        "2. The document lists `/tmp` as writable. The code allows the per-run scratch directory only.",
+        "3. `fs_write` is described as going through Landlock. It does not: it relies on path canonicalisation alone.",
+        "",
+        "### Kernel support",
+        "",
+        "| Kernel | ABI | Truncate blocked | Network rules |",
+        "| --- | --- | --- | --- |",
+        "| 5.13 | 1 | no | no |",
+        "| 6.2 | 3 | yes | no |",
+        "| 6.7 | 4 | yes | yes |",
+        "",
+        "The check that decides this is short:",
+        "",
+        "```rust",
+        "let abi = ABI::new_current();",
+        "if abi < ABI::V3 {",
+        '    tracing::warn!("landlock: truncate is not restricted on this kernel");',
+        "}",
+        "```",
+        "",
+        '> Section 4.4: "Any write outside the project root is denied by the kernel."',
+        "",
+        "That sentence is the one to change.",
+        "",
+        "## Suggested next steps",
+        "",
+        "- Reword 4.4 to name the minimum kernel.",
+        "- Decide whether `/tmp` should be writable, then make the code and the document agree.",
+        "",
+        "---",
+        "",
+        "I have not changed any file.",
+      ].join("\n"),
+      -76,
+    ),
+    text("system", "", -76, { synthetic: true, type: "run_boundary", status: "completed" }),
+    text("user", "Reword 4.4 then. Leave /tmp for a separate change.", -60),
+    ...call(
+      "fs_edit",
+      {
+        path: "docs/security-model.md",
+        old_string: "Any write outside the project root is denied by the kernel.",
+        new_string:
+          "On Linux 6.2 and later, any write outside the project root is denied by the kernel.",
+      },
+      -59,
+      { replacements: 1 },
+    ),
+    text(
+      "assistant",
+      "Done. Section 4.4 now names the minimum kernel, and says what older kernels still allow.\n\nThe `/tmp` line is unchanged.",
+      -58,
+    ),
+  ];
+}
+
+/** A longer DM: several turns each way, with work in between. */
+function longDmMessages() {
+  seq = 200;
+  return [
+    ...dmMessages(),
+    text(
+      "user",
+      "Before you land it: does the helper panic or return an error on timeout? My tests match on the error text.",
+      3,
+      { message_type: "dm", from_agent: "heph" },
+    ),
+    ...call(
+      "fs_read",
+      { path: "crates/alms-gateway/tests/sse_golden.rs", offset: 40, limit: 30 },
+      4,
+      {
+        content: "async fn collect_until_or_panic(...)",
+      },
+    ),
+    text(
+      "assistant",
+      "It panics, with the frames it did collect in the message:\n\n```\ntimed out after 2s waiting for run_cancelled; saw: tool_end\n```\n\nTwo things for your branch:\n\n- match on `timed out after`, not the whole line\n- the wait is `TERMINAL_WAIT`, which you can override per test",
+      5,
+    ),
+    text("user", "That works. I'll rebase once it's on develop.", 6, {
+      message_type: "dm",
+      from_agent: "heph",
+    }),
+    text("assistant", "It's on develop now, at `21654573`.", 30),
   ];
 }
 
@@ -486,6 +654,54 @@ export interface ConsoleOptions {
    * With `streamFault` this is a gateway that is down for REST as well.
    */
   readonly sessionsFault?: { refused: boolean };
+  /** Serve the longer DM transcript, with tool calls between the messages. */
+  readonly longDm?: boolean;
+  /** Stored values per agent id, merged over the `GET /agents` records. */
+  readonly agentOverrides?: Record<string, Record<string, unknown>>;
+  /** Called with the body of every `PATCH /settings`. Return a 422 error list to reject it. */
+  readonly onSettingsPatch?: (body: unknown) => readonly string[] | void;
+  /** Called with the agent id and body of every `PUT /agents/{id}`. */
+  readonly onAgentUpdate?: (id: string, body: unknown) => void;
+  /** Called with the body of every `PUT /auth/keys`. */
+  readonly onKeySet?: (body: unknown) => void;
+  /** Called with the provider of every `DELETE /auth/keys/{provider}`. */
+  readonly onKeyRemove?: (provider: string) => void;
+}
+
+/** Deep merge of a `PATCH /settings` body into the stored settings. */
+function mergeInto(target: Record<string, unknown>, patch: Record<string, unknown>) {
+  for (const [key, value] of Object.entries(patch)) {
+    const current = target[key];
+    if (isRecord(value) && isRecord(current)) mergeInto(current, value);
+    else target[key] = value;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const MASKED_KEY = "sk-or-...9f2c";
+
+/**
+ * What `PUT /agents/{id}` does to a stored record: an empty string or a
+ * `clear_*` flag removes the value, and the Telegram token is kept as a
+ * flag only.
+ */
+function applyAgentUpdate(record: Record<string, unknown>, body: Record<string, unknown>) {
+  const next = { ...record };
+  for (const [key, value] of Object.entries(body)) {
+    if (key === "telegram_token") {
+      next.has_telegram = value !== "";
+    } else if (key.startsWith("clear_")) {
+      delete next[key.slice("clear_".length)];
+    } else if (value === "" && key !== "description") {
+      delete next[key];
+    } else {
+      next[key] = value;
+    }
+  }
+  return next;
 }
 
 function frame(id: number, event: string, data: object) {
@@ -527,28 +743,70 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
     streamsDown = false,
     streamFault,
     sessionsFault,
+    longDm = false,
+    agentOverrides = {},
+    onSettingsPatch,
+    onAgentUpdate,
+    onKeySet,
+    onKeyRemove,
   } = options;
   let liveServed = false;
+  // What the fixture gateway has stored: a save in a dialog changes it, and
+  // the refetch that follows the save reads it back.
+  const stored = settings() as Record<string, unknown>;
+  const agentPatches: Record<string, Record<string, unknown>> = { ...agentOverrides };
+  const storedKeys = new Set(["openrouter"]);
+  const agentRecord = (a: { id: string; name: string; is_default: boolean }) => ({
+    id: a.id,
+    name: a.name,
+    description: "",
+    has_telegram: false,
+    debug_mode: false,
+    is_default: a.is_default,
+    ...agentPatches[a.id],
+  });
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
     const method = request.method();
 
-    if (path === "/settings") return route.fulfill({ json: settings() });
+    if (path === "/settings" && method === "PATCH") {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      const errors = onSettingsPatch?.(body);
+      if (errors && errors.length > 0) {
+        return route.fulfill({ status: 422, json: { errors } });
+      }
+      mergeInto(stored, body);
+      return route.fulfill({ json: { status: "ok" } });
+    }
+    if (path === "/settings") return route.fulfill({ json: stored });
     if (path === "/agents" && method === "GET") {
-      return route.fulfill({
-        json: {
-          agents: settings().agents.map((a) => ({
-            id: a.id,
-            name: a.name,
-            description: "",
-            has_telegram: false,
-            debug_mode: false,
-            is_default: a.is_default,
-          })),
-        },
-      });
+      return route.fulfill({ json: { agents: settings().agents.map((a) => agentRecord(a)) } });
+    }
+    const agentPut = /^\/agents\/([^/]+)$/.exec(path);
+    if (agentPut && method === "PUT") {
+      const id = agentPut[1] ?? "";
+      const body = request.postDataJSON() as Record<string, unknown>;
+      onAgentUpdate?.(id, body);
+      agentPatches[id] = applyAgentUpdate(agentPatches[id] ?? {}, body);
+      const base = settings().agents.find((a) => a.id === id);
+      return base
+        ? route.fulfill({ json: agentRecord(base) })
+        : route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "none" } } });
+    }
+    if (path === "/auth/keys" && method === "PUT") {
+      const body = request.postDataJSON() as { provider: string };
+      onKeySet?.(body);
+      storedKeys.add(body.provider);
+      return route.fulfill({ json: { ok: true, provider: body.provider, key: MASKED_KEY } });
+    }
+    const keyDelete = /^\/auth\/keys\/([^/]+)$/.exec(path);
+    if (keyDelete && method === "DELETE") {
+      const provider = keyDelete[1] ?? "";
+      onKeyRemove?.(provider);
+      storedKeys.delete(provider);
+      return route.fulfill({ json: { ok: true, removed: true, provider } });
     }
     if (path === "/sessions" && method === "GET") {
       if (sessionsFault?.refused) return route.abort("connectionrefused");
@@ -573,10 +831,14 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
         id === CHAT
           ? chatMessages()
           : id === DM
-            ? dmMessages()
+            ? longDm
+              ? longDmMessages()
+              : dmMessages()
             : id === CHAT_OLD
               ? oldChatMessages()
-              : [];
+              : id === HEPH_CHAT
+                ? reportMessages()
+                : [];
       return route.fulfill({ json: { messages: list, last_event_id: null } });
     }
     if (path.endsWith("/tool-calls")) {
@@ -656,9 +918,9 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
         json: {
           keys: ["openai", "anthropic", "openrouter", "gemini", "telegram"].map((provider) => ({
             provider,
-            configured: provider === "openrouter",
-            key: provider === "openrouter" ? "sk-or-...9f2c" : null,
-            source: provider === "openrouter" ? "secrets" : "none",
+            configured: storedKeys.has(provider),
+            key: storedKeys.has(provider) ? MASKED_KEY : null,
+            source: storedKeys.has(provider) ? "secrets" : "none",
           })),
         },
       });

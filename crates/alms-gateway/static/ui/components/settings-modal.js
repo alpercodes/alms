@@ -1,939 +1,705 @@
 import { html, useSignal, useEffect } from '../deps.js';
-import { focusOnMount, dialogKeys } from '../utils/dialog.js';
 import { serverDefaults, refreshServerDefaults } from '../state/settings.js';
 import { patchSettings } from '../api/settings.js';
 import { listKeys, setKey, removeKey } from '../api/auth.js';
 import { agents, activeAgentId, replaceAgents } from '../state/agents.js';
 import { updateAgent, listAgents } from '../api/agents.js';
-import {
-    MODEL_SUGGESTIONS,
-    ModelDisplay,
-    formatProviderLabel,
-} from '../utils/model-display.js';
+import { MODEL_SUGGESTIONS, ModelBadge, providerName } from '../utils/model-display.js';
 import { debugModePatchDelta } from '../utils/debug-mode-patch.js';
+import { buildSettingsPatch, settingsFormFrom, settingsFormWarnings } from '../utils/settings-patch.js';
 import { DEBUG_MODE_HINT, SUMMARY_HINT, providerScopeHint } from './settings-copy.js';
+import { SettingsDialog, SaveBar, focusAfterSave } from './settings/dialog.js';
+import { Group, Field, NumberInput, Switch, Choice, Facts, durationNote } from './settings/fields.js';
 // The four LLM key slots. `VALID_PROVIDERS` in secrets.rs also carries
 // `telegram`, which is a channel bot token and has no place in these rows or
 // in a model-provider picker. Shared with the onboarding key probe so the two
 // cannot drift (PR #163).
 import { LLM_PROVIDERS as PROVIDERS } from '../utils/providers.js';
 
-/** Format large numbers with commas for readability. */
-function fmt(n) {
-    if (n == null) return '--';
-    return Number(n).toLocaleString();
-}
+/**
+ * Sections, in the order an operator needs them. The first two are what a
+ * new install has to get right before a run can succeed; the rest are
+ * tuning, and sit below a rule in the list.
+ *
+ * The labels "API keys" and "Summaries" are also what the gateway's
+ * summary-failure message tells the operator to look for.
+ */
+const SECTIONS = [
+    {
+        id: 'keys',
+        label: 'API keys',
+        lead: 'One key per provider. A key is stored when you save its row, and every run after that uses it, Telegram-triggered runs included.',
+    },
+    {
+        id: 'models',
+        label: 'Models',
+        lead: 'What agents run on unless they set their own in Agent settings.',
+    },
+    {
+        id: 'summaries',
+        label: 'Summaries',
+        lead: `${SUMMARY_HINT} Agents can override both in Agent settings.`,
+        group: true,
+    },
+    {
+        id: 'reasoning',
+        label: 'Reasoning',
+        title: 'Reasoning and caching',
+        lead: `Defaults for each provider. ${providerScopeHint('block')}`,
+    },
+    {
+        id: 'context',
+        label: 'Context',
+        lead: 'How conversation history is fitted into the model\u2019s context window.',
+    },
+    {
+        id: 'tools',
+        label: 'Tools',
+        lead: 'How tools run, for every agent.',
+    },
+    {
+        id: 'sessions',
+        label: 'Sessions',
+        lead: 'Not enforced yet. The server stores these values but nothing reads them, so no session is capped, archived or deleted because of them.',
+    },
+    {
+        id: 'diagnostics',
+        label: 'Diagnostics',
+        lead: 'What the server is running, and what it records.',
+    },
+];
 
-/** Format seconds as a human-readable duration. */
-function fmtDuration(secs) {
-    if (secs == null) return '--';
-    if (secs < 60) return `${secs}s`;
-    if (secs < 3600) return `${Math.floor(secs / 60)}m`;
-    if (secs < 86400) return `${Math.floor(secs / 3600)}h`;
-    return `${Math.floor(secs / 86400)}d`;
-}
+const errorText = (err, fallback) => err.error?.message || err.message || fallback;
 
-/** Collapsible section wrapper. */
-function Section({ title, defaultOpen = false, children }) {
-    const open = useSignal(defaultOpen);
-    return html`
-        <div class="settings-section">
-            <button type="button" class="settings-section-toggle"
-                    aria-expanded=${open.value}
-                    onClick=${(e) => { e.stopPropagation(); open.value = !open.value; }}>
-                <span class="chev settings-section-arrow ${open.value ? 'open' : ''}" aria-hidden="true"></span>
-                <span class="settings-section-title">${title}</span>
-            </button>
-            <div class="settings-section-body ${open.value ? 'open' : ''}"
-                 aria-hidden=${!open.value}>
-                ${children}
-            </div>
-        </div>
-    `;
-}
-
-/** Read-only info row: label + value + optional description. */
-function InfoRow({ label, value, desc }) {
-    return html`
-        <div class="settings-info-row">
-            <div class="settings-info-row-header">
-                <span class="settings-info-row-label">${label}</span>
-                <span class="settings-info-row-value">${value}</span>
-            </div>
-            ${desc && html`<span class="settings-hint">${desc}</span>`}
-        </div>
-    `;
-}
-
-/** Editable row: label + input + optional description. */
-function EditRow({ label, desc, children }) {
-    return html`
-        <div class="settings-info-row">
-            <div class="settings-info-row-header settings-info-row-header--wrap">
-                <span class="settings-info-row-label">${label}</span>
-                ${children}
-            </div>
-            ${desc && html`<span class="settings-hint">${desc}</span>`}
-        </div>
-    `;
-}
-
-function ApiKeysSection() {
-    const keys = useSignal([]);
+/**
+ * API keys: one row per provider, each saved on its own.
+ *
+ * Keys do not wait for the dialog's Save button. A key is a secret that
+ * goes to its own endpoint, and holding it in a form until some later
+ * click would keep it in the page longer than it needs to be.
+ */
+function ApiKeys({ keys, failed, defaultProvider, onChanged }) {
     const editing = useSignal(null);
-    const newKey = useSignal('');
-    const saving = useSignal(false);
-    const error = useSignal('');
+    const removing = useSignal(null);
+    const draft = useSignal('');
+    const busy = useSignal(false);
+    const error = useSignal({ provider: null, text: '' });
 
-    const refresh = async () => {
-        try {
-            const data = await listKeys();
-            keys.value = data.keys || [];
-        } catch (err) {
-            console.error('[auth] list keys failed:', err);
-        }
+    // The control that had focus is gone once a row changes mode; put
+    // focus on the row's main action so the keyboard is not left nowhere.
+    const focusRow = (provider) => {
+        requestAnimationFrame(() => {
+            const btn = document.getElementById(`key-action-${provider}`);
+            if (btn) btn.focus();
+        });
     };
 
-    useEffect(() => { refresh(); }, []);
+    const startEdit = (provider) => {
+        editing.value = provider;
+        removing.value = null;
+        draft.value = '';
+        error.value = { provider: null, text: '' };
+        requestAnimationFrame(() => {
+            const input = document.getElementById(`key-input-${provider}`);
+            if (input) input.focus();
+        });
+    };
+    const stopEdit = (provider) => {
+        editing.value = null;
+        draft.value = '';
+        focusRow(provider);
+    };
 
     const onSave = async (provider) => {
-        if (!newKey.value.trim()) return;
-        saving.value = true;
-        error.value = '';
+        const key = draft.value.trim();
+        if (!key) return;
+        busy.value = true;
+        error.value = { provider: null, text: '' };
         try {
-            await setKey(provider, newKey.value.trim());
-            newKey.value = '';
-            editing.value = null;
-            await refresh();
+            await setKey(provider, key);
+            await onChanged();
+            stopEdit(provider);
         } catch (err) {
-            error.value = err.error?.message || err.message || 'Failed to save key';
+            error.value = { provider, text: errorText(err, 'The key was not saved.') };
         } finally {
-            saving.value = false;
+            busy.value = false;
         }
     };
 
     const onRemove = async (provider) => {
+        busy.value = true;
+        error.value = { provider: null, text: '' };
         try {
             await removeKey(provider);
-            await refresh();
+            await onChanged();
+            removing.value = null;
+            focusRow(provider);
         } catch (err) {
-            error.value = err.error?.message || err.message || 'Failed to remove key';
+            error.value = { provider, text: errorText(err, 'The key was not removed.') };
+        } finally {
+            busy.value = false;
         }
     };
 
     return html`
-        <div class="settings-row">
-            <label class="settings-label">API Keys</label>
+        ${failed && html`
+            <p class="sf-warn sf-warn--block" role="alert">
+                The stored keys could not be read, so the list below may be out of date.
+                <button class="link-btn" type="button" onClick=${onChanged}>Try again</button>
+            </p>
+        `}
+        <ul class="key-list">
             ${PROVIDERS.map(p => {
-                const info = keys.value.find(k => k.provider === p);
-                const configured = info?.configured;
-                const source = info?.source || 'none';
-                const masked = info?.key || '';
-
-                if (editing.value === p) {
-                    return html`
-                        <div class="api-key-row" key=${p}>
-                            <span class="api-key-provider">${p}</span>
-                            <input class="settings-input" type="password"
-                                   autocomplete="off"
-                                   placeholder="Paste API key..."
-                                   value=${newKey.value}
-                                   onInput=${e => { newKey.value = e.target.value; }}
-                                   onKeyDown=${e => { if (e.key === 'Enter') onSave(p); }} />
-                            <div class="api-key-actions">
-                                <button class="api-key-btn save" onClick=${() => onSave(p)}
-                                        disabled=${saving.value}>
-                                    ${saving.value ? '...' : 'Save'}
-                                </button>
-                                <button class="api-key-btn" onClick=${() => { editing.value = null; newKey.value = ''; }}>
-                                    Cancel
-                                </button>
-                            </div>
-                        </div>
-                    `;
-                }
+                const info = keys.find(k => k.provider === p);
+                const configured = !!info?.configured;
+                const stored = configured && info.source === 'secrets';
+                const name = providerName(p);
+                const isDefault = p === defaultProvider;
 
                 return html`
-                    <div class="api-key-row" key=${p}>
-                        <span class="api-key-provider">${p}</span>
-                        <span class="api-key-value ${configured ? 'set' : 'unset'}">
-                            ${configured ? masked : 'not configured'}
-                        </span>
-                        ${configured && source === 'secrets' && html`
-                            <span class="api-key-source">stored</span>
-                        `}
-                        <div class="api-key-actions">
-                            <button class="api-key-btn" onClick=${() => { editing.value = p; newKey.value = ''; }}>
-                                ${configured ? 'Change' : 'Set'}
-                            </button>
-                            ${configured && source === 'secrets' && html`
-                                <button class="api-key-btn remove" onClick=${() => onRemove(p)}>Remove</button>
-                            `}
+                    <li class="key-row" key=${p}>
+                        <div class="key-id">
+                            <span class="key-name">${name}</span>
+                            ${isDefault && html`<span class="tag" title="Agents use this provider unless they set their own">Default provider</span>`}
                         </div>
-                    </div>
+
+                        ${editing.value === p ? html`
+                            <div class="key-edit">
+                                <input class="settings-input" type="password"
+                                       autocomplete="off" spellcheck="false"
+                                       id=${`key-input-${p}`}
+                                       aria-label=${`${name} API key`}
+                                       placeholder="Paste the key"
+                                       value=${draft.value}
+                                       onInput=${e => { draft.value = e.target.value; }}
+                                       onKeyDown=${e => {
+                                           if (e.key === 'Enter') onSave(p);
+                                           // Escape leaves the field, not the dialog.
+                                           if (e.key === 'Escape') { e.stopPropagation(); stopEdit(p); }
+                                       }} />
+                                <button class="btn btn-primary" type="button" onClick=${() => onSave(p)}
+                                        disabled=${busy.value || !draft.value.trim()}>
+                                    ${busy.value ? 'Saving\u2026' : 'Save key'}
+                                </button>
+                                <button class="btn btn-quiet" type="button" onClick=${() => stopEdit(p)}>Cancel</button>
+                            </div>
+                        ` : removing.value === p ? html`
+                            <div class="key-state">
+                                <span class="key-confirm">Remove the stored ${name} key? Runs on ${name} will fail without one.</span>
+                            </div>
+                            <div class="key-actions">
+                                <button class="btn btn-danger" type="button" id=${`key-action-${p}`}
+                                        disabled=${busy.value}
+                                        onClick=${() => onRemove(p)}>Remove key</button>
+                                <button class="btn btn-quiet" type="button"
+                                        onClick=${() => { removing.value = null; focusRow(p); }}>Keep</button>
+                            </div>
+                        ` : html`
+                            <div class="key-state">
+                                <span class="lamp ${configured ? 'lamp--ok' : 'lamp--off'}" aria-hidden="true"></span>
+                                ${configured
+                                    ? html`<span>Stored</span><code class="key-masked">${info.key || ''}</code>`
+                                    : html`<span class="key-none">No key</span>`}
+                            </div>
+                            <div class="key-actions">
+                                <button class="btn btn-quiet" type="button" id=${`key-action-${p}`}
+                                        aria-label=${`${configured ? 'Replace' : 'Add'} ${name} key`}
+                                        onClick=${() => startEdit(p)}>
+                                    ${configured ? 'Replace' : 'Add key'}
+                                </button>
+                                ${stored && html`
+                                    <button class="btn key-remove" type="button"
+                                            aria-label=${`Remove ${name} key`}
+                                            onClick=${() => {
+                                                removing.value = p;
+                                                error.value = { provider: null, text: '' };
+                                                focusRow(p);
+                                            }}>Remove</button>
+                                `}
+                            </div>
+                        `}
+                        ${error.value.provider === p && html`
+                            <p class="sf-warn key-error" role="alert">${error.value.text}</p>
+                        `}
+                    </li>
                 `;
             })}
-            ${error.value && html`<div class="inline-error">${error.value}</div>`}
-        </div>
+        </ul>
     `;
 }
 
+/** `<option>`s for a provider picker, from the server's own list. */
+function providerOptions(defaults, current) {
+    const list = defaults.llm_providers && defaults.llm_providers.length > 0
+        ? defaults.llm_providers
+        : PROVIDERS;
+    // A stored value the list does not know still has to show as itself.
+    const all = current && !list.includes(current) ? [...list, current] : list;
+    return all.map(p => html`<option value=${p} key=${p}>${providerName(p)}</option>`);
+}
+
 /**
- * Settings modal — server-level configuration only.
+ * Settings: the server's configuration.
  *
- * Per-run config overrides were removed in the #941 pivot. The modal
- * mutates server defaults via `PATCH /settings`; per-tenant overrides
- * (model / provider / posture / reasoning budgets) live on the agent
- * record and are edited from the Agents panel.
+ * API keys are saved row by row. Everything else is one form: fields are
+ * compared with what the server reports, the differences are counted in
+ * the footer and marked where they are, and Save sends only those in one
+ * `PATCH /settings`. The exception is Debug mode in Diagnostics, which
+ * belongs to the selected agent and goes to `PUT /agents/{id}`.
+ *
+ * `section` names the section showing when the dialog opens.
+ *
+ * Values an agent can override (model, provider, posture, reasoning
+ * budgets, the summary pair) are the defaults here and are overridden in
+ * Agent settings.
  */
-export function SettingsModal({ open, onClose }) {
-    const saved = useSignal(false);
-
-    // Server-level editable signals — Context
-    const ctxStrategy = useSignal('');
-    const ctxMaxInput = useSignal('');
-    // #869: threshold-based compact knobs replace the pre-#869
-    // `recent_window` / `summary_interval` pair. Defaults: 0.80 / 0.40
-    // (Claude Code parity). Stored as float strings for the form.
-    const ctxCompactTrigger = useSignal('');
-    const ctxCompactRetain = useSignal('');
-    const ctxSummaryModel = useSignal('');
-    // #866: dedicated provider for the summary task. '' = inherit agent
-    // provider (pre-#866 behaviour); non-empty re-targets the summary
-    // client at that provider via with_provider_and_secrets.
-    const ctxSummaryProvider = useSignal('');
-
-    // Server-level editable signals — Session
-    const sessMaxMessages = useSignal('');
-    const sessMaxCtxTokens = useSignal('');
-    const sessIdleTimeout = useSignal('');
-    const sessAutoArchive = useSignal(true);
-    const sessArchiveTtl = useSignal('');
-
-    // Server-level editable signals — Tools
-    const toolsShellPolicy = useSignal('');
-    const toolsSandboxRoot = useSignal('');
-    const toolsTimeout = useSignal('');
-    const toolsMaxOutput = useSignal('');
-
-    // Server-default LLM (model + provider) — the top-level `llm.model`
-    // / `llm.provider` knob that agents inherit when they don't carry a
-    // per-agent override. Live-mutable since #1148: the backend commits
-    // the pair, rebuilds the shared LlmClient the run path reads, and
-    // persists to settings.json, so the change lands on the next run
-    // with no daemon restart. No restart banner here any more.
-    const defaultModel = useSignal('');
-    const defaultProvider = useSignal('');
-
-    // Server-level editable signals — LLM provider-family (#809 / #804 Slice A).
-    // Numeric strings are the form representation; an empty string means
-    // "don't include this field in the PATCH body" (= leave server alone).
-    // Each field is sent on Apply only if it differs from the current
-    // server-reported value, mirroring the existing context/session/tools
-    // diff-on-Apply pattern.
-    const llmAnthropicThinking = useSignal('');
-    const llmAnthropicCache = useSignal(true);
-    const llmAnthropicCacheTouched = useSignal(false);
-    const llmOpenaiEffort = useSignal('');
-    const llmGeminiThinking = useSignal('');
-    const llmGeminiCache = useSignal(true);
-    const llmGeminiCacheTouched = useSignal(false);
-    const llmGeminiCacheTtl = useSignal('');
-
-    // Debug section (#1003) — per-agent context-window inspection
-    // toggle. Settings modal is server-level otherwise, but Debug is
-    // intentionally per-agent: it controls what the runtime emits
-    // for a specific agent's turns, and operators want a single
-    // discoverable place to flip it for the agent they're chatting
-    // with. The toggle writes through to the active agent's record
-    // via PUT /agents/{id}; the AgentEditModal exposes the same
-    // field per-agent for fleets where multiple agents need
-    // independent settings.
-    //
-    // Initialised from the active agent's stored value when the
-    // modal opens; only PATCHed on Apply (not on every keystroke)
-    // for parity with the rest of the modal. The `touched` flag
-    // suppresses no-op PATCHes — a user opening the modal without
-    // toggling shouldn't trigger a network round-trip.
+export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
+    const section = useSignal(opensOn);
+    const form = useSignal(settingsFormFrom({}));
     const debugMode = useSignal(false);
-    const debugModeTouched = useSignal(false);
 
-    // Feedback for server settings save
-    const serverSaving = useSignal(false);
-    const serverError = useSignal('');
+    const keys = useSignal([]);
+    const keysFailed = useSignal(false);
+
+    const saving = useSignal(false);
+    const saved = useSignal('');
+    const error = useSignal(null);
+
+    const refreshKeys = async () => {
+        try {
+            const data = await listKeys();
+            keys.value = data.keys || [];
+            keysFailed.value = false;
+        } catch (err) {
+            console.error('[auth] list keys failed:', err);
+            keysFailed.value = true;
+        }
+    };
+
+    const storedDebugMode = () => {
+        const active = agents.value.find(a => a.id === activeAgentId.value);
+        return !!(active && active.debug_mode);
+    };
+
+    /** Fill the form from what the server reports now. */
+    const reset = () => {
+        form.value = settingsFormFrom(serverDefaults.value);
+        debugMode.value = storedDebugMode();
+    };
 
     useEffect(() => {
-        if (open) {
-            const d = serverDefaults.value;
-            const ctx = d.context || {};
-            const sess = d.session || {};
-            const tools = d.tools || {};
-            const llm = d.llm || {};
-            const llmAnth = llm.anthropic || {};
-            const llmOpen = llm.openai || {};
-            const llmGem = llm.gemini || {};
-
-            // Populate server-level fields
-            ctxStrategy.value = ctx.strategy || 'truncate';
-            ctxMaxInput.value = ctx.max_input_tokens != null ? String(ctx.max_input_tokens) : '';
-            // #869: threshold-based compact knobs.
-            ctxCompactTrigger.value = ctx.compact_trigger_pct != null
-                ? String(ctx.compact_trigger_pct) : '';
-            ctxCompactRetain.value = ctx.compact_retain_pct != null
-                ? String(ctx.compact_retain_pct) : '';
-            ctxSummaryModel.value = ctx.summary_model || '';
-            ctxSummaryProvider.value = ctx.summary_provider || '';
-
-            sessMaxMessages.value = sess.max_messages != null ? String(sess.max_messages) : '';
-            sessMaxCtxTokens.value = sess.max_context_tokens != null ? String(sess.max_context_tokens) : '';
-            sessIdleTimeout.value = sess.idle_timeout_secs != null ? String(sess.idle_timeout_secs) : '';
-            sessAutoArchive.value = sess.auto_archive != null ? sess.auto_archive : true;
-            sessArchiveTtl.value = sess.archive_ttl_secs != null ? String(sess.archive_ttl_secs) : '';
-
-            toolsShellPolicy.value = tools.shell_policy || 'sandboxed';
-            toolsSandboxRoot.value = tools.sandbox_root || '.';
-            toolsTimeout.value = tools.timeout_secs != null ? String(tools.timeout_secs) : '';
-            toolsMaxOutput.value = tools.max_output_bytes != null ? String(tools.max_output_bytes) : '';
-
-            // Server-default model / provider — populated from top-level
-            // GET /settings response (the `provider` and `model` keys).
-            defaultModel.value = d.model || '';
-            defaultProvider.value = d.provider || '';
-
-            // LLM provider-family populate. The wire shape always emits
-            // every key (with `null` for openai.reasoning_effort when
-            // unset), so we initialise from whatever the server reports
-            // and only PATCH fields the user actively changes.
-            llmAnthropicThinking.value = llmAnth.thinking_budget_tokens != null
-                ? String(llmAnth.thinking_budget_tokens) : '';
-            llmAnthropicCache.value = llmAnth.prompt_cache_enabled != null
-                ? !!llmAnth.prompt_cache_enabled : true;
-            llmAnthropicCacheTouched.value = false;
-            // OpenAI reasoning_effort: '' represents "no override" / "cleared"
-            // (server returns `null` here). When the user picks an empty
-            // option, we send `""` on the wire to clear an existing override.
-            llmOpenaiEffort.value = llmOpen.reasoning_effort || '';
-            llmGeminiThinking.value = llmGem.thinking_budget != null
-                ? String(llmGem.thinking_budget) : '';
-            llmGeminiCache.value = llmGem.cache_enabled != null
-                ? !!llmGem.cache_enabled : true;
-            llmGeminiCacheTouched.value = false;
-            llmGeminiCacheTtl.value = llmGem.cache_ttl_seconds != null
-                ? String(llmGem.cache_ttl_seconds) : '';
-
-            // Debug section (#1003) — populate from the active agent's
-            // stored `debug_mode`. `agents.value.find(...)` returns
-            // `undefined` when the active agent hasn't been resolved
-            // yet (e.g. first paint before /agents has returned);
-            // coercion through `!!` lands on `false` in that case so
-            // the toggle starts in the "disabled" position rather
-            // than indeterminate.
-            const active = agents.value.find(a => a.id === activeAgentId.value);
-            debugMode.value = !!(active && active.debug_mode);
-            debugModeTouched.value = false;
-
-            saved.value = false;
-            serverError.value = '';
-        }
+        if (!open) return;
+        section.value = SECTIONS.some(s => s.id === opensOn) ? opensOn : 'keys';
+        saved.value = '';
+        error.value = null;
+        reset();
+        refreshKeys();
     }, [open]);
 
     if (!open) return null;
 
     const defaults = serverDefaults.value;
-    const ctx = defaults.context || {};
-    const sess = defaults.session || {};
-    const log = defaults.logging || {};
     const tools = defaults.tools || {};
+    const log = defaults.logging || {};
     const llm = defaults.llm || {};
-    const llmAnth = llm.anthropic || {};
-    const llmOpen = llm.openai || {};
-    const llmGem = llm.gemini || {};
+    const f = form.value;
+    const set = (key) => (value) => {
+        form.value = { ...form.value, [key]: value };
+        saved.value = '';
+    };
+
+    const patch = buildSettingsPatch(f, defaults);
+    const warnings = settingsFormWarnings(f);
+    const activeAgent = agents.value.find(a => a.id === activeAgentId.value);
+    const debugDelta = activeAgent ? debugModePatchDelta(activeAgent.debug_mode, debugMode.value) : {};
+    const debugChanged = Object.keys(debugDelta).length > 0;
+
+    const changed = (key) => patch.changed.includes(key);
+    const count = patch.changed.length + (debugChanged ? 1 : 0);
+    const unsaved = debugChanged && !patch.sections.includes('diagnostics')
+        ? [...patch.sections, 'diagnostics']
+        : patch.sections;
 
     /**
-     * Apply handler — diffs each server-level section against the cached
-     * `serverDefaults` and PATCHes only the changed fields. Per-run
-     * overrides were removed in the #941 pivot, so this Apply path no
-     * longer touches localStorage.
+     * Send what changed. The server settings go in one PATCH holding only
+     * the fields that differ; Debug mode, being the agent's, goes
+     * separately. The dialog stays open either way: on success the footer
+     * says so, on failure the form keeps what was typed.
      */
-    const onApply = async () => {
-        serverSaving.value = true;
-        serverError.value = '';
-        saved.value = false;
+    const onSave = async () => {
+        saving.value = true;
+        saved.value = '';
+        const problems = [];
 
-        // Build server settings patch — only include fields that changed from server defaults
-        const body = {};
-
-        const ctxPatch = {};
-        if (ctxStrategy.value && ctxStrategy.value !== (ctx.strategy || '')) {
-            ctxPatch.strategy = ctxStrategy.value;
-        }
-        const newMaxInput = parseInt(ctxMaxInput.value, 10);
-        if (!isNaN(newMaxInput) && newMaxInput !== ctx.max_input_tokens) {
-            ctxPatch.max_input_tokens = newMaxInput;
-        }
-        // #869: threshold-based compact knobs replace the legacy
-        // recent_window / summary_interval pair. The PATCH layer rejects
-        // the old fields with `400 CONTEXT_LEGACY_FIELD_DEPRECATED` so a
-        // cached UI bundle that still sent them would fail loudly — this
-        // bundle ships the new fields atomically.
-        const newTrigger = parseFloat(ctxCompactTrigger.value);
-        if (!isNaN(newTrigger) && newTrigger !== ctx.compact_trigger_pct) {
-            ctxPatch.compact_trigger_pct = newTrigger;
-        }
-        const newRetain = parseFloat(ctxCompactRetain.value);
-        if (!isNaN(newRetain) && newRetain !== ctx.compact_retain_pct) {
-            ctxPatch.compact_retain_pct = newRetain;
-        }
-        if (ctxSummaryModel.value !== (ctx.summary_model || '')) {
-            ctxPatch.summary_model = ctxSummaryModel.value;
-        }
-        // #866: only PATCH summary_provider when the user actually changed
-        // it. Empty string clears back to "inherit agent provider".
-        if (ctxSummaryProvider.value !== (ctx.summary_provider || '')) {
-            ctxPatch.summary_provider = ctxSummaryProvider.value;
-        }
-        if (Object.keys(ctxPatch).length > 0) body.context = ctxPatch;
-
-        const sessPatch = {};
-        const newMaxMsg = parseInt(sessMaxMessages.value, 10);
-        if (!isNaN(newMaxMsg) && newMaxMsg !== sess.max_messages) {
-            sessPatch.max_messages = newMaxMsg;
-        }
-        const newMaxCtx = parseInt(sessMaxCtxTokens.value, 10);
-        if (!isNaN(newMaxCtx) && newMaxCtx !== sess.max_context_tokens) {
-            sessPatch.max_context_tokens = newMaxCtx;
-        }
-        const newIdle = parseInt(sessIdleTimeout.value, 10);
-        if (!isNaN(newIdle) && newIdle !== sess.idle_timeout_secs) {
-            sessPatch.idle_timeout_secs = newIdle;
-        }
-        if (sessAutoArchive.value !== sess.auto_archive) {
-            sessPatch.auto_archive = sessAutoArchive.value;
-        }
-        const newTtl = parseInt(sessArchiveTtl.value, 10);
-        if (!isNaN(newTtl) && newTtl !== sess.archive_ttl_secs) {
-            sessPatch.archive_ttl_secs = newTtl;
-        }
-        if (Object.keys(sessPatch).length > 0) body.session = sessPatch;
-
-        const toolsPatch = {};
-        if (toolsShellPolicy.value && toolsShellPolicy.value !== (tools.shell_policy || '')) {
-            toolsPatch.shell_policy = toolsShellPolicy.value;
-        }
-        if (toolsSandboxRoot.value !== (tools.sandbox_root || '')) {
-            toolsPatch.sandbox_root = toolsSandboxRoot.value;
-        }
-        const newTimeout = parseInt(toolsTimeout.value, 10);
-        if (!isNaN(newTimeout) && newTimeout !== tools.timeout_secs) {
-            toolsPatch.timeout_secs = newTimeout;
-        }
-        const newMaxOut = parseInt(toolsMaxOutput.value, 10);
-        if (!isNaN(newMaxOut) && newMaxOut !== tools.max_output_bytes) {
-            toolsPatch.max_output_bytes = newMaxOut;
-        }
-        if (Object.keys(toolsPatch).length > 0) body.tools = toolsPatch;
-
-        // LLM provider-family (#809 / #804 Slice A). Each provider sub-block
-        // is built independently and only attached if it has at least one
-        // changed field. Numeric "cleared" inputs (empty string) are treated
-        // as "leave server alone" — the field is omitted from the PATCH.
-        // Booleans are only sent when the user actively toggled them, since
-        // there's no `null` sentinel for booleans on this surface.
-        const llmPatch = {};
-
-        const anthPatch = {};
-        const newAnthThink = parseInt(llmAnthropicThinking.value, 10);
-        // Allow `0` (= explicit disable) — it differs from `''` (cleared form
-        // input = leave alone).
-        if (llmAnthropicThinking.value !== '' && !isNaN(newAnthThink)
-            && newAnthThink !== llmAnth.thinking_budget_tokens) {
-            anthPatch.thinking_budget_tokens = newAnthThink;
-        }
-        if (llmAnthropicCacheTouched.value
-            && llmAnthropicCache.value !== !!llmAnth.prompt_cache_enabled) {
-            anthPatch.prompt_cache_enabled = llmAnthropicCache.value;
-        }
-        if (Object.keys(anthPatch).length > 0) llmPatch.anthropic = anthPatch;
-
-        const openPatch = {};
-        // OpenAI reasoning_effort uses `""` as the explicit-clear sentinel.
-        // The form's empty option corresponds to "(unset)" -> send `""`
-        // to clear an existing PATCH'd value back to null. If the form
-        // value matches the server value (both empty, or both equal
-        // strings), we don't send the field.
-        const currentEffort = llmOpen.reasoning_effort || '';
-        if (llmOpenaiEffort.value !== currentEffort) {
-            openPatch.reasoning_effort = llmOpenaiEffort.value;
-        }
-        if (Object.keys(openPatch).length > 0) llmPatch.openai = openPatch;
-
-        const gemPatch = {};
-        const newGemThink = parseInt(llmGeminiThinking.value, 10);
-        if (llmGeminiThinking.value !== '' && !isNaN(newGemThink)
-            && newGemThink !== llmGem.thinking_budget) {
-            gemPatch.thinking_budget = newGemThink;
-        }
-        if (llmGeminiCacheTouched.value
-            && llmGeminiCache.value !== !!llmGem.cache_enabled) {
-            gemPatch.cache_enabled = llmGeminiCache.value;
-        }
-        const newGemTtl = parseInt(llmGeminiCacheTtl.value, 10);
-        // Pass `0` through to the backend so a 422 surfaces if the operator
-        // typed it intentionally — backend is the source-of-truth on
-        // validation; we no longer silently swallow it client-side.
-        if (llmGeminiCacheTtl.value !== '' && !isNaN(newGemTtl)
-            && newGemTtl !== llmGem.cache_ttl_seconds) {
-            gemPatch.cache_ttl_seconds = newGemTtl;
-        }
-        if (Object.keys(gemPatch).length > 0) llmPatch.gemini = gemPatch;
-
-        if (Object.keys(llmPatch).length > 0) body.llm = llmPatch;
-
-        // Server-default LLM model / provider. Top-level keys, not nested
-        // under `llm` — the wire shape mirrors the matching keys in
-        // `alms.toml`'s `[llm]` section and the existing top-level
-        // `model` / `provider` fields in GET /settings. Empty-string
-        // values are rejected by the backend (there is no clear
-        // sentinel — "no server default" is not a runnable state), so we
-        // omit the field when the form value is empty rather than
-        // sending `""`.
-        // Trimmed, as the server trims them (#126): a blank entry is then a
-        // no-op rather than a 422 the form cannot act on.
-        const model = defaultModel.value.trim();
-        const provider = defaultProvider.value.trim();
-        if (model && model !== (defaults.model || '')) {
-            body.model = model;
-        }
-        if (provider && provider !== (defaults.provider || '')) {
-            body.provider = provider;
-        }
-
-        // PATCH server settings if anything changed.
-        if (Object.keys(body).length > 0) {
+        if (patch.changed.length > 0) {
             try {
-                // #1148: every mutable section — including the
-                // server-default model / provider — takes effect on the
-                // next run, so the response is a plain `{status: "ok"}`
-                // and there is no restart flag to surface.
-                await patchSettings(body);
+                await patchSettings(patch.body);
                 await refreshServerDefaults();
             } catch (err) {
-                // 422 responses have { errors: ["...", "..."] } spread onto the thrown object
-                const msgs = Array.isArray(err.errors) ? err.errors.join('; ') : null;
-                serverError.value = msgs || err.message || 'Failed to save server settings';
+                // A 422 carries { errors: [...] }, one line per rejected field.
+                if (Array.isArray(err.errors) && err.errors.length > 0) problems.push(...err.errors);
+                else problems.push(err.message || 'The server settings were not saved.');
             }
         }
 
-        // Debug section (#1003). Per-agent — runs through the
-        // `PUT /agents/{id}` endpoint instead of `PATCH /settings`.
-        // Only fires when the user actually toggled the switch
-        // (`debugModeTouched`) AND the diff helper says the value
-        // changed, so opening + closing the modal without touching
-        // Debug never PATCHes the agent. The same helper is used by
-        // the AgentEditModal — both surfaces share the wire shape.
-        if (debugModeTouched.value && activeAgentId.value) {
-            const active = agents.value.find(a => a.id === activeAgentId.value);
-            const stored = active && active.debug_mode;
-            const delta = debugModePatchDelta(stored, debugMode.value);
-            if (Object.keys(delta).length > 0) {
-                try {
-                    await updateAgent(activeAgentId.value, delta);
-                    // Refresh the agents list so the new value is
-                    // visible in the AgentEditModal too without a
-                    // page reload.
-                    const data = await listAgents();
-                    if (data && Array.isArray(data.agents)) {
-                        replaceAgents(data.agents);
-                    }
-                } catch (err) {
-                    serverError.value = err.error?.message
-                        || err.message
-                        || 'Failed to save debug mode';
-                }
+        if (debugChanged) {
+            try {
+                await updateAgent(activeAgent.id, debugDelta);
+                // So Agent settings shows the new value without a reload.
+                const data = await listAgents();
+                if (data && Array.isArray(data.agents)) replaceAgents(data.agents);
+            } catch (err) {
+                problems.push(errorText(err, 'Debug mode was not saved.'));
             }
         }
 
-        // Show success feedback only when no save path set an error.
-        // Pre-#1015 this flipped to `Saved!` unconditionally even when
-        // `patchSettings` rejected — fine in practice because the close
-        // timer below was gated on `!serverError.value`, so the modal
-        // stayed open with the error visible. With #1015's per-agent
-        // Debug PATCH bolted onto the same handler, an `updateAgent`
-        // failure now also reaches this line, and Codex flagged the
-        // "Saved! beneath a red error" pairing as misleading. Gating on
-        // `!serverError.value` covers both paths with one edit.
-        if (!serverError.value) {
-            saved.value = true;
+        saving.value = false;
+        if (problems.length > 0) {
+            error.value = problems;
+            return;
         }
-        serverSaving.value = false;
-
-        // Close after brief feedback, unless there was a server error.
-        if (!serverError.value) {
-            setTimeout(() => onClose(), 600);
-        }
+        error.value = null;
+        // No reset: the form already holds what was sent, and the refetch
+        // above made that the stored value, so nothing differs any more.
+        saved.value = 'Saved. Applies from the next run.';
+        focusAfterSave('settings');
     };
 
-    const onOverlayClick = (e) => {
-        if (e.target === e.currentTarget) onClose();
-    };
-
+    // A provider chosen here with no key stored is a run that will fail.
+    // Only said when the key list loaded and the provider is one of its slots.
+    const lacksKey = (provider) => !keysFailed.value
+        && keys.value.length > 0
+        && PROVIDERS.includes(provider)
+        && !keys.value.find(k => k.provider === provider)?.configured;
+    const noKeyWarning = (provider, what) => html`
+        No ${providerName(provider)} key is stored, so ${what} will fail.
+        ${' '}<button class="link-btn" type="button" onClick=${() => { section.value = 'keys'; }}>Add a key</button>
+    `;
     const enabledTools = tools.enabled || defaults.enabled_tools || [];
+    const strategies = [
+        { value: 'truncate', label: 'Truncate', desc: 'Drop the oldest messages to fit the budget.' },
+        { value: 'compact', label: 'Compact', desc: 'Summarise older history and keep recent messages word for word.' },
+    ];
+    if (!strategies.some(s => s.value === f.strategy)) {
+        strategies.push({ value: f.strategy, label: f.strategy, desc: 'The current value, set outside this dialog.' });
+    }
+    const policies = [
+        { value: 'sandboxed', label: 'Sandboxed', desc: 'Keeps the shell in the project root and, on Linux, under Landlock.' },
+        { value: 'unrestricted', label: 'Unrestricted', desc: 'Removes both limits, for every agent.' },
+    ];
+    if (!policies.some(p => p.value === f.shellPolicy)) {
+        policies.push({ value: f.shellPolicy, label: f.shellPolicy, desc: 'The current value, set outside this dialog.' });
+    }
 
-    return html`
-        <div class="settings-overlay open" onClick=${onOverlayClick} onKeyDown=${dialogKeys(onClose)}>
-            <div class="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"
-                 tabindex="-1" ref=${focusOnMount}>
-                <h2 id="settings-title">Settings</h2>
-                <!-- Propagation caveats stated once here rather than repeated
-                     per section: a server default that runs read takes effect on
-                     the next run, except a Telegram-triggered one, which reads the
-                     Gateway's alms.toml + env config and never this modal's values,
-                     even after a restart. API keys are the exception: every run
-                     re-resolves its key from the shared secrets store, so a key set,
-                     changed or removed here takes effect on the next run on every
-                     path, Telegram included (docs/api.md § 10.2). -->
-                <p class="settings-subtitle">
-                    Applies from the next run. Telegram-triggered runs pick up a new, changed or removed API key but none of the server defaults, not even after a restart: they use alms.toml and the environment.
-                    Full reference: <code>docs/config.md</code>.
-                </p>
+    const modelSuggestions = html`
+        <datalist id="model-suggestions">
+            ${MODEL_SUGGESTIONS.map(m => html`<option value=${m} key=${m}></option>`)}
+        </datalist>
+    `;
 
-                <!-- Security: API Keys -->
-                <${ApiKeysSection} />
+    const body = {
+        keys: () => html`
+            <${ApiKeys} keys=${keys.value} failed=${keysFailed.value}
+                        defaultProvider=${defaults.provider} onChanged=${refreshKeys} />
+        `,
 
-                <div class="settings-divider"></div>
-
-                <!-- Per-run config overrides were removed in the #941
-                     pivot. Per-agent values (model / provider / posture /
-                     reasoning budgets) live on the agent record and are
-                     edited from the Agents panel; server defaults are
-                     edited below and propagate to the next run via
-                     PATCH /settings. -->
-
-                <!-- Debug (per-agent, #1003) — context-window inspection
-                     toggle for the currently-active agent. PATCHes
-                     /agents/{active}, not /settings. The full per-agent
-                     config surface lives in the Agents panel; this row
-                     is mirrored here as a discoverable shortcut for
-                     the most common Debug-mode flow. -->
-                <${Section} key="debug" title="Debug" defaultOpen=${false}>
-                    <${EditRow} label="Debug mode (active agent)"
-                        desc=${DEBUG_MODE_HINT + ' Applies to the selected agent only — same field as in the Agents panel.'}>
-                        <label class="settings-toggle">
-                            <input type="checkbox"
-                                   checked=${debugMode.value}
-                                   disabled=${!activeAgentId.value}
-                                   onChange=${e => {
-                                       debugMode.value = e.target.checked;
-                                       debugModeTouched.value = true;
-                                   }} />
-                            <span>${debugMode.value ? 'enabled' : 'disabled'}</span>
-                        </label>
-                    <//>
-                <//>
-
-                <!-- Default LLM (server-level, editable, live).
-                     Pre-PR-941 this row was a disabled-display of the per-run
-                     model picker; PR-941 removed that path entirely, which
-                     left no UI surface for the actual server-default model.
-                     The section was restored as a persistence-only knob and
-                     made live in #1148: the backend now rebuilds the shared
-                     LlmClient the run path reads, so the next run picks the
-                     pair up with no daemon restart. Same 600ms Saved! flash
-                     as every other section. -->
-                <${Section} key="defaults" title="Default LLM (model / provider)" defaultOpen=${true}>
-                    <span class="settings-hint settings-section-desc">
-                        Used by agents that don't set their own model or provider in the Agents panel.
-                    </span>
-                    <${EditRow} label="Default LLM model"
-                        desc="Any model id the provider accepts, e.g. claude-sonnet-4-6.">
-                        <input class="settings-input settings-input-sm" type="text"
-                               list="model-suggestions"
-                               placeholder=${defaults.model || 'model id'}
-                               value=${defaultModel.value}
-                               onInput=${e => { defaultModel.value = e.target.value; }} />
-                        <span class="settings-effective">
-                            <${ModelDisplay} value=${defaultModel.value.trim()} defaultValue=${defaults.model} />
-                        </span>
-                    <//>
-                    <${EditRow} label="Default LLM provider"
-                        desc="Needs a working API key — see API Keys above.">
-                        <select class="settings-select settings-input-sm"
-                                value=${defaultProvider.value}
-                                onChange=${e => { defaultProvider.value = e.target.value; }}>
-                            ${(defaults.llm_providers && defaults.llm_providers.length > 0
-                                ? defaults.llm_providers
-                                : PROVIDERS).map(p => {
-                                    const known = formatProviderLabel(p);
-                                    const label = known === 'Custom' ? p : known;
-                                    return html`<option value=${p} key=${p}>${label}</option>`;
-                                })}
-                        </select>
-                    <//>
-                    <datalist id="model-suggestions">
-                        ${MODEL_SUGGESTIONS.map(m => html`<option value=${m} key=${m}></option>`)}
-                    </datalist>
-                <//>
-
-                <!-- Context (server-level, editable) -->
-                <${Section} key="ctx" title="Context" defaultOpen=${false}>
-                    <span class="settings-hint settings-section-desc">
-                        How conversation history is fitted into the model's context window.
-                    </span>
-                    <!-- No hint on Strategy: the two option labels below already
-                         say what each strategy does, and a hint here only restated
-                         them a third time. -->
-                    <${EditRow} label="Strategy">
-                        <select class="settings-select settings-input-sm"
-                                value=${ctxStrategy.value}
-                                onChange=${e => { ctxStrategy.value = e.target.value; }}>
-                            <option value="truncate">truncate — drop oldest messages to fit budget</option>
-                            <option value="compact">compact — summarise old + keep recent verbatim</option>
-                        </select>
-                    <//>
-                    <${EditRow} label="Max input tokens"
-                        desc="Token budget per request. Set it to your model's context window.">
-                        <input class="settings-input settings-input-sm" type="number" min="1" step="1000"
-                               value=${ctxMaxInput.value}
-                               onInput=${e => { ctxMaxInput.value = e.target.value; }} />
-                    <//>
-                    ${ctxStrategy.value === 'compact' ? html`
-                    <${EditRow} label="Compact trigger %"
-                        desc="Compact once history fills this share of the budget. 0.50–0.95.">
-                        <input class="settings-input settings-input-sm" type="number"
-                               min="0.50" max="0.95" step="0.05"
-                               value=${ctxCompactTrigger.value}
-                               onInput=${e => { ctxCompactTrigger.value = e.target.value; }} />
-                    <//>
-                    <${EditRow} label="Compact retain %"
-                        desc="Recent history kept verbatim afterwards. 0.20–0.60, and at least 0.10 below the trigger.">
-                        <input class="settings-input settings-input-sm" type="number"
-                               min="0.20" max="0.60" step="0.05"
-                               value=${ctxCompactRetain.value}
-                               onInput=${e => { ctxCompactRetain.value = e.target.value; }} />
-                    <//>
-                    ` : null}
-                <//>
-
-                <!-- Summary (server-level, editable) — controls BOTH the
-                     in-loop compact-strategy compaction AND the post-run
-                     episodic memory generation. Lifted out of the Context
-                     section to make the dual-path scope obvious. -->
-                <${Section} key="summary" title="Summary" defaultOpen=${false}>
-                    <span class="settings-hint settings-section-desc">
-                        ${SUMMARY_HINT} Agents can override both in the Agents panel.
-                    </span>
-                    <${EditRow} label="Summary model">
-                        <input class="settings-input settings-input-sm" type="text"
-                               placeholder="use the agent's own LLM"
-                               list="model-suggestions"
-                               value=${ctxSummaryModel.value}
-                               onInput=${e => { ctxSummaryModel.value = e.target.value; }} />
-                        <span class="settings-effective">
-                            <${ModelDisplay} value=${ctxSummaryModel.value.trim()} defaultValue=${defaults.model} />
-                        </span>
-                    <//>
-                    <${EditRow} label="Summary provider">
-                        <select class="settings-select settings-input-sm"
-                                value=${ctxSummaryProvider.value}
-                                onChange=${e => { ctxSummaryProvider.value = e.target.value; }}>
-                            <option value="">Unset (use the agent's own LLM)</option>
-                            ${(defaults.llm_providers && defaults.llm_providers.length > 0
-                                ? defaults.llm_providers
-                                : PROVIDERS).map(p => {
-                                    const known = formatProviderLabel(p);
-                                    // formatProviderLabel returns "Custom" for unknown
-                                    // names — fall back to the raw key so users can
-                                    // tell custom providers apart in the dropdown.
-                                    const label = known === 'Custom' ? p : known;
-                                    return html`<option value=${p} key=${p}>${label}</option>`;
-                                })}
-                        </select>
-                    <//>
-                <//>
-
-                <!-- Session (server-level, editable) -->
-                <${Section} key="sess" title="Session" defaultOpen=${false}>
-                    <span class="settings-hint settings-section-desc">
-                        Not enforced yet: nothing reads these values, so no session is capped, archived or deleted because of them.
-                    </span>
-                    <${EditRow} label="Max messages">
-                        <input class="settings-input settings-input-sm" type="number" min="1"
-                               value=${sessMaxMessages.value}
-                               onInput=${e => { sessMaxMessages.value = e.target.value; }} />
-                    <//>
-                    <${EditRow} label="Max context tokens"
-                        desc="Must be at least the Context max input tokens above.">
-                        <input class="settings-input settings-input-sm" type="number" min="1" step="1000"
-                               value=${sessMaxCtxTokens.value}
-                               onInput=${e => { sessMaxCtxTokens.value = e.target.value; }} />
-                    <//>
-                    <${EditRow} label="Idle timeout (seconds)">
-                        <input class="settings-input settings-input-sm" type="number" min="0"
-                               value=${sessIdleTimeout.value}
-                               onInput=${e => { sessIdleTimeout.value = e.target.value; }} />
-                    <//>
-                    <${EditRow} label="Auto archive">
-                        <label class="settings-toggle">
-                            <input type="checkbox"
-                                   checked=${sessAutoArchive.value}
-                                   onChange=${e => { sessAutoArchive.value = e.target.checked; }} />
-                            <span>${sessAutoArchive.value ? 'enabled' : 'disabled'}</span>
-                        </label>
-                    <//>
-                    <${EditRow} label="Archive TTL (seconds)">
-                        <input class="settings-input settings-input-sm" type="number" min="0"
-                               value=${sessArchiveTtl.value}
-                               onInput=${e => { sessArchiveTtl.value = e.target.value; }} />
-                    <//>
-                <//>
-
-                <!-- Tools (server-level, editable) -->
-                <${Section} key="tools" title="Tools" defaultOpen=${false}>
-                    <${EditRow} label="Shell policy"
-                        desc="sandboxed keeps the shell in the project root and, on Linux, under Landlock; unrestricted removes both, for every agent.">
-                        <select class="settings-select settings-input-sm"
-                                value=${toolsShellPolicy.value}
-                                onChange=${e => { toolsShellPolicy.value = e.target.value; }}>
-                            <option value="sandboxed">sandboxed</option>
-                            <option value="unrestricted">unrestricted</option>
-                        </select>
-                    <//>
-                    <${EditRow} label="Sandbox root"
-                        desc="Gateway runs are rooted at the project root, not here. A path that doesn't exist makes runs fail.">
-                        <input class="settings-input settings-input-sm" type="text"
-                               value=${toolsSandboxRoot.value}
-                               onInput=${e => { toolsSandboxRoot.value = e.target.value; }} />
-                    <//>
-                    <!-- #112: this knob is validated and PATCHable but no tool
-                         execution path reads it. Silence here would hide that a
-                         value the operator sets does nothing. What *does* bound
-                         each tool varies per tool and is documented in config.md;
-                         this row only needs to say the knob is inert. -->
-                    <${EditRow} label="Tool timeout (seconds)"
-                        desc="Not enforced yet — setting it has no effect.">
-                        <input class="settings-input settings-input-sm" type="number" min="1"
-                               value=${toolsTimeout.value}
-                               onInput=${e => { toolsTimeout.value = e.target.value; }} />
-                    <//>
-                    <${EditRow} label="Max output (bytes)"
-                        desc="Not enforced yet — setting it has no effect.">
-                        <input class="settings-input settings-input-sm" type="number" min="1"
-                               value=${toolsMaxOutput.value}
-                               onInput=${e => { toolsMaxOutput.value = e.target.value; }} />
-                    <//>
-                    <${InfoRow} label="Enabled tools" value=${`${enabledTools.length} tools`}
-                        desc=${enabledTools.join(', ')} />
-                <//>
-
-                <!-- LLM Providers (server-level, editable) — #809 / #804 Slice A -->
-                <${Section} key="llm" title="LLM Providers" defaultOpen=${false}>
-                    <span class="settings-hint settings-section-desc">
-                        Reasoning and caching defaults. ${providerScopeHint('block')}
-                    </span>
-
-                    <h4 class="settings-llm-subhead">Anthropic</h4>
-                    <${EditRow} label="Thinking budget tokens"
-                        desc="Extended-thinking budget. 0 turns it off; blank keeps the current value.">
-                        <input class="settings-input settings-input-sm" type="number" min="0" step="1024"
-                               placeholder=${llmAnth.thinking_budget_tokens != null ? String(llmAnth.thinking_budget_tokens) : 'unset'}
-                               value=${llmAnthropicThinking.value}
-                               onInput=${e => { llmAnthropicThinking.value = e.target.value; }} />
-                    <//>
-                    <${EditRow} label="Prompt cache enabled"
-                        desc="Caches the stable request prefix for 5 minutes.">
-                        <label class="settings-toggle">
-                            <input type="checkbox"
-                                   checked=${llmAnthropicCache.value}
-                                   onChange=${e => {
-                                       llmAnthropicCache.value = e.target.checked;
-                                       llmAnthropicCacheTouched.value = true;
-                                   }} />
-                            <span>${llmAnthropicCache.value ? 'enabled' : 'disabled'}</span>
-                        </label>
-                    <//>
-
-                    <h4 class="settings-llm-subhead">OpenAI / OpenRouter</h4>
-                    <${EditRow} label="Reasoning effort"
-                        desc="Reasoning models only (o-series, GPT-5, Grok); dropped on any other model.">
-                        <select class="settings-select settings-input-sm"
-                                value=${llmOpenaiEffort.value}
-                                onChange=${e => { llmOpenaiEffort.value = e.target.value; }}>
-                            <option value="">Unset (no override)</option>
-                            <option value="minimal">minimal</option>
-                            <option value="low">low</option>
-                            <option value="medium">medium</option>
-                            <option value="high">high</option>
-                        </select>
-                    <//>
-
-                    <h4 class="settings-llm-subhead">Gemini</h4>
-                    <${EditRow} label="Thinking budget"
-                        desc="Extended-thinking budget. 0 turns it off; blank keeps the current value.">
-                        <input class="settings-input settings-input-sm" type="number" min="0" step="1024"
-                               placeholder=${llmGem.thinking_budget != null ? String(llmGem.thinking_budget) : 'unset'}
-                               value=${llmGeminiThinking.value}
-                               onInput=${e => { llmGeminiThinking.value = e.target.value; }} />
-                    <//>
-                    <${EditRow} label="Cache enabled"
-                        desc="Gemini context caching. Needs a 32k-token prefix; below that Gemini ignores it.">
-                        <label class="settings-toggle">
-                            <input type="checkbox"
-                                   checked=${llmGeminiCache.value}
-                                   onChange=${e => {
-                                       llmGeminiCache.value = e.target.checked;
-                                       llmGeminiCacheTouched.value = true;
-                                   }} />
-                            <span>${llmGeminiCache.value ? 'enabled' : 'disabled'}</span>
-                        </label>
-                    <//>
-                    <${EditRow} label="Cache TTL (seconds)"
-                        desc="Must be greater than 0.">
-                        <input class="settings-input settings-input-sm" type="number" min="1" step="60"
-                               placeholder=${llmGem.cache_ttl_seconds != null ? String(llmGem.cache_ttl_seconds) : '300'}
-                               value=${llmGeminiCacheTtl.value}
-                               onInput=${e => { llmGeminiCacheTtl.value = e.target.value; }} />
-                    <//>
-                <//>
-
-                <!-- Logging (server-level, read-only) -->
-                <${Section} key="log" title="Logging" defaultOpen=${false}>
-                    <!-- Read-only rows: label + value is the whole story, so the
-                         per-row descriptions that only restated the label are gone. -->
-                    <span class="settings-hint settings-section-desc">
-                        Read-only — edit <code>alms.toml</code> and restart to change.
-                    </span>
-                    <${InfoRow} label="File logging" value=${log.file_enabled != null ? (log.file_enabled ? 'enabled' : 'disabled') : '--'} />
-                    <${InfoRow} label="File level" value=${log.file_level || '--'} />
-                    <${InfoRow} label="Rotation" value=${log.rotation || '--'} />
-                    <${InfoRow} label="Log directory" value=${log.log_dir || 'default (data/logs/)'} />
-                <//>
-
-                <div class="settings-divider"></div>
-
-                <!-- Server info (compact) -->
-                <div class="settings-row">
-                    <label class="settings-label">Server info</label>
-                    <div class="settings-info">
-                        <div>Version: <span class="settings-info-value">${defaults.version || 'unknown'}</span></div>
-                        <div>Base URL: <span class="settings-info-value">${defaults.base_url || 'unknown'}</span></div>
-                        <div>Stream timeout: <span class="settings-info-value">${defaults.stream_chunk_timeout_secs || 180}s</span></div>
-                    </div>
-                </div>
-
-                ${serverError.value && html`
-                    <div class="settings-error">
-                        Failed to save server settings: ${serverError.value}
-                    </div>
+        models: () => html`
+            <${Field} id="set-provider" label="Provider" changed=${changed('provider')}
+                      warn=${lacksKey(f.provider) && noKeyWarning(f.provider, 'runs on it')}>
+                ${(a) => html`
+                    <select ...${a} class="settings-select" value=${f.provider}
+                            onChange=${e => set('provider')(e.target.value)}>
+                        ${providerOptions(defaults, f.provider)}
+                    </select>
                 `}
+            <//>
+            <${Field} id="set-model" label="Model" changed=${changed('model')}
+                      hint="Any model id the provider accepts, for example claude-sonnet-4-6."
+                      below=${f.model.trim() && html`
+                          <p class="sf-readback"><${ModelBadge} modelId=${f.model.trim()} /></p>
+                      `}>
+                ${(a) => html`
+                    <input ...${a} class="settings-input sf-mono" type="text"
+                           list="model-suggestions" spellcheck="false" autocomplete="off"
+                           placeholder=${defaults.model || 'model id'}
+                           value=${f.model}
+                           onInput=${e => set('model')(e.target.value)} />
+                    ${modelSuggestions}
+                `}
+            <//>
+        `,
 
-                <div class="settings-footer">
-                    <button class="settings-cancel" onClick=${onClose}>Cancel</button>
-                    <button class="settings-save" onClick=${onApply}
-                            disabled=${serverSaving.value}>
-                        ${serverSaving.value ? 'Saving...' : (saved.value ? 'Saved!' : 'Apply')}
-                    </button>
+        // Its own section, not a corner of Context: the pair is used for
+        // compaction summaries and for episodic memory after a run.
+        summaries: () => html`
+            <${Field} id="set-summary-provider" label="Provider"
+                      changed=${changed('summaryProvider')}
+                      warn=${warnings.summaryProvider
+                          || (lacksKey(f.summaryProvider) && noKeyWarning(f.summaryProvider, 'summaries'))}>
+                ${(a) => html`
+                    <select ...${a} class="settings-select" value=${f.summaryProvider}
+                            onChange=${e => set('summaryProvider')(e.target.value)}>
+                        <option value="">Same as the agent</option>
+                        ${providerOptions(defaults, f.summaryProvider)}
+                    </select>
+                `}
+            <//>
+            <${Field} id="set-summary-model" label="Model"
+                      changed=${changed('summaryModel')} warn=${warnings.summaryModel}
+                      below=${f.summaryModel.trim() && html`
+                          <p class="sf-readback"><${ModelBadge} modelId=${f.summaryModel.trim()} /></p>
+                      `}>
+                ${(a) => html`
+                    <input ...${a} class="settings-input sf-mono" type="text"
+                           list="model-suggestions" spellcheck="false" autocomplete="off"
+                           placeholder="Same as the agent"
+                           value=${f.summaryModel}
+                           onInput=${e => set('summaryModel')(e.target.value)} />
+                    ${modelSuggestions}
+                `}
+            <//>
+        `,
+
+        reasoning: () => html`
+            <${Group} title="Anthropic">
+                <${Field} id="set-anthropic-thinking" label="Thinking budget"
+                          changed=${changed('anthropicThinking')}
+                          hint="Extended-thinking budget. 0 turns it off; blank keeps the current value.">
+                    ${(a) => html`
+                        <${NumberInput} attrs=${a} unit="tokens" min="0" step="1024"
+                            placeholder=${llm.anthropic?.thinking_budget_tokens != null ? String(llm.anthropic.thinking_budget_tokens) : 'unset'}
+                            value=${f.anthropicThinking} onInput=${set('anthropicThinking')} />
+                    `}
+                <//>
+                <${Field} id="set-anthropic-cache" label="Prompt cache"
+                          changed=${changed('anthropicCache')}
+                          hint="Caches the stable request prefix for 5 minutes.">
+                    ${(a) => html`<${Switch} attrs=${a} checked=${f.anthropicCache} onChange=${set('anthropicCache')} />`}
+                <//>
+            <//>
+
+            <${Group} title="OpenAI and OpenRouter">
+                <${Field} id="set-openai-effort" label="Reasoning effort"
+                          changed=${changed('openaiEffort')}
+                          hint="Reasoning models only (o-series, GPT-5, Grok); dropped on any other model.">
+                    ${(a) => html`
+                        <select ...${a} class="settings-select sf-select--short" value=${f.openaiEffort}
+                                onChange=${e => set('openaiEffort')(e.target.value)}>
+                            <option value="">No override</option>
+                            <option value="minimal">Minimal</option>
+                            <option value="low">Low</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                        </select>
+                    `}
+                <//>
+            <//>
+
+            <${Group} title="Gemini">
+                <${Field} id="set-gemini-thinking" label="Thinking budget"
+                          changed=${changed('geminiThinking')}
+                          hint="Extended-thinking budget. 0 turns it off; blank keeps the current value.">
+                    ${(a) => html`
+                        <${NumberInput} attrs=${a} unit="tokens" min="0" step="1024"
+                            placeholder=${llm.gemini?.thinking_budget != null ? String(llm.gemini.thinking_budget) : 'unset'}
+                            value=${f.geminiThinking} onInput=${set('geminiThinking')} />
+                    `}
+                <//>
+                <${Field} id="set-gemini-cache" label="Context cache"
+                          changed=${changed('geminiCache')}
+                          hint="Needs a 32k-token prefix; below that Gemini ignores it.">
+                    ${(a) => html`<${Switch} attrs=${a} checked=${f.geminiCache} onChange=${set('geminiCache')} />`}
+                <//>
+                <${Field} id="set-gemini-ttl" label="Cache lifetime"
+                          changed=${changed('geminiCacheTtl')} warn=${warnings.geminiCacheTtl}
+                          hint="How long Gemini keeps a cached prefix. Must be greater than 0.">
+                    ${(a) => html`
+                        <${NumberInput} attrs=${a} unit="seconds" note=${durationNote(f.geminiCacheTtl)}
+                            min="1" step="60"
+                            placeholder=${llm.gemini?.cache_ttl_seconds != null ? String(llm.gemini.cache_ttl_seconds) : '300'}
+                            value=${f.geminiCacheTtl} onInput=${set('geminiCacheTtl')} />
+                    `}
+                <//>
+            <//>
+        `,
+
+        context: () => html`
+            <${Field} id="set-strategy" label="When history is too long" group
+                      changed=${changed('strategy')}>
+                ${(a) => html`
+                    <${Choice} attrs=${a} name="set-strategy" value=${f.strategy}
+                               options=${strategies} onChange=${set('strategy')} />
+                `}
+            <//>
+            <${Field} id="set-max-input" label="Input budget"
+                      changed=${changed('maxInputTokens')} warn=${warnings.maxInputTokens}
+                      hint="Tokens per request. Set it to your model\u2019s context window.">
+                ${(a) => html`
+                    <${NumberInput} attrs=${a} unit="tokens" size="lg" min="1" step="1000"
+                        value=${f.maxInputTokens} onInput=${set('maxInputTokens')} />
+                `}
+            <//>
+            ${f.strategy === 'compact' && html`
+                <${Field} id="set-compact-trigger" label="Compact at"
+                          changed=${changed('compactTrigger')} warn=${warnings.compactTrigger}
+                          hint="Compact once history fills this share of the budget. 0.50 to 0.95.">
+                    ${(a) => html`
+                        <${NumberInput} attrs=${a} unit="of the budget" size="sm"
+                            min="0.50" max="0.95" step="0.05"
+                            value=${f.compactTrigger} onInput=${set('compactTrigger')} />
+                    `}
+                <//>
+                <${Field} id="set-compact-retain" label="Keep afterwards"
+                          changed=${changed('compactRetain')} warn=${warnings.compactRetain}
+                          hint="Recent history kept word for word. 0.20 to 0.60, and at least 0.10 below the trigger.">
+                    ${(a) => html`
+                        <${NumberInput} attrs=${a} unit="of the budget" size="sm"
+                            min="0.20" max="0.60" step="0.05"
+                            value=${f.compactRetain} onInput=${set('compactRetain')} />
+                    `}
+                <//>
+            `}
+        `,
+
+        tools: () => html`
+            <${Field} id="set-shell-policy" label="Shell" group
+                      changed=${changed('shellPolicy')}
+                      warn=${f.shellPolicy === 'unrestricted' && 'Every agent\u2019s shell can reach the whole machine.'}>
+                ${(a) => html`
+                    <${Choice} attrs=${a} name="set-shell-policy" value=${f.shellPolicy}
+                               options=${policies} onChange=${set('shellPolicy')} />
+                `}
+            <//>
+            <${Field} id="set-sandbox-root" label="Sandbox root"
+                      changed=${changed('sandboxRoot')}
+                      hint="Gateway runs are rooted at the project root, not here. A path that doesn\u2019t exist makes runs fail.">
+                ${(a) => html`
+                    <input ...${a} class="settings-input sf-mono" type="text" spellcheck="false"
+                           value=${f.sandboxRoot}
+                           onInput=${e => set('sandboxRoot')(e.target.value)} />
+                `}
+            <//>
+            <div class="sf">
+                <span class="sf-label">Enabled tools</span>
+                <div class="sf-body">
+                    ${enabledTools.length === 0
+                        ? html`<p class="sf-static">None reported.</p>`
+                        : html`
+                            <ul class="sf-tags" aria-label=${`${enabledTools.length} enabled tools`}>
+                                ${enabledTools.map(t => html`<li class="tag sf-mono" key=${t}>${t}</li>`)}
+                            </ul>
+                        `}
                 </div>
             </div>
-        </div>
+
+            <!-- #112: both are validated and stored, and no tool reads them.
+                 Saying so in one place beats two rows that look live. -->
+            <${Group} title="Not enforced yet"
+                      note="The server stores these two values but no tool reads them, so setting them has no effect.">
+                <${Field} id="set-tool-timeout" label="Tool timeout"
+                          changed=${changed('toolTimeout')} warn=${warnings.toolTimeout}>
+                    ${(a) => html`
+                        <${NumberInput} attrs=${a} unit="seconds" note=${durationNote(f.toolTimeout)} min="1"
+                            value=${f.toolTimeout} onInput=${set('toolTimeout')} />
+                    `}
+                <//>
+                <${Field} id="set-max-output" label="Output limit" changed=${changed('maxOutputBytes')}>
+                    ${(a) => html`
+                        <${NumberInput} attrs=${a} unit="bytes" size="lg" min="1"
+                            value=${f.maxOutputBytes} onInput=${set('maxOutputBytes')} />
+                    `}
+                <//>
+            <//>
+        `,
+
+        sessions: () => html`
+            <${Field} id="set-max-messages" label="Message limit" changed=${changed('maxMessages')}>
+                ${(a) => html`
+                    <${NumberInput} attrs=${a} unit="messages" min="1"
+                        value=${f.maxMessages} onInput=${set('maxMessages')} />
+                `}
+            <//>
+            <${Field} id="set-max-context" label="Context limit"
+                      changed=${changed('maxContextTokens')} warn=${warnings.maxContextTokens}
+                      hint="At least the input budget under Context.">
+                ${(a) => html`
+                    <${NumberInput} attrs=${a} unit="tokens" size="lg" min="1" step="1000"
+                        value=${f.maxContextTokens} onInput=${set('maxContextTokens')} />
+                `}
+            <//>
+            <${Field} id="set-idle-timeout" label="Idle timeout" changed=${changed('idleTimeout')}>
+                ${(a) => html`
+                    <${NumberInput} attrs=${a} unit="seconds" note=${durationNote(f.idleTimeout)} min="0"
+                        value=${f.idleTimeout} onInput=${set('idleTimeout')} />
+                `}
+            <//>
+            <${Field} id="set-auto-archive" label="Auto-archive" changed=${changed('autoArchive')}>
+                ${(a) => html`<${Switch} attrs=${a} checked=${f.autoArchive} onChange=${set('autoArchive')} />`}
+            <//>
+            <${Field} id="set-archive-ttl" label="Archive TTL" changed=${changed('archiveTtl')}>
+                ${(a) => html`
+                    <${NumberInput} attrs=${a} unit="seconds" note=${durationNote(f.archiveTtl)} min="0"
+                        value=${f.archiveTtl} onInput=${set('archiveTtl')} />
+                `}
+            <//>
+        `,
+
+        diagnostics: () => html`
+            <!-- Debug mode is the agent's, not the server's (#1003): it goes
+                 to PUT /agents/{id}. It is kept here as well because this is
+                 where an operator looks first for "show me the context". -->
+            <${Group} title="Context inspection">
+                <${Field} id="set-debug"
+                          label=${activeAgent ? `Debug mode for ${activeAgent.name}` : 'Debug mode'}
+                          changed=${debugChanged}
+                          hint=${activeAgent
+                              ? `${DEBUG_MODE_HINT} For the selected agent only; the same switch is in Agent settings.`
+                              : 'Select an agent first. Debug mode is set per agent.'}>
+                    ${(a) => html`
+                        <${Switch} attrs=${a} checked=${debugMode.value} disabled=${!activeAgent}
+                                   onChange=${v => { debugMode.value = v; saved.value = ''; }} />
+                    `}
+                <//>
+            <//>
+
+            <${Group} title="Logging" note=${html`Read here, changed in <code>alms.toml</code>. Restart the server afterwards.`}>
+                <${Facts} rows=${[
+                    ['File logging', log.file_enabled != null ? (log.file_enabled ? 'On' : 'Off') : 'Unknown'],
+                    ['Level', log.file_level || 'Unknown'],
+                    ['Rotation', log.rotation || 'Unknown'],
+                    ['Directory', log.log_dir || 'data/logs/ (the default)'],
+                ]} />
+            <//>
+
+            <${Group} title="Server">
+                <${Facts} rows=${[
+                    ['Version', defaults.version || 'Unknown'],
+                    ['Base URL', defaults.base_url || 'Unknown'],
+                    ['Default posture', defaults.posture || 'Unknown'],
+                    ['Stream timeout', `${defaults.stream_chunk_timeout_secs || 180} seconds`],
+                    ['Reference', html`<code>docs/config.md</code>`],
+                ]} />
+            <//>
+        `,
+    };
+
+    return html`
+        <${SettingsDialog}
+            name="settings"
+            title="Settings"
+            lead=${html`
+                Changes apply from the next run. Telegram-triggered runs take only the API keys from here; the rest they always read from <code>alms.toml</code> and the environment.
+            `}
+            sections=${SECTIONS}
+            active=${section.value}
+            onSelect=${id => { section.value = id; }}
+            unsaved=${unsaved}
+            onClose=${onClose}
+            footer=${html`
+                <${SaveBar} count=${count} saving=${saving.value} saved=${saved.value}
+                            error=${error.value} onSave=${onSave} onClose=${onClose} />
+            `}>
+            ${(body[section.value] || body.keys)()}
+        <//>
     `;
 }

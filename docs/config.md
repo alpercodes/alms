@@ -10,15 +10,15 @@ With no config file, ALMS uses the compiled defaults. A config file that exists 
 
 LLM API keys are never read from arbitrary environment variables. Store one with `alms auth set <provider> <key>`, or give the provider entry an `api_key_env` naming an env var or a literal `api_key` (see below). The global Telegram bot token is stored with `alms auth set telegram <token>` and a per-agent one on the agent record; the gateway bearer token comes only from `ALMS_AUTH_TOKEN`.
 
-Most of this document covers the **LLM provider** surface; the section immediately below covers the knobs the web UI's Settings modal exposes. See `docs/architecture.md`, `alms.toml.example` and `crates/alms-core/src/config/mod.rs` for the rest.
+Most of this document covers the **LLM provider** surface; the section immediately below covers the knobs the web UI's Settings dialog exposes. See `docs/architecture.md`, `alms.toml.example` and `crates/alms-core/src/config/mod.rs` for the rest.
 
 ---
 
-## Settings modal knobs
+## Settings dialog knobs
 
-The Settings modal in the web UI edits the runtime-mutable slice of this config through `PATCH /settings`. Its hints are deliberately short — one line saying what a field does plus its valid range. This section is where the detail behind them lives.
+The Settings dialog in the web UI edits the runtime-mutable slice of this config through `PATCH /settings`. Its hints are deliberately short — one line saying what a field does plus its valid range. This section is where the detail behind them lives.
 
-Two behaviours apply to **every** section of the modal:
+Two behaviours apply to **every** section of the dialog except API keys:
 
 - **Propagation.** An accepted PATCH to a value that runs read takes effect, with no restart, on every run that starts afterwards except a Telegram-triggered one; [`docs/api.md` § 10.2](api.md#102-update-server-settings) lists the run paths and the values they read. The Session section, `timeout_secs` and `max_output_bytes` are not read by anything yet (below). Telegram-triggered runs never pick up a PATCH or `settings.json`, not even after a restart: they read the `alms.toml` and environment values the daemon booted with.
 - **Persistence.** The whole mutable surface is written to `{data_dir}/settings.json`, which wins over `alms.toml` on the next boot for every run except a Telegram-triggered one. To go back to a TOML- or env-driven value, edit or delete `settings.json` before restarting.
@@ -29,12 +29,12 @@ See [`docs/api.md`](api.md) § 10.2 for the wire shapes, validation rules and er
 
 | Field | Range / default | Notes |
 |---|---|---|
-| `strategy` | `truncate` (default) / `compact` / `full` | `truncate` drops the oldest messages to fit; `compact` folds older messages into a summary and keeps a recent verbatim tail. `full` sends everything and is config-file / PATCH only — the modal's dropdown offers the first two. |
+| `strategy` | `truncate` (default) / `compact` / `full` | `truncate` drops the oldest messages to fit; `compact` folds older messages into a summary and keeps a recent verbatim tail. `full` sends everything and is config-file / PATCH only — the dialog offers the first two, and shows a `full` set elsewhere as the current value. |
 | `max_input_tokens` | default `128000` | Per-request LLM budget. Set it to the model's context window. Cross-validated against the provider's published cap — see `ALMS_LLM_BUDGET_VALIDATION` below. |
 | `compact_trigger_pct` | `0.50`–`0.95`, default `0.80` | Compaction fires when assembled history exceeds this fraction of the **effective history budget** — `max_input_tokens` minus the system-prompt / user-input / episodic / reserve overhead, i.e. the room actually left for history. |
 | `compact_retain_pct` | `0.20`–`0.60`, default `0.40` | Fraction of that same effective history budget kept as recent verbatim messages after compaction. The invariant `compact_retain_pct + 0.10 <= compact_trigger_pct` is enforced on PATCH and on TOML load, so compaction always measurably shrinks the context. |
 
-The modal's **Summary** section (`summary_model` / `summary_provider`) drives both compaction summaries and post-run episodic memory. Set both or neither: a `summary_model` paired with the agent's own provider would be a slug from the wrong namespace, so partial configurations are rejected rather than silently mis-routed. Full notes in `alms.toml.example` under `[context]`.
+The dialog's **Summaries** section (`summary_model` / `summary_provider`) drives both compaction summaries and post-run episodic memory. Set both or neither: a `summary_model` paired with the agent's own provider would be a slug from the wrong namespace, so partial configurations are rejected rather than silently mis-routed. Full notes in `alms.toml.example` under `[context]`.
 
 If a summary fails, the run still completes and the session shows a banner naming the provider and what to do about it. On the default pair, that is the usual result of an agent on another provider with no OpenRouter key: either add one, or change the pair here; unsetting both fields uses the agent's own model.
 
