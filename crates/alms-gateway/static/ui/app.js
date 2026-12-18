@@ -29,9 +29,10 @@ import { status, settingsOpen, openSettings, closeSettings } from './state/layou
 import { IconArrowLeft, IconBell, IconCalendar, IconBranch, IconGear, IconSun, IconMoon } from './utils/icons.js';
 import { DmConversationView } from './components/chat/dm-conversation-view.js';
 import { scrollToBottom } from './utils/format.js';
+import { visibleTranscriptRows } from './utils/transcript-rows.js';
 import { sessionSwitchLoading, agentSwitchLoading, bootRetryAvailable, setRunBoot, runBoot } from './state/loading.js';
 import { StreamDeadBanner } from './components/stream-banner.js';
-import { installOnlineReconnectListener } from './state/stream-health.js';
+import { installOnlineReconnectListener, streamDead } from './state/stream-health.js';
 
 // ── Dynamic page title ──
 effect(() => {
@@ -105,13 +106,9 @@ function Transcript({ messagesRef, internalActive }) {
     // output.  groupMessages is O(n) on a small array, so the cost of
     // recomputing on every render is negligible.
     //
-    // While an approval is pending the run is stopped, so the "Thinking"
-    // row that an active run carries would say the opposite of the card
-    // next to it. Leave it out until the operator has answered.
-    const waiting = chatMessages.value.some(m => m.type === 'approval');
-    const visible = waiting
-        ? chatMessages.value.filter(m => !(m.type === 'thinking' && !m.pending))
-        : chatMessages.value;
+    // visibleTranscriptRows leaves out the "Thinking" row of a run that is
+    // stopped for a decision, and nothing else.
+    const visible = visibleTranscriptRows(chatMessages.value);
     const grouped = groupMessages(visible);
 
     return html`
@@ -319,8 +316,8 @@ function SetupBar() {
     return html`
         <header class="setup-bar">
             <h1 class="wordmark">ALMS</h1>
-            <span class="lamp lamp--${statusLamp(status.value)}" aria-hidden="true"></span>
-            <span id="status" role="status">${statusText(status.value)}</span>
+            <span class="lamp lamp--${statusLamp(status.value, streamDead.value)}" aria-hidden="true"></span>
+            <span id="status" role="status">${statusText(status.value, streamDead.value)}</span>
             ${bootRetryAvailable.value && html`
                 <button class="retry-btn" type="button" onClick=${runBoot}>Retry</button>
             `}

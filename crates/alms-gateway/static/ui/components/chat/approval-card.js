@@ -19,10 +19,15 @@ export function approvalCardId(approvalId) {
 /**
  * A tool call that is stopped until the operator answers.
  *
- * The request is shown the way the finished call will be shown in the
- * transcript (command, path, recipient) so the thing being approved is
- * readable at a glance; the exact JSON the gateway holds is one disclosure
- * away. Approve and Deny are plain buttons in source order, so Tab reaches
+ * The card must never let a reviewer approve something they cannot see.
+ * So the exact request the gateway holds is always on the card, in full:
+ * every key, nothing truncated, nothing behind a click and nothing in a
+ * scroll box. `renderParams` is shown above it as a reading aid only. It
+ * was written for transcript rows and leaves things out (a shell call's
+ * `env`, an `http_get`'s headers, anything past 200 characters), which is
+ * fine for a row and not for a decision.
+ *
+ * Approve and Deny are plain buttons in source order, so Tab reaches
  * Approve first, then Deny.
  *
  * The card is removed by the stream's `approval_resolved` event, not by
@@ -46,7 +51,7 @@ export function ApprovalCard({ approvalId, tool, params }) {
     };
 
     const busy = submitting.value !== null;
-    const structured = renderParams(tool, params);
+    const summary = renderParams(tool, params);
     const raw = JSON.stringify(params, null, 2);
     const headingId = approvalCardId(approvalId) + '-title';
 
@@ -58,15 +63,15 @@ export function ApprovalCard({ approvalId, tool, params }) {
                 <code class="approval-card-tool">${tool}</code>
             </h3>
             <p class="approval-card-note">The run is stopped here until you decide.</p>
-            <div class="approval-card-request">
-                ${structured || html`<pre>${raw}</pre>`}
-            </div>
-            ${structured && html`
-                <details class="approval-card-raw">
-                    <summary>Exact request</summary>
-                    <pre>${raw}</pre>
-                </details>
+            ${summary && html`
+                <div class="approval-card-summary">${summary}</div>
             `}
+            <div class="approval-card-exact">
+                <div class="approval-card-exact-label">
+                    Exact request, in full.${summary ? ' The summary above may leave parts out.' : ''}
+                </div>
+                <pre class="approval-card-raw">${raw}</pre>
+            </div>
             <div class="approval-btns">
                 <button class="btn btn-approve" type="button" onClick=${() => decide('approve')} disabled=${busy}>
                     ${submitting.value === 'approve' ? 'Approving\u2026' : 'Approve'}
