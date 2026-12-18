@@ -240,7 +240,9 @@ test("when a stream has stopped for good, the status line says so and the banner
 
   const banner = page.locator(".stream-dead-banner");
   await expect(banner).toContainText("Live updates stopped");
-  await expect(banner).toContainText("Reconnect");
+  // Exactly "Reconnect": a substring match would also accept the
+  // "Reconnecting…" of the other state.
+  await expect(banner.locator(".stream-dead-banner-action")).toHaveText("Reconnect");
 
   // "Connected" beside that banner would contradict it.
   const status = page.locator("#sidebar #status");
@@ -248,9 +250,12 @@ test("when a stream has stopped for good, the status line says so and the banner
   await expect(page.locator(".side-status .lamp")).toHaveClass(/lamp--hold/);
   await expect(page.locator(".side-status .lamp")).not.toHaveClass(/lamp--ok/);
 
-  // One announcement, not two: the banner is the alert, and the status
-  // line stands down as a live region while it is up.
-  await expect(banner).toHaveAttribute("role", "alert");
+  // One announcement, not two: the banner's sentence is the alert, and the
+  // status line stands down as a live region while it is up. The button is
+  // outside the alert and is a button to assistive tech.
+  await expect(banner.getByRole("alert")).toHaveCount(1);
+  await expect(banner.getByRole("alert")).toHaveText(/^Live updates stopped\./);
+  await expect(banner.getByRole("button", { name: "Reconnect", exact: true })).toBeVisible();
   await expect(status).not.toHaveAttribute("role", "status");
   await shot(page, "desktop-dark-stream-dead");
 });
@@ -296,11 +301,13 @@ for (const mode of ["502", "refused"] as const) {
     // 17 s in: the 4th failure was at 14 s.
     await advance(page, 7);
     await expect(banner).toContainText("Live updates lost. Reconnecting");
-    await expect(banner).toContainText("Retry now");
+    await expect(banner.locator(".stream-dead-banner-action")).toHaveText("Retry now");
     await expect(status).toHaveText("Reconnecting…");
     await expect(page.locator(".side-status .lamp")).toHaveClass(/lamp--hold/);
-    // Still one announcement, not two.
-    await expect(banner).toHaveAttribute("role", "alert");
+    // Still one announcement, not two, and the button is a real button.
+    await expect(banner.getByRole("alert")).toHaveCount(1);
+    await expect(banner.getByRole("alert")).toHaveText(/^Live updates lost\./);
+    await expect(banner.getByRole("button", { name: "Retry now", exact: true })).toBeVisible();
     await expect(status).not.toHaveAttribute("role", "status");
     await shot(page, `desktop-dark-stream-reconnecting-${mode}`);
 
@@ -332,7 +339,8 @@ for (const mode of ["502", "refused"] as const) {
     // Get to the 30 s plateau: failures at 14, 30 and 62 s, next retry at 92 s.
     const banner = page.locator(".stream-dead-banner");
     await advance(page, 70);
-    await expect(banner).toContainText("Retry now");
+    const retryNow = banner.getByRole("button", { name: "Retry now", exact: true });
+    await expect(retryNow).toBeVisible();
 
     // The gateway comes back. The click reopens the streams now, with the
     // clock left alone and the background retry some 20 s away, so this is
@@ -340,7 +348,7 @@ for (const mode of ["502", "refused"] as const) {
     // keeps the banner up; the behaviour suites pin that, because here the
     // 2 s retry that follows such a click would race the next step.)
     streamFault.mode = null;
-    await banner.click();
+    await retryNow.click();
     await expect(banner).toHaveCount(0);
     await expect(page.locator("#sidebar #status")).toHaveText("Connected");
 
@@ -348,6 +356,43 @@ for (const mode of ["502", "refused"] as const) {
     await expect(banner).toHaveCount(0);
   });
 }
+
+test("switching agent while the gateway is down keeps the console retrying", async ({ page }) => {
+  // The switch closes both streams, and the activity feed used to be
+  // reopened only after the new agent's session list had loaded. With the
+  // gateway down that load fails, so no stream was left: nothing retried,
+  // no banner, and the status line read "Connected" for good.
+  const streamFault: { mode: "502" | "refused" | null } = { mode: "refused" };
+  const sessionsFault = { refused: false };
+  await page.clock.install();
+  await installConsole(page, { idle: true, streamFault, sessionsFault });
+  await open(page);
+
+  const banner = page.locator(".stream-dead-banner");
+  const status = page.locator("#sidebar #status");
+  await advance(page, 17);
+  await expect(banner).toContainText("Live updates lost");
+
+  // REST is down as well by now. Select heph.
+  sessionsFault.refused = true;
+  await page.locator(".side-nav").getByRole("button", { name: "Agents", exact: true }).click();
+  await page.locator(".agent-card", { hasText: "heph" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".session-head-agent")).toHaveText("heph");
+
+  // The feed is retrying for the new agent: four more failures, and the
+  // banner is back.
+  await advance(page, 20);
+  await expect(banner).toContainText("Live updates lost");
+  await expect(status).toHaveText("Reconnecting…");
+
+  // And when the gateway returns it clears by itself, as anywhere else.
+  streamFault.mode = null;
+  sessionsFault.refused = false;
+  await advance(page, 35);
+  await expect(banner).toHaveCount(0);
+  await expect(status).toHaveText("Connected");
+});
 
 test("Approve and Deny are reachable from the keyboard and send the decision", async ({ page }) => {
   const decisions: unknown[] = [];

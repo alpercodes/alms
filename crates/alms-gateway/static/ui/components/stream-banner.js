@@ -16,9 +16,12 @@
  * (a frame the console could not recover from), nothing is retrying
  * and the banner asks for the click instead.
  *
- * The banner is the one live announcement of this state
+ * The banner's sentence is the one live announcement of this state
  * (`role="alert"`); the status lines that repeat it drop their
- * `role="status"` while it is up.
+ * `role="status"` while it is up. The alert is the text only. The
+ * button beside it is a plain `<button>`, outside the alert, so
+ * assistive tech finds it as a control: `role="alert"` on the button
+ * itself replaced its button role.
  */
 
 import { html } from '../deps.js';
@@ -37,21 +40,19 @@ export function StreamDeadBanner() {
     if (!streamDead.value) return null;
     const stopped = streamStopped.value;
     return html`
-        <button
-            type="button"
-            class="stream-dead-banner"
-            role="alert"
-            aria-live="polite"
-            onClick=${reconnectAllStreams}
-            title=${stopped ? 'Reconnect live updates' : 'Try to reconnect now'}
-        >
+        <div class="stream-dead-banner">
             <span class="lamp lamp--hold stream-dead-banner-icon" aria-hidden="true"></span>
-            <span class="stream-dead-banner-text">
+            <div class="stream-dead-banner-text" role="alert" aria-live="polite">
                 ${stopped
                     ? 'Live updates stopped. What you see may be out of date.'
                     : 'Live updates lost. Reconnecting… What you see may be out of date.'}
-            </span>
-            <span class="stream-dead-banner-action">${stopped ? 'Reconnect' : 'Retry now'}</span>
-        </button>
+            </div>
+            <button
+                type="button"
+                class="stream-dead-banner-action"
+                onClick=${reconnectAllStreams}
+                title=${stopped ? 'Reconnect live updates' : 'Try to reconnect now'}
+            >${stopped ? 'Reconnect' : 'Retry now'}</button>
+        </div>
     `;
 }

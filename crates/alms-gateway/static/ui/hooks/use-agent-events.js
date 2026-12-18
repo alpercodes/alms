@@ -394,6 +394,11 @@ export function openAgentEventsStream(agentId, opts) {
  */
 function reconnectAgentEventsStream() {
     retryCount = 0;
+    // The button retries whatever is down. A stream that is connected is
+    // not, and reopening it would only cost a reconciliation. readyState
+    // rather than a flag of our own: a stream this hook closed after a
+    // contract violation reads CLOSED and is reopened, as it must be.
+    if (activeAgentEs && activeAgentEs.readyState === EventSource.OPEN) return;
     const aid = activeAgentId;
     const replayId = lastSeenEventId;
     const replayEpoch = lastSeenStreamEpoch;

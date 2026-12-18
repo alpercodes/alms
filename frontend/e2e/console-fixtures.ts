@@ -481,6 +481,11 @@ export interface ConsoleOptions {
    *             browser retries by itself)
    */
   readonly streamFault?: { mode: "502" | "refused" | null };
+  /**
+   * Refuse `GET /sessions` while `refused` is true, read on each request.
+   * With `streamFault` this is a gateway that is down for REST as well.
+   */
+  readonly sessionsFault?: { refused: boolean };
 }
 
 function frame(id: number, event: string, data: object) {
@@ -521,6 +526,7 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
     approval,
     streamsDown = false,
     streamFault,
+    sessionsFault,
   } = options;
   let liveServed = false;
   await page.route("**/*", async (route) => {
@@ -545,6 +551,7 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
       });
     }
     if (path === "/sessions" && method === "GET") {
+      if (sessionsFault?.refused) return route.abort("connectionrefused");
       const agentId = url.searchParams.get("agent_id");
       const list = SESSIONS.map((s) => (idle ? { ...s, has_active_run: false } : s));
       return route.fulfill({

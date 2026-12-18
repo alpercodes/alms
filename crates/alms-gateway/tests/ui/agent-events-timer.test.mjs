@@ -16,19 +16,17 @@
 // of `openAgentEventsStream` and `closeAgentEventsStream`. This test
 // pins the cancel contract end-to-end against the real hook code.
 //
-// We focus the regression test on `use-agent-events.js` because it has
-// the smallest dependency surface (only `state/queue.js` and
-// `state/stream-health.js`). The same fix shape is applied to
-// `use-session-stream.js` but that hook pulls in 50+ collaborator
-// modules and is not worth standing up a parallel harness for — the
-// 15-case `stream-health.test.mjs` already pins the pub/sub contract
-// the session-stream hook depends on, and the timer-cancel behaviour
-// is byte-for-byte the same shape (`backoffTimer = setTimeout(...)` /
-// `clearTimeout(backoffTimer)` at the same call sites).
+// The three timer-cancel cases are written against `use-agent-events.js`
+// only: it has the smallest dependency surface (`state/queue.js` and
+// `state/stream-health.js`), and they were written before a harness for
+// the session hook existed.
 //
-// The failure-count cases at the end of this file do have a session-stream
-// twin: it lives in `dm-stream-rendering.test.mjs`, which already carries
-// a harness that can load that hook under Node.
+// Everything after them (failure count, banner threshold, endless retry,
+// close, the contract path, "retry now") has a session-stream twin in
+// `dm-stream-rendering.test.mjs`, whose harness loads
+// `use-session-stream.js` under Node. That twin also covers the session
+// hook's timer cancel, in "Reconnect retries immediately and resets the
+// backoff".
 
 import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
@@ -101,7 +99,11 @@ export const useSignal = (v) => ({ value: v });
     await fs.mkdir(apiDir, { recursive: true });
     await fs.writeFile(
         path.join(apiDir, 'sessions.js'),
-        'export const listSessions = async () => ({ sessions: [] });\n',
+        // A test can swap the snapshot fetch through this global, e.g. to
+        // make reconciliation fail.
+        'export const listSessions = async (...args) => (globalThis.__agentEventsListSessions\n'
+        + '    ? globalThis.__agentEventsListSessions(...args)\n'
+        + '    : { sessions: [] });\n',
         'utf8',
     );
     await fs.copyFile(
@@ -174,6 +176,11 @@ function installEventSourceStub() {
             this.readyState = 1;
             for (const fn of this._listeners.open || []) fn({});
         }
+        /** Deliver an SSE frame. An empty `lastEventId` is a frame with no id. */
+        _emit(type, data, lastEventId = '') {
+            const evt = { data: JSON.stringify(data), lastEventId };
+            for (const fn of this._listeners[type] || []) fn(evt);
+        }
     }
     StubEventSource.CLOSED = 2;
     StubEventSource.CONNECTING = 0;
@@ -209,6 +216,8 @@ afterEach(async () => {
     }
     delete globalThis.__agentEventsTimerSignalStub__;
     delete globalThis.__almsState;
+    delete globalThis.__almsContracts;
+    delete globalThis.__agentEventsListSessions;
     delete globalThis.EventSource;
     delete globalThis.localStorage;
     if (mock.timers && mock.timers.reset) {
@@ -582,4 +591,111 @@ test('a fresh open after the banner went up starts a fresh count', async () => {
         + 'delay — sooner or later than 2 s means the count was carried over');
     mock.timers.tick(1);
     assert.equal(active.created.length, before + 1);
+});
+
+// ---------------------------------------------------------------------
+// Close, the contract path, and "retry now" on a healthy stream
+// (review of PR #227)
+// ---------------------------------------------------------------------
+
+test('closeAgentEventsStream takes the banner down and ends the retry loop', async () => {
+    // An explicit close (agent switch) means no stream is wanted. Since
+    // open no longer goes through the exported close, this is the only
+    // place that clears the banner for a stream nobody will reopen: without
+    // it the banner would say "Reconnecting…" for ever with nothing
+    // retrying.
+    mock.timers.enable({ apis: ['setTimeout'] });
+    active = await loadHook();
+    active.mod.openAgentEventsStream('agent-1');
+
+    for (let n = 1; n <= BANNER_AFTER_FAILURES; n++) {
+        active.created[active.created.length - 1]._fireError(2);
+        if (n < BANNER_AFTER_FAILURES) mock.timers.tick(DELAYS[n - 1]);
+    }
+    assert.equal(active.health.streamDead.value, true);
+    const sources = active.created.length;
+
+    active.mod.closeAgentEventsStream();
+    assert.equal(active.health.streamDead.value, false,
+        'closing must clear the banner: nothing is retrying any more');
+
+    mock.timers.tick(600000);
+    assert.equal(active.created.length, sources,
+        'and the pending reopen was cancelled with it');
+    assert.equal(active.health.streamDead.value, false);
+});
+
+/** A contract bridge that rejects every frame, as a malformed one would be. */
+function rejectEveryFrame() {
+    globalThis.__almsContracts = {
+        parseSseJsonPayload() { throw new Error('malformed frame'); },
+    };
+}
+
+test('a malformed frame with no event id stops the stream: stopped, not retrying', async () => {
+    // No id means no cursor to resume after, so the hook cannot skip the
+    // frame. It closes the stream for good. The banner must say "stopped"
+    // and must not promise a reconnect that is not coming.
+    mock.timers.enable({ apis: ['setTimeout'] });
+    active = await loadHook();
+    rejectEveryFrame();
+    active.mod.openAgentEventsStream('agent-1');
+    const es = active.created[0];
+    es._fireOpen();
+
+    es._emit('session_activity_started', {});
+    assert.equal(es.readyState, 2, 'the stream is closed');
+    assert.equal(active.health.streamDead.value, true);
+    assert.equal(active.health.streamStopped.value, true,
+        'reported as stopped — if this is false the hook said "reconnecting" '
+        + 'about a stream it is not going to reopen');
+
+    mock.timers.tick(600000);
+    assert.equal(active.created.length, 1, 'and nothing reopens it');
+});
+
+test('a failed reconciliation after a malformed frame stops the stream: stopped, not retrying', async () => {
+    // With an id the hook can skip the frame, but only after replacing
+    // local state with a fresh snapshot. If that fetch fails it stops.
+    mock.timers.enable({ apis: ['setTimeout'] });
+    active = await loadHook();
+    rejectEveryFrame();
+    globalThis.__agentEventsListSessions = async () => { throw new Error('snapshot failed'); };
+    active.mod.openAgentEventsStream('agent-1');
+    const es = active.created[0];
+    es._fireOpen();
+
+    es._emit('session_activity_started', {}, '7');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(es.readyState, 2, 'the stream is closed');
+    assert.equal(active.health.streamDead.value, true);
+    assert.equal(active.health.streamStopped.value, true,
+        'reported as stopped, not as retrying');
+
+    mock.timers.tick(600000);
+    assert.equal(active.created.length, 1, 'and nothing reopens it');
+
+    // Reconnect is the way back, and it does reopen a stream the hook closed.
+    active.health.reconnectAllStreams();
+    assert.equal(active.created.length, 2);
+    assert.equal(active.health.streamStopped.value, false);
+});
+
+test('"retry now" leaves a connected stream alone', async () => {
+    // The button retries both streams. One that is connected has nothing
+    // to retry, and reopening it would cost a reconciliation for nothing.
+    mock.timers.enable({ apis: ['setTimeout'] });
+    active = await loadHook();
+    active.mod.openAgentEventsStream('agent-1');
+    active.created[0]._fireOpen();
+
+    active.health.reconnectAllStreams();
+    assert.equal(active.created.length, 1, 'no second source');
+    assert.equal(active.created[0].readyState, 1, 'and the first is still open');
+
+    // Once it drops, the button does act: the browser is reconnecting it
+    // (CONNECTING), and "retry now" cuts that short.
+    active.created[0]._fireError(0);
+    active.health.reconnectAllStreams();
+    assert.equal(active.created.length, 2);
 });

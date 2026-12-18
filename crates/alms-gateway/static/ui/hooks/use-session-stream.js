@@ -2405,6 +2405,14 @@ export function openSessionStream(sessionId, opts) {
  */
 function reconnectSessionStream() {
     sessionRetryCount = 0;
+    // The button retries whatever is down. A stream that is connected is
+    // not, and reopening it tears down its per-run state on the way
+    // (`teardownSessionStream` clears the agent phase), which blanked a
+    // running session's status when only the activity feed was down.
+    // readyState rather than a flag of our own: a stream this hook closed
+    // after a contract violation reads CLOSED and is reopened, as it must
+    // be.
+    if (activeSessionEs && activeSessionEs.readyState === EventSource.OPEN) return;
     const sid = activeSessionId.value;
     if (sid) {
         openSessionStream(sid, {

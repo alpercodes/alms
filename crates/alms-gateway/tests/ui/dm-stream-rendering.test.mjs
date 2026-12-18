@@ -1843,3 +1843,109 @@ test('session stream: a fresh open after the banner went up starts a fresh count
     mock.timers.tick(1);
     assert.equal(FakeEventSource.count, before + 1);
 });
+
+// ---------------------------------------------------------------------------
+// Close, the contract path, and "retry now" on a healthy stream (review of
+// PR #227). Twins of the cases of the same names in
+// `agent-events-timer.test.mjs`.
+// ---------------------------------------------------------------------------
+
+test('session stream: closeSessionStream takes the banner down and ends the retry loop', (t) => {
+    // An explicit close (session deleted, agent switched) means no stream is
+    // wanted. Since open no longer goes through the exported close, this is
+    // the only place that clears the banner for a stream nobody will reopen.
+    openForRetryTest(t, 'sess-retry');
+
+    for (let n = 1; n <= SESSION_BANNER_AFTER_FAILURES; n++) {
+        FakeEventSource.last.fail(2);
+        if (n < SESSION_BANNER_AFTER_FAILURES) mock.timers.tick(SESSION_DELAYS[n - 1]);
+    }
+    assert.equal(T.streamHealth.dead, true);
+    const sources = FakeEventSource.count;
+
+    mod.closeSessionStream();
+    assert.equal(T.streamHealth.dead, false,
+        'closing must clear the banner: nothing is retrying any more');
+
+    mock.timers.tick(600000);
+    assert.equal(FakeEventSource.count, sources,
+        'and the pending reopen was cancelled with it');
+    assert.equal(T.streamHealth.dead, false);
+});
+
+/** Make every frame fail validation for the length of one test. */
+function rejectEverySessionFrame(t) {
+    const bridge = globalThis.__almsContracts;
+    globalThis.__almsContracts = {
+        parseSseJsonPayload() { throw new Error('malformed frame'); },
+    };
+    t.after(() => {
+        globalThis.__almsContracts = bridge;
+        mod.registerSessionContractReconciler(null);
+    });
+}
+
+test('session stream: a malformed frame with no reconciler stops it: stopped, not retrying', async (t) => {
+    const es = openForRetryTest(t, 'sess-contract');
+    rejectEverySessionFrame(t);
+    mod.registerSessionContractReconciler(null);
+    es.open();
+
+    es.emit('status', {}, 7);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(es.readyState, 2, 'the stream is closed');
+    assert.equal(T.streamHealth.dead, true);
+    assert.equal(T.streamHealth.stopped, true,
+        'reported as stopped — if this is false the hook said "reconnecting" '
+        + 'about a stream it is not going to reopen');
+
+    mock.timers.tick(600000);
+    assert.equal(FakeEventSource.count, 1, 'and nothing reopens it');
+});
+
+test('session stream: a failed reconciliation after a malformed frame stops it: stopped, not retrying', async (t) => {
+    const es = openForRetryTest(t, 'sess-contract');
+    rejectEverySessionFrame(t);
+    let attempts = 0;
+    mod.registerSessionContractReconciler(async () => {
+        attempts++;
+        throw new Error('snapshot failed');
+    });
+    es.open();
+
+    es.emit('status', {}, 7);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 1, 'the reconciler was tried');
+    assert.equal(es.readyState, 2, 'the stream is closed');
+    assert.equal(T.streamHealth.dead, true);
+    assert.equal(T.streamHealth.stopped, true,
+        'reported as stopped, not as retrying');
+
+    mock.timers.tick(600000);
+    assert.equal(FakeEventSource.count, 1, 'and nothing reopens it');
+
+    // Reconnect is the way back, and it does reopen a stream the hook closed.
+    T.streamHealth.reconnect();
+    assert.equal(FakeEventSource.count, 2);
+});
+
+test('session stream: "retry now" leaves a connected stream alone', (t) => {
+    // With only the activity feed down, the button used to reopen this
+    // stream too, and the teardown on the way blanked the running session's
+    // phase until its next `status` event.
+    const es = openForRetryTest(t, 'sess-retry');
+    es.open();
+    const teardownsBefore = T.clearAgentPhaseCalls.value;
+
+    T.streamHealth.reconnect();
+    assert.equal(FakeEventSource.count, 1, 'no second source');
+    assert.equal(es.readyState, 1, 'and the first is still open');
+    assert.equal(T.clearAgentPhaseCalls.value, teardownsBefore,
+        'nor was it torn down, which would have cleared the agent phase');
+
+    // Once it drops, the button does act: the browser is reconnecting it
+    // (CONNECTING), and "retry now" cuts that short.
+    es.fail(0);
+    T.streamHealth.reconnect();
+    assert.equal(FakeEventSource.count, 2);
+});

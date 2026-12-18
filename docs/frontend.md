@@ -43,14 +43,21 @@ the same reconnect loop, and report to `state/stream-health.js`:
   for a stream that is still wanted, so it clears by itself when a background
   retry connects. A backoff reopen or a manual retry never clears it.
 - The banner's button and the browser `online` event call
-  `reconnectAllStreams()`: reopen now, backoff back to 2 s.
+  `reconnectAllStreams()`: reopen now, backoff back to 2 s. A stream that is
+  connected is left alone.
+- The banner is up while any stream is down, so it clears once every stream
+  that was down has opened.
+- If an agent's session list cannot be loaded (`loadAgentSessions` in
+  `hooks/use-boot.js`), the activity feed is opened anyway, so that a switch of
+  agent during an outage still leaves a stream retrying.
 - `markStreamDead` is the other state, "stopped": a frame that broke the
   contract with no event id to resume after, or a failed reconciliation. The
   hook has closed the stream and is not retrying, the banner reads "Live updates
   stopped" with a Reconnect button, and a click moves it into the loop above.
 
-The banner (`role="alert"`) is the one live announcement; the status lines drop
-their `role="status"` while it is up.
+The banner's sentence (`role="alert"`) is the one live announcement; the status
+lines drop their `role="status"` while it is up. Its button is a plain
+`<button>` outside the alert.
 
 ## Pinned toolchain
 

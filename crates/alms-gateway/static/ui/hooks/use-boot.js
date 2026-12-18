@@ -198,6 +198,8 @@ export async function fetchCrossAgentSurfaces() {
  */
 async function loadAgentSessions(agentId, preferredSessionId) {
     const gen = ++switchGeneration;
+    // Whether this call got as far as opening the activity feed.
+    let feedOpened = false;
 
     try {
         // Fan-out: per-agent chat-session list + cross-agent DM /
@@ -252,6 +254,7 @@ async function loadAgentSessions(agentId, preferredSessionId) {
         // is passed only as the teardown/reopen scoping token (#1211 — the
         // feed itself is global, not per-agent).
         openAgentEventsStream(agentId);
+        feedOpened = true;
 
         // If a caller-supplied `preferredSessionId` was passed (cross-agent
         // `navigateToSession`), that takes precedence — `loadActiveSession`
@@ -317,6 +320,16 @@ async function loadAgentSessions(agentId, preferredSessionId) {
     } catch (err) {
         if (gen !== switchGeneration) return; // stale — discard
         console.error('[loadAgentSessions] failed:', err);
+        // The activity feed is normally opened once the session list has
+        // loaded. If the list could not be fetched (the gateway is down:
+        // typically an agent switch during an outage, which has just
+        // closed both streams), open the feed anyway. Without a stream
+        // nothing would be retrying and nothing would be telling the
+        // operator: the status line would read "Connected" for ever. The
+        // feed runs its usual reconnect loop, raises the banner after
+        // `STREAM_BANNER_AFTER_FAILURES` attempts, and reconciles the
+        // activity state when the gateway answers.
+        if (!feedOpened) openAgentEventsStream(agentId, { reconcileOnOpen: true });
     }
 }
 

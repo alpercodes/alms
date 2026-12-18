@@ -271,23 +271,24 @@
   gap: var(--s-2);
   width: 100%;
   padding: var(--s-2) var(--s-5);
-  border: none;
   border-bottom: 1px solid var(--hold);
   background: color-mix(in srgb, var(--hold) 16%, var(--panel));
   color: var(--ink);
   font-size: var(--fs-sm);
-  text-align: left;
   flex-shrink: 0;
 }
-.stream-dead-banner:hover { background: color-mix(in srgb, var(--hold) 24%, var(--panel)); }
-.stream-dead-banner:focus-visible { outline-offset: -3px; }
 .stream-dead-banner-text { flex: 1; }
 .stream-dead-banner-action {
+  min-height: 24px;
   padding: 2px var(--s-3);
   border: 1px solid var(--ink);
   border-radius: var(--r-2);
+  background: transparent;
+  color: var(--ink);
+  font-size: inherit;
   font-weight: 700;
 }
+.stream-dead-banner-action:hover { background: color-mix(in srgb, var(--hold) 24%, var(--panel)); }
 
 .summary-failure-banner {
   display: flex;
