@@ -647,7 +647,7 @@ test('#1196: legacy job marker without run_id yields runId null (graceful)', () 
     // shouldFetchFullOutput uses the (moot, runId-less) heuristic fallback.
     assert.equal(e.truncated, undefined);
     // No job_session_id / job_session_uuid on a legacy marker — both are null,
-    // so the card's "Go to job session" button does not render (#1213/#1217).
+    // so the card's "Open job session" button does not render (#1213/#1217).
     assert.equal(e.jobSessionId, null);
     assert.equal(e.jobSessionUuid, null);
 });

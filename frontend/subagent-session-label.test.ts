@@ -318,7 +318,7 @@ describe("live run indicator author label", () => {
 
   it("falls back to the neutral marker, never the parent, when the owner is unknown", () => {
     // Covers both unresolvable shapes at once: an envelope that resolves to no
-    // owner. `Agent` is deliberate rather than a bare `$` — this row is
+    // owner. `Agent` is deliberate rather than a blank label — this row is
     // transient run status, not something an agent said, and uppercase is
     // rejected by `validate_agent_name`, so it can never collide with a real
     // agent's name. What matters for #1277 is only that it is not the parent.

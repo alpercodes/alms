@@ -61,6 +61,8 @@ test("the transcript shows the run on the rail, and a pending approval is pinned
   // ...and stated again where it cannot scroll away.
   await expect(page.locator(".decision-strip")).toContainText("waiting for your decision");
   await expect(page.locator(".session-head-status")).toHaveText("Waiting for your decision");
+  // The stopped run's own "Thinking" row would contradict the card.
+  await expect(transcript.locator(".msg--status")).toHaveCount(0);
 
   await shot(page, "desktop-dark-transcript");
   await page.locator("#messages").evaluate((el) => {
@@ -71,6 +73,97 @@ test("the transcript shows the run on the rail, and a pending approval is pinned
   await expect(page.locator(".tc-row.tc-fail .tc-detail")).toBeVisible();
   await page.locator(".tc-row.tc-fail").scrollIntoViewIfNeeded();
   await shot(page, "desktop-dark-tool-open");
+});
+
+test("the approval card shows everything in the request without a click", async ({ page }) => {
+  // The summary on the card is the transcript row's renderer, which shows a
+  // shell call as its `command` alone. `env` is merged into the child's
+  // environment, so `LD_PRELOAD` here changes what "ls -la" runs. If the card
+  // showed only the summary, an operator would approve a request they never
+  // saw. Nothing below is allowed to need a click, a hover or a scroll box.
+  await installConsole(page, {
+    approval: {
+      tool: "shell",
+      params: {
+        command: "ls -la",
+        env: { LD_PRELOAD: "/tmp/evil.so" },
+        run_in_background: true,
+        timeout_secs: 900,
+      },
+    },
+  });
+  await open(page);
+
+  const card = page.locator(".approval-card");
+  const exact = card.locator(".approval-card-raw");
+  await expect(exact).toBeVisible();
+  await expect(exact).toContainText('"command": "ls -la"');
+  await expect(exact).toContainText('"LD_PRELOAD": "/tmp/evil.so"');
+  await expect(exact).toContainText('"run_in_background": true');
+  await expect(exact).toContainText('"timeout_secs": 900');
+  // Not inside a closed disclosure, and not clipped by a scroll box.
+  await expect(card.locator("details")).toHaveCount(0);
+  expect(await exact.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
+  await shot(page, "desktop-dark-approval-env");
+});
+
+test("the approval card does not truncate a long request", async ({ page }) => {
+  // The row renderer cuts send_message text at 200 characters.
+  const tail = "and then delete the release branch.";
+  const message = `${"Please review the migration plan carefully. ".repeat(6)}${tail}`;
+  await installConsole(page, {
+    approval: {
+      tool: "http_get",
+      params: {
+        url: "https://example.test/hook",
+        headers: { Authorization: "Bearer abc123" },
+        note: message,
+      },
+    },
+  });
+  await open(page);
+
+  const exact = page.locator(".approval-card .approval-card-raw");
+  await expect(exact).toContainText('"Authorization": "Bearer abc123"');
+  await expect(exact).toContainText(tail);
+});
+
+test("dialogs keep Tab inside and give focus back when they close", async ({ page }) => {
+  await installConsole(page, { idle: true });
+  await open(page);
+
+  const opener = page.locator(".side-nav").getByRole("button", { name: "Settings" });
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(dialog).toBeFocused();
+
+  // Shift+Tab from the dialog wraps to its last control; Tab from there
+  // wraps to its first. Focus never reaches the page behind.
+  await page.keyboard.press("Shift+Tab");
+  await expect(dialog.getByRole("button", { name: "Apply" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  for (let i = 0; i < 40; i += 1) {
+    await page.keyboard.press("Tab");
+    expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  }
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+
+  // The inspector hands focus back the same way, from its close button and
+  // from Escape.
+  const runs = page.locator(".view-switch").getByRole("button", { name: "Runs", exact: true });
+  await runs.click();
+  await page.getByRole("button", { name: "Close inspector" }).click();
+  await expect(runs).toBeFocused();
+  await runs.click();
+  await page.getByRole("tab", { name: "Runs", exact: true }).focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#panel")).toHaveCount(0);
+  await expect(runs).toBeFocused();
 });
 
 test("Approve and Deny are reachable from the keyboard and send the decision", async ({ page }) => {
@@ -241,6 +334,23 @@ test("the theme switch changes the theme and remembers it", async ({ page }) => 
   await shot(page, "desktop-light-inspector-runs");
 });
 
+test("the theme is set before any module script runs", async ({ page }) => {
+  // state/theme.js sets data-theme from a deferred module, after first paint.
+  // With every script blocked, only the inline script in index.html can have
+  // set it, which is what spares a light-theme operator a dark first frame.
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.route("**/assets/*.js", (route) => route.abort());
+  await page.goto(".");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  // A stored choice still wins over the system setting.
+  await page.addInitScript(() => {
+    localStorage.setItem("alms_theme", "dark");
+  });
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+});
+
 test.describe("narrow viewport", () => {
   test.use({ viewport: { width: 390, height: 780 } });
 
@@ -262,6 +372,13 @@ test.describe("narrow viewport", () => {
     await shot(page, "narrow-dark-sessions");
     await sidebar.getByRole("button", { name: "Close sessions" }).click();
     await expect(sidebar).toBeHidden();
+
+    // Escape closes the drawer too, and returns focus to the button that opened it.
+    await page.getByRole("button", { name: "Open sessions" }).click();
+    await sidebar.getByRole("button", { name: "Settings" }).focus();
+    await page.keyboard.press("Escape");
+    await expect(sidebar).toBeHidden();
+    await expect(page.getByRole("button", { name: "Open sessions" })).toBeFocused();
 
     await page.locator(".view-switch").getByRole("button", { name: "Runs", exact: true }).click();
     await expect(page.getByRole("tabpanel")).toBeVisible();

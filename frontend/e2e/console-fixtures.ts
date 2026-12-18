@@ -464,6 +464,8 @@ export interface ConsoleOptions {
    * stream delivers a running tool call and the start of a reply.
    */
   readonly live?: boolean;
+  /** Tool and params of the pending approval, in place of the default shell call. */
+  readonly approval?: { readonly tool: string; readonly params: Record<string, unknown> };
 }
 
 function frame(id: number, event: string, data: object) {
@@ -497,7 +499,7 @@ function liveFrames() {
 
 /** Route every request the console makes to the fixtures above. */
 export async function installConsole(page: Page, options: ConsoleOptions = {}) {
-  const { onDecision, idle = false, live = false } = options;
+  const { onDecision, idle = false, live = false, approval } = options;
   let liveServed = false;
   await page.route("**/*", async (route) => {
     const request = route.request();
@@ -575,8 +577,8 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
                 {
                   approval_id: APPROVAL,
                   run_id: RUN,
-                  tool: "shell",
-                  params: {
+                  tool: approval?.tool ?? "shell",
+                  params: approval?.params ?? {
                     command:
                       "UPDATE_GOLDEN=1 cargo test -p alms-gateway --test sse_golden && git add crates/alms-gateway/tests/golden",
                   },
