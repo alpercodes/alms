@@ -6,7 +6,12 @@ import { agents, activeAgentId, replaceAgents } from '../state/agents.js';
 import { updateAgent, listAgents } from '../api/agents.js';
 import { MODEL_SUGGESTIONS, ModelBadge, providerName } from '../utils/model-display.js';
 import { debugModePatchDelta } from '../utils/debug-mode-patch.js';
-import { buildSettingsPatch, settingsFormFrom, settingsFormWarnings } from '../utils/settings-patch.js';
+import {
+    buildSettingsPatch,
+    saveProblem,
+    settingsFormFrom,
+    settingsFormWarnings,
+} from '../utils/settings-patch.js';
 import { DEBUG_MODE_HINT, SUMMARY_HINT, providerScopeHint } from './settings-copy.js';
 import { SettingsDialog, SaveBar, focusAfterSave } from './settings/dialog.js';
 import { Group, Field, NumberInput, Switch, Choice, Facts, durationNote } from './settings/fields.js';
@@ -21,8 +26,10 @@ import { LLM_PROVIDERS as PROVIDERS } from '../utils/providers.js';
  * new install has to get right before a run can succeed; the rest are
  * tuning, and sit below a rule in the list.
  *
- * The labels "API keys" and "Summaries" are also what the gateway's
- * summary-failure message tells the operator to look for.
+ * The gateway's summary-failure message sends the operator to two of these
+ * by name, as "Settings (Summaries, ...)" and "Settings (API keys)". Those
+ * strings live in crates/alms-runtime/src/summary_failure.rs; a label
+ * renamed here has to be renamed there.
  */
 const SECTIONS = [
     {
@@ -87,22 +94,20 @@ function ApiKeys({ keys, failed, defaultProvider, onChanged }) {
 
     // The control that had focus is gone once a row changes mode; put
     // focus on the row's main action so the keyboard is not left nowhere.
-    const focusRow = (provider) => {
+    const focusOn = (id) => {
         requestAnimationFrame(() => {
-            const btn = document.getElementById(`key-action-${provider}`);
-            if (btn) btn.focus();
+            const el = document.getElementById(id);
+            if (el) el.focus();
         });
     };
+    const focusRow = (provider) => focusOn(`key-action-${provider}`);
 
     const startEdit = (provider) => {
         editing.value = provider;
         removing.value = null;
         draft.value = '';
         error.value = { provider: null, text: '' };
-        requestAnimationFrame(() => {
-            const input = document.getElementById(`key-input-${provider}`);
-            if (input) input.focus();
-        });
+        focusOn(`key-input-${provider}`);
     };
     const stopEdit = (provider) => {
         editing.value = null;
@@ -188,10 +193,10 @@ function ApiKeys({ keys, failed, defaultProvider, onChanged }) {
                                 <span class="key-confirm">Remove the stored ${name} key? Runs on ${name} will fail without one.</span>
                             </div>
                             <div class="key-actions">
-                                <button class="btn btn-danger" type="button" id=${`key-action-${p}`}
+                                <button class="btn btn-danger" type="button"
                                         disabled=${busy.value}
                                         onClick=${() => onRemove(p)}>Remove key</button>
-                                <button class="btn btn-quiet" type="button"
+                                <button class="btn btn-quiet" type="button" id=${`key-keep-${p}`}
                                         onClick=${() => { removing.value = null; focusRow(p); }}>Keep</button>
                             </div>
                         ` : html`
@@ -213,7 +218,9 @@ function ApiKeys({ keys, failed, defaultProvider, onChanged }) {
                                             onClick=${() => {
                                                 removing.value = p;
                                                 error.value = { provider: null, text: '' };
-                                                focusRow(p);
+                                                // Focus lands on the safe answer: a held
+                                                // or repeated Enter must not remove a key.
+                                                focusOn(`key-keep-${p}`);
                                             }}>Remove</button>
                                 `}
                             </div>
@@ -329,38 +336,64 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
     const onSave = async () => {
         saving.value = true;
         saved.value = '';
-        const problems = [];
+
+        // The two halves are stored separately, so either can fail alone.
+        // `null` means that half had nothing to send.
+        let server = null;      // { ok, reasons }
+        let debug = null;       // { ok, reasons }
+        let readBack = true;
 
         if (patch.changed.length > 0) {
             try {
                 await patchSettings(patch.body);
-                await refreshServerDefaults();
+                server = { ok: true, reasons: [] };
             } catch (err) {
                 // A 422 carries { errors: [...] }, one line per rejected field.
-                if (Array.isArray(err.errors) && err.errors.length > 0) problems.push(...err.errors);
-                else problems.push(err.message || 'The server settings were not saved.');
+                const reasons = Array.isArray(err.errors) && err.errors.length > 0
+                    ? err.errors
+                    : [err.message || 'The server did not accept the request.'];
+                server = { ok: false, reasons };
+            }
+            if (server.ok) {
+                readBack = await refreshServerDefaults();
+                // The gateway stores some values in another form than they
+                // were typed: it trims the summary pair and clears a blank
+                // sandbox root. Show what it stored. Left as typed, such a
+                // field would differ from the stored value for ever and
+                // count as unsaved after every save.
+                if (readBack) form.value = settingsFormFrom(serverDefaults.value);
             }
         }
 
         if (debugChanged) {
             try {
                 await updateAgent(activeAgent.id, debugDelta);
-                // So Agent settings shows the new value without a reload.
-                const data = await listAgents();
-                if (data && Array.isArray(data.agents)) replaceAgents(data.agents);
+                debug = { ok: true, reasons: [] };
             } catch (err) {
-                problems.push(errorText(err, 'Debug mode was not saved.'));
+                debug = { ok: false, reasons: [errorText(err, 'The server did not accept the request.')] };
+            }
+            if (debug.ok) {
+                // So Agent settings shows the new value without a reload.
+                // If the list cannot be read, the one field that was just
+                // stored is set in place: the PUT succeeded, so it is true.
+                try {
+                    const data = await listAgents();
+                    if (!data || !Array.isArray(data.agents)) throw new Error('no agent list');
+                    replaceAgents(data.agents);
+                } catch (err) {
+                    console.error('[agents] refresh after debug save failed:', err);
+                    replaceAgents(agents.value.map(a => (
+                        a.id === activeAgent.id ? { ...a, ...debugDelta } : a
+                    )));
+                }
+                debugMode.value = !!debugDelta.debug_mode;
             }
         }
 
         saving.value = false;
-        if (problems.length > 0) {
-            error.value = problems;
-            return;
-        }
-        error.value = null;
-        // No reset: the form already holds what was sent, and the refetch
-        // above made that the stored value, so nothing differs any more.
+        const problem = saveProblem(server, debug, readBack);
+        error.value = problem;
+        if (problem) return;
         saved.value = 'Saved. Applies from the next run.';
         focusAfterSave('settings');
     };
@@ -575,6 +608,7 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
                       hint="Gateway runs are rooted at the project root, not here. A path that doesn\u2019t exist makes runs fail.">
                 ${(a) => html`
                     <input ...${a} class="settings-input sf-mono" type="text" spellcheck="false"
+                           placeholder="."
                            value=${f.sandboxRoot}
                            onInput=${e => set('sandboxRoot')(e.target.value)} />
                 `}

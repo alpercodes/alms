@@ -1,4 +1,4 @@
-import { html, useEffect } from '../../deps.js';
+import { html, useEffect, useState } from '../../deps.js';
 import { focusOnMount, dialogKeys } from '../../utils/dialog.js';
 import { IconX } from '../../utils/icons.js';
 
@@ -41,11 +41,24 @@ import { IconX } from '../../utils/icons.js';
  *   footer      what the footer holds: status and buttons
  *   children    the body of the active section
  */
+/** Where the section list turns from a column into a row. */
+const NARROW = '(max-width: 720px)';
+
 export function SettingsDialog({
     name, title, lead, sections, active, onSelect, unsaved = [], onClose, footer, children,
 }) {
     const current = sections.find(s => s.id === active) || sections[0];
     const tabId = (id) => `${name}-tab-${id}`;
+
+    // The list is a column, and a wrapping row below the breakpoint that
+    // styles/dialogs.css lays it out by. Say which, from the same query.
+    const [stacked, setStacked] = useState(() => window.matchMedia(NARROW).matches);
+    useEffect(() => {
+        const query = window.matchMedia(NARROW);
+        const onChange = () => setStacked(query.matches);
+        query.addEventListener('change', onChange);
+        return () => query.removeEventListener('change', onChange);
+    }, []);
 
     // A new section starts at its top, whatever the last one was scrolled to.
     useEffect(() => {
@@ -112,7 +125,7 @@ export function SettingsDialog({
                 </header>
 
                 <div class="sd-nav" role="tablist" aria-label=${`${title} sections`}
-                     aria-orientation="vertical" onKeyDown=${onNavKeyDown}>
+                     aria-orientation=${stacked ? 'horizontal' : 'vertical'} onKeyDown=${onNavKeyDown}>
                     ${sections.map(s => {
                         const selected = s.id === current.id;
                         const dirty = unsaved.includes(s.id);
@@ -155,6 +168,10 @@ export function SettingsDialog({
  * Save is disabled while there is nothing to save, and the other button
  * reads Close then, since there is nothing to cancel. Save is not disabled
  * while a save runs: it has focus then, and disabling it would drop it.
+ *
+ * `error` is `{ title, items }`: a heading that says what was and was not
+ * saved, and the reasons. A save can half work, so the heading is the
+ * caller's to word.
  */
 export function SaveBar({ count, saving, saved, error, onSave, onClose }) {
     let status = 'No unsaved changes';
@@ -171,10 +188,10 @@ export function SaveBar({ count, saving, saved, error, onSave, onClose }) {
     return html`
         ${error && html`
             <div class="sd-error" role="alert">
-                <strong>Not saved.</strong>
-                ${Array.isArray(error) && error.length > 1
-                    ? html`<ul>${error.map(m => html`<li key=${m}>${m}</li>`)}</ul>`
-                    : html` ${Array.isArray(error) ? error[0] : error}`}
+                <strong>${error.title}</strong>
+                ${error.items.length > 1
+                    ? html`<ul>${error.items.map(m => html`<li key=${m}>${m}</li>`)}</ul>`
+                    : html` ${error.items[0] || ''}`}
             </div>
         `}
         <div class="sd-foot-row">

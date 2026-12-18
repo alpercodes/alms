@@ -8,6 +8,7 @@ import {
 import {
   SETTINGS_FIELDS,
   buildSettingsPatch,
+  saveProblem,
   settingsFormFrom,
   settingsFormWarnings,
 } from "../crates/alms-gateway/static/ui/utils/settings-patch.js";
@@ -145,6 +146,16 @@ describe("buildSettingsPatch", () => {
     expect(buildSettingsPatch({ ...off, anthropicCache: true }, stored).body).toEqual({});
   });
 
+  it("sends nothing for a form opened on values the gateway stores as empty", () => {
+    // An unset sandbox root and an unset summary pair come back as "" and
+    // null. Opening the dialog on them and saving must not write anything.
+    const stored = defaults();
+    stored.tools.sandbox_root = "";
+    const form = settingsFormFrom(stored);
+    expect(form.sandboxRoot).toBe("");
+    expect(buildSettingsPatch(form, stored).changed).toEqual([]);
+  });
+
   it("shows a stored value it has no option for as itself, and does not send it", () => {
     // The fixture's strategy and shell policy are not ones the dialog offers.
     const stored = defaults();
@@ -190,6 +201,50 @@ describe("settingsFormWarnings", () => {
   it("does not judge the compaction shares while the strategy ignores them", () => {
     const form = { ...settingsFormFrom(defaults()), strategy: "truncate", compactTrigger: "0.99" };
     expect(settingsFormWarnings(form)).toEqual({});
+  });
+});
+
+/**
+ * Server settings and Debug mode are stored by two requests. The heading of
+ * the footer's message has to be true for each half.
+ */
+describe("saveProblem", () => {
+  const ok = { ok: true, reasons: [] };
+  const refused = (reason: string) => ({ ok: false, reasons: [reason] });
+
+  it("is silent when everything sent was stored and read back", () => {
+    expect(saveProblem(ok, null, true)).toBeNull();
+    expect(saveProblem(null, ok, true)).toBeNull();
+    expect(saveProblem(ok, ok, true)).toBeNull();
+  });
+
+  it("says Not saved only when nothing was", () => {
+    expect(saveProblem(refused("a"), null, true)).toEqual({ title: "Not saved.", items: ["a"] });
+    expect(saveProblem(refused("a"), refused("b"), true)).toEqual({
+      title: "Not saved.",
+      items: ["a", "b"],
+    });
+  });
+
+  it("names the half that failed when the other was stored", () => {
+    expect(saveProblem(ok, refused("b"), true)?.title).toBe(
+      "Server settings saved. Debug mode not saved.",
+    );
+    expect(saveProblem(refused("a"), ok, true)?.title).toBe(
+      "Debug mode saved. Server settings not saved.",
+    );
+    expect(saveProblem(null, refused("b"), true)?.title).toBe("Debug mode not saved.");
+  });
+
+  it("does not call a stored save a failure because the read-back failed", () => {
+    const problem = saveProblem(ok, null, false);
+    expect(problem?.title).toBe("Saved, but not read back.");
+    // A refused half outranks the read-back note.
+    expect(saveProblem(ok, refused("b"), false)?.title).toBe(
+      "Server settings saved. Debug mode not saved.",
+    );
+    // With no PATCH sent there was nothing to read back.
+    expect(saveProblem(null, ok, false)).toBeNull();
   });
 });
 

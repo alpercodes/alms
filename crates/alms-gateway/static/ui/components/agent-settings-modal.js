@@ -77,12 +77,15 @@ function BudgetField({ id, label, mode, draft, serverValue, changed, warn, onMod
     `;
 }
 
+/** Re-read the agent list. Resolves to whether it could be read. */
 async function refreshAgents() {
     try {
         const data = await listAgents();
         replaceAgents(data.agents || data || []);
+        return true;
     } catch (err) {
         console.error('[agents] fetch failed:', err);
+        return false;
     }
 }
 
@@ -97,10 +100,14 @@ async function refreshAgents() {
  * `agent` is the record the dialog was opened for. The live record of the
  * same id is read from the agents list on every render, so that after a
  * save the form is compared with what was stored and not with what the
- * dialog opened on.
+ * dialog opened on. If the list cannot be re-read after a save, the record
+ * the save itself returned stands in for it.
  */
 export function AgentEditModal({ agent: opened, onClose }) {
-    const agent = agents.value.find(a => a.id === opened.id) || opened;
+    // The record a save returned, held only while the agent list could not
+    // be re-read after it. It is newer than the list, so it wins.
+    const returned = useSignal(null);
+    const agent = returned.value || agents.value.find(a => a.id === opened.id) || opened;
 
     const section = useSignal('general');
     const form = useSignal(agentFormFrom(agent));
@@ -131,16 +138,28 @@ export function AgentEditModal({ agent: opened, onClose }) {
         saved.value = '';
         error.value = null;
         try {
-            await updateAgent(agent.id, patch.body);
-            await refreshAgents();
-            const stored = agents.value.find(a => a.id === agent.id) || agent;
+            // The PUT answers with the record as stored. That, not the list
+            // refresh after it, is what the form is rebuilt from when the
+            // refresh fails: the list would still hold the old values.
+            const record = await updateAgent(agent.id, patch.body);
+            const listed = await refreshAgents();
+            const stored = listed
+                ? agents.value.find(a => a.id === agent.id) || record
+                : record;
+            returned.value = listed ? null : stored;
             form.value = agentFormFrom(stored);
-            saved.value = patch.changed.includes('telegram')
+            const outcome = patch.changed.includes('telegram')
                 ? 'Saved. The Telegram change needs a server restart.'
                 : 'Saved. Applies from the next run.';
+            saved.value = listed
+                ? outcome
+                : `${outcome} The agent list could not be refreshed, so other views may show the old values until it is.`;
             focusAfterSave('agent-edit');
         } catch (err) {
-            error.value = err.error?.message || err.message || 'The agent was not saved.';
+            error.value = {
+                title: 'Not saved.',
+                items: [err.error?.message || err.message || 'The server did not accept the request.'],
+            };
         } finally {
             saving.value = false;
         }

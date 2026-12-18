@@ -124,8 +124,44 @@ test("rendered markdown: a heading sits nearer to what it heads than to what cam
   expect(codeGap).toBeGreaterThanOrEqual(itemGap);
   expect(codeGap).toBeLessThan(above);
 
+  // The block rules must not outrank the heading and rule distances. A code
+  // block, a table or a quote sets 16px after itself for prose only: a
+  // heading that follows keeps its own distance, and so does a rule.
+  const margin = (target: Locator) =>
+    target.evaluate((el) => parseFloat(getComputedStyle(el).marginTop));
+  const prev = (target: Locator) => target.locator("xpath=preceding-sibling::*[1]");
+  const isCode = (target: Locator) =>
+    target.evaluate((el) => el.matches("pre, .code-block-wrapper"));
+
+  // "Code block, then the next section": the commonest shape in a report.
+  const afterCode = body.locator("h2", { hasText: "Open questions" });
+  expect(await isCode(prev(afterCode))).toBe(true);
+  expect(await margin(afterCode)).toBe(32);
+  expect(await gap(prev(afterCode), afterCode)).toBe(32);
+
+  // A rule after a table.
+  const rule = body.locator("hr");
+  expect(await prev(rule).evaluate((el) => el.tagName)).toBe("TABLE");
+  expect(await margin(rule)).toBe(24);
+
+  // A code block straight after a sub-heading belongs to that heading, as a
+  // paragraph or a table there would.
+  const underHeading = body
+    .locator("h3", { hasText: "Check a host" })
+    .locator("xpath=following-sibling::*[1]");
+  expect(await isCode(underHeading)).toBe(true);
+  expect(await margin(underHeading)).toBe(8);
+  const tableUnderHeading = body
+    .locator("h3", { hasText: "Kernel support" })
+    .locator("xpath=following-sibling::*[1]");
+  expect(await margin(tableUnderHeading)).toBe(8);
+
+  // Prose after a block, and a block after prose, are both set off.
+  expect(await margin(codeBlock)).toBe(16);
+  expect(await margin(codeBlock.locator("xpath=following-sibling::*[1]"))).toBe(16);
+
   // The table is a block of its own and is not wider than the message.
-  const table = body.locator("table");
+  const table = body.locator("table").first();
   const [tableBox, bodyBox] = await Promise.all([table.boundingBox(), body.boundingBox()]);
   expect(tableBox && bodyBox && tableBox.width <= bodyBox.width + 1).toBe(true);
 });
@@ -158,9 +194,22 @@ test("a long DM: each message is apart from the next, and the work between them 
   }
 });
 
-test("light theme: the same report", async ({ page }) => {
+test("light theme: the same report, on the same scale", async ({ page }) => {
   await openReport(page, "light");
   await scrollShots(page, "desktop-light-report");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  // The scale is theme-independent: a theme must not bring its own margins.
+  const log = page.locator("#messages");
+  const rows = log.locator(":scope > *");
+  const second = log.locator(":scope > .msg.user").nth(1);
+  const index = await second.evaluate((el) =>
+    Array.from(el.parentElement?.children ?? []).indexOf(el),
+  );
+  expect(await gap(rows.nth(index - 1), second)).toBe(32);
+  const tools = log.locator(".tc-row");
+  expect(await gap(tools.nth(1), tools.nth(2))).toBeLessThanOrEqual(2);
+  expect(await log.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
 test.describe("narrow viewport", () => {

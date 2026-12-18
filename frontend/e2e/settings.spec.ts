@@ -128,6 +128,7 @@ test("Settings: the section list is a tablist that the arrow keys walk", async (
   await open(page);
   const dialog = await openSettings(page);
 
+  await expect(dialog.getByRole("tablist")).toHaveAttribute("aria-orientation", "vertical");
   await section(dialog, "API keys").focus();
   await page.keyboard.press("ArrowDown");
   await expect(section(dialog, "Models")).toBeFocused();
@@ -305,8 +306,12 @@ test("Settings: an API key is added, replaced and removed from its own row", asy
   // Remove asks once, and Keep backs out.
   await dialog.getByRole("button", { name: "Remove Anthropic key" }).click();
   await expect(row("Anthropic")).toContainText("Remove the stored Anthropic key?");
-  await dialog.getByRole("button", { name: "Keep" }).click();
+  // Focus is on the safe answer, so a repeated Enter does not remove the key.
+  await expect(dialog.getByRole("button", { name: "Keep" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(row("Anthropic")).toContainText("Stored");
   expect(removed).toEqual([]);
+  await expect(dialog.getByRole("button", { name: "Replace Anthropic key" })).toBeFocused();
   await dialog.getByRole("button", { name: "Remove Anthropic key" }).click();
   await dialog.getByRole("button", { name: "Remove key" }).click();
   await expect(row("Anthropic")).toContainText("No key");
@@ -373,6 +378,105 @@ test("Settings: a stored value the dialog has no option for is shown as itself",
     dialog.getByRole("radiogroup", { name: "Shell" }).getByRole("radio", { name: /^guarded/ }),
   ).toBeChecked();
   await expect(status(dialog)).toHaveText("No unsaved changes");
+});
+
+test("Settings: a value the gateway stores in another form is shown as stored, and is not left unsaved", async ({
+  page,
+}) => {
+  // The gateway trims the summary pair and a blank sandbox root. The form
+  // must take the stored form after a save: left as typed it would differ
+  // from the stored value for ever, stay marked, and resend on every Save.
+  const patches: unknown[] = [];
+  await open(page, { onSettingsPatch: (body) => void patches.push(body) });
+  const dialog = await openSettings(page);
+
+  await section(dialog, "Summaries").click();
+  await dialog.getByLabel("Provider", { exact: true }).selectOption("openrouter");
+  const model = dialog.getByLabel("Model", { exact: true });
+  await model.fill("z-ai/glm-5.2  ");
+  await section(dialog, "Tools").click();
+  await dialog.getByLabel("Sandbox root").fill("   ");
+  await expect(status(dialog)).toHaveText("3 unsaved changes");
+
+  await save(dialog).click();
+  await expect(status(dialog)).toHaveText("Saved. Applies from the next run.");
+  // Sent as typed: trimming these is the gateway's job, and the payload is unchanged.
+  expect(patches).toEqual([
+    {
+      context: { summary_model: "z-ai/glm-5.2  ", summary_provider: "openrouter" },
+      tools: { sandbox_root: "   " },
+    },
+  ]);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(save(dialog)).toBeDisabled();
+  for (const name of ["Summaries", "Tools"]) {
+    await expect(section(dialog, name)).toHaveAccessibleName(name);
+  }
+  // Shown as stored.
+  await section(dialog, "Summaries").click();
+  await expect(model).toHaveValue("z-ai/glm-5.2");
+  // Nothing is left to lose, so a click beside the dialog closes it again.
+  await page.mouse.click(8, 8);
+  await expect(dialog).toHaveCount(0);
+  expect(patches).toHaveLength(1);
+});
+
+test("Settings: saved but not readable back is said, and is not called unsaved or failed", async ({
+  page,
+}) => {
+  const readFault = { refused: false };
+  const patches: unknown[] = [];
+  await open(page, { readFault, onSettingsPatch: (body) => void patches.push(body) });
+  const dialog = await openSettings(page);
+
+  await section(dialog, "Tools").click();
+  await dialog.getByLabel("Sandbox root").fill("./work");
+  readFault.refused = true;
+  await save(dialog).click();
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("Saved, but not read back.");
+  await expect(alert).not.toContainText("Not saved.");
+  await expect(dialog.getByLabel("Sandbox root")).toHaveValue("./work");
+  expect(patches).toEqual([{ tools: { sandbox_root: "./work" } }]);
+
+  // Once the gateway can be read, saving again reads it and the dialog is clean.
+  readFault.refused = false;
+  await save(dialog).click();
+  await expect(status(dialog)).toHaveText("Saved. Applies from the next run.");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(save(dialog)).toBeDisabled();
+});
+
+test("Settings: when only Debug mode is refused, the heading says the server settings were saved", async ({
+  page,
+}) => {
+  const patches: unknown[] = [];
+  await open(page, { onSettingsPatch: (body) => void patches.push(body) });
+  await page.route(`**/agents/${ATLAS}`, (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({
+          status: 500,
+          json: { error: { code: "INTERNAL", message: "registry is locked" } },
+        })
+      : route.fallback(),
+  );
+  const dialog = await openSettings(page);
+
+  await section(dialog, "Tools").click();
+  await dialog.getByLabel("Sandbox root").fill("./work");
+  await section(dialog, "Diagnostics").click();
+  await dialog.getByRole("switch", { name: "Debug mode for atlas" }).check();
+  await expect(status(dialog)).toHaveText("2 unsaved changes");
+
+  await save(dialog).click();
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("Server settings saved. Debug mode not saved.");
+  await expect(alert).toContainText("registry is locked");
+  expect(patches).toEqual([{ tools: { sandbox_root: "./work" } }]);
+  // Only the half that was refused is still waiting.
+  await expect(status(dialog)).toHaveText("1 unsaved change");
+  await expect(section(dialog, "Tools")).toHaveAccessibleName("Tools");
+  await expect(section(dialog, "Diagnostics")).toHaveAccessibleName("Diagnostics, unsaved changes");
 });
 
 const AGENT_SECTIONS = ["General", "Reasoning", "Summaries", "Telegram", "Debug"] as const;
@@ -523,21 +627,78 @@ test("Agent settings: opened from the Agents view it edits that agent, and a fai
   ).toBeFocused();
 });
 
-test("light theme: both dialogs", async ({ page }) => {
+test("Agent settings: if the agent list cannot be re-read after a save, the form shows what the save returned", async ({
+  page,
+}) => {
+  const readFault = { refused: false };
+  const updates: unknown[] = [];
+  await open(page, { readFault, onAgentUpdate: (_id, body) => void updates.push(body) });
+  const dialog = await openAgentSettings(page);
+
+  await dialog.getByLabel("Description").fill("Coordinator");
+  await dialog.getByLabel("Model", { exact: true }).fill("claude-sonnet-4-6");
+  readFault.refused = true;
+  await save(dialog).click();
+
+  // Saved is true, and so is the caveat. The values are the stored ones,
+  // not the list's old ones.
+  await expect(status(dialog)).toHaveText(
+    "Saved. Applies from the next run. The agent list could not be refreshed, so other views may show the old values until it is.",
+  );
+  await expect(dialog.getByLabel("Description")).toHaveValue("Coordinator");
+  await expect(dialog.getByLabel("Model", { exact: true })).toHaveValue("claude-sonnet-4-6");
+  await expect(save(dialog)).toBeDisabled();
+  expect(updates).toEqual([{ description: "Coordinator", model: "claude-sonnet-4-6" }]);
+
+  // A later edit is diffed against the returned record: only it is sent.
+  readFault.refused = false;
+  await dialog.getByLabel("Description").fill("Plans the work");
+  await expect(status(dialog)).toHaveText("1 unsaved change");
+  await save(dialog).click();
+  await expect(status(dialog)).toHaveText("Saved. Applies from the next run.");
+  expect(updates[1]).toEqual({ description: "Plans the work" });
+});
+
+test("light theme: both dialogs fit the window and mark an unsaved field", async ({ page }) => {
   await open(page, {}, "light");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  const fits = async (target: Locator) => {
+    await expect(target).toBeInViewport({ ratio: 1 });
+    expect(
+      await target.getByRole("tabpanel").evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+  };
+  /** Colour of the unsaved bar on the row holding `control`, as the browser resolved it. */
+  const rowMark = (control: Locator) =>
+    control.evaluate((el) => {
+      const row = el.closest(".sf");
+      return row ? getComputedStyle(row).borderLeftColor : "";
+    });
   const dialog = await openSettings(page);
+  await fits(dialog);
   await shot(page, "settings-desktop-light-api-keys");
   await section(dialog, "Models").click();
-  await dialog.getByLabel("Model", { exact: true }).fill("z-ai/glm-5.2");
+  const model = dialog.getByLabel("Model", { exact: true });
+  const clean = await rowMark(model);
+  await model.fill("z-ai/glm-5.2");
+  // The unsaved mark is this theme's amber (--hold), not the dark theme's.
+  await expect(model).toHaveAccessibleDescription(/Not saved yet\./);
+  const marked = await rowMark(model);
+  expect(marked).not.toBe(clean);
+  expect(marked).toBe("rgb(138, 86, 0)");
+  await fits(dialog);
   await shot(page, "settings-desktop-light-models");
-  await section(dialog, "Context").click();
-  await shot(page, "settings-desktop-light-context");
-  await section(dialog, "Tools").click();
-  await shot(page, "settings-desktop-light-tools");
+  for (const name of ["Context", "Tools"]) {
+    await section(dialog, name).click();
+    await fits(dialog);
+    await shot(page, `settings-desktop-light-${name.toLowerCase()}`);
+  }
   await page.keyboard.press("Escape");
   const agent = await openAgentSettings(page);
+  await fits(agent);
   await shot(page, "agent-desktop-light-general");
   await section(agent, "Reasoning").click();
+  await fits(agent);
   await shot(page, "agent-desktop-light-reasoning");
 });
 
@@ -550,6 +711,8 @@ test.describe("narrow viewport", () => {
       await open(page, { onSettingsPatch: (body) => void patches.push(body) }, theme);
       const dialog = await openSettings(page);
 
+      // The list lies across the top here, and says so.
+      await expect(dialog.getByRole("tablist")).toHaveAttribute("aria-orientation", "horizontal");
       // Every section is in view in the list: none is scrolled out of sight.
       for (const name of SETTINGS_SECTIONS) {
         await expect(section(dialog, name)).toBeInViewport({ ratio: 1 });
@@ -583,7 +746,9 @@ test.describe("narrow viewport", () => {
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
       // Settings opened from the drawer, and gives focus back to it.
-      await page.locator("#sidebar").getByRole("button", { name: "Close sessions" }).click();
+      const drawer = page.locator("#sidebar");
+      await expect(drawer.getByRole("button", { name: "Settings" })).toBeFocused();
+      await drawer.getByRole("button", { name: "Close sessions" }).click();
 
       const agent = await openAgentSettings(page);
       await expect(save(agent)).toBeInViewport({ ratio: 1 });

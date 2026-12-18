@@ -10,12 +10,20 @@ import { fetchSettings } from '../api/settings.js';
 // overrides live on the agent record (Agents panel).
 export const serverDefaults = signal({});
 
-/** Re-fetch server defaults after a PATCH /settings update. */
+/**
+ * Re-fetch server defaults after a PATCH /settings update.
+ *
+ * @returns {Promise<boolean>} whether the stored values were read. On
+ *   `false` the cached defaults are what they were before the PATCH, and a
+ *   caller that compares against them must not treat them as current.
+ */
 export async function refreshServerDefaults() {
     try {
         const data = await fetchSettings();
         serverDefaults.value = data;
+        return true;
     } catch (err) {
         console.error('[settings] refresh failed:', err);
+        return false;
     }
 }

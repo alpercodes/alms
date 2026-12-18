@@ -67,10 +67,10 @@ const KINDS = {
         delta: (value, stored) => (value && value !== (stored || '') ? value : undefined),
     }),
     /** Free text where the empty string is a real value: it clears. */
-    text: (fallback = '') => ({
-        init: (stored) => stored || fallback,
+    text: {
+        init: (stored) => stored || '',
         delta: (value, stored) => (value !== (stored || '') ? value : undefined),
-    }),
+    },
     /**
      * Free text the server rejects when empty (the default model and
      * provider: "no server default" is not a runnable state). Trimmed, as
@@ -121,13 +121,13 @@ const optionalInt = {
 export const SETTINGS_FIELDS = [
     { key: 'model', section: 'models', path: ['model'], ...KINDS.required },
     { key: 'provider', section: 'models', path: ['provider'], ...KINDS.required },
-    { key: 'summaryModel', section: 'summaries', path: ['context', 'summary_model'], ...KINDS.text() },
-    { key: 'summaryProvider', section: 'summaries', path: ['context', 'summary_provider'], ...KINDS.text() },
+    { key: 'summaryModel', section: 'summaries', path: ['context', 'summary_model'], ...KINDS.text },
+    { key: 'summaryProvider', section: 'summaries', path: ['context', 'summary_provider'], ...KINDS.text },
 
     { key: 'anthropicThinking', section: 'reasoning', path: ['llm', 'anthropic', 'thinking_budget_tokens'], ...optionalInt },
     { key: 'anthropicCache', section: 'reasoning', path: ['llm', 'anthropic', 'prompt_cache_enabled'], ...KINDS.toggled(true) },
     // `""` is the explicit clear: it resets a stored effort back to none.
-    { key: 'openaiEffort', section: 'reasoning', path: ['llm', 'openai', 'reasoning_effort'], ...KINDS.text() },
+    { key: 'openaiEffort', section: 'reasoning', path: ['llm', 'openai', 'reasoning_effort'], ...KINDS.text },
     { key: 'geminiThinking', section: 'reasoning', path: ['llm', 'gemini', 'thinking_budget'], ...optionalInt },
     { key: 'geminiCache', section: 'reasoning', path: ['llm', 'gemini', 'cache_enabled'], ...KINDS.toggled(true) },
     // `0` is passed through so the server's own 422 is what the operator reads.
@@ -139,7 +139,11 @@ export const SETTINGS_FIELDS = [
     { key: 'compactRetain', section: 'context', path: ['context', 'compact_retain_pct'], ...KINDS.float },
 
     { key: 'shellPolicy', section: 'tools', path: ['tools', 'shell_policy'], ...KINDS.choice('sandboxed') },
-    { key: 'sandboxRoot', section: 'tools', path: ['tools', 'sandbox_root'], ...KINDS.text('.') },
+    // Stored empty means "no override", and the form shows it empty (with
+    // "." as the placeholder). Filling "." in for it would make the form
+    // differ from the stored value the moment it opened, and send a write
+    // nobody asked for on every save.
+    { key: 'sandboxRoot', section: 'tools', path: ['tools', 'sandbox_root'], ...KINDS.text },
     { key: 'toolTimeout', section: 'tools', path: ['tools', 'timeout_secs'], ...KINDS.int },
     { key: 'maxOutputBytes', section: 'tools', path: ['tools', 'max_output_bytes'], ...KINDS.int },
 
@@ -224,4 +228,37 @@ export function settingsFormWarnings(form) {
     if (hasProvider && !hasModel) warnings.summaryModel = 'Name a model for the summary provider.';
 
     return warnings;
+}
+
+/**
+ * What to tell the operator when a save did not go through whole.
+ *
+ * Server settings and Debug mode are stored by two requests, so one can be
+ * stored while the other is refused. The heading says which is which; a
+ * blanket "Not saved." would be false for the half that was.
+ *
+ * @param {{ok: boolean, reasons: string[]}|null} server  `PATCH /settings`, or null if not sent
+ * @param {{ok: boolean, reasons: string[]}|null} debug   `PUT /agents/{id}`, or null if not sent
+ * @param {boolean} readBack  the stored settings could be read after the PATCH
+ * @returns {{title: string, items: string[]}|null} null when everything was stored and read
+ */
+export function saveProblem(server, debug, readBack) {
+    const serverFailed = !!server && !server.ok;
+    const debugFailed = !!debug && !debug.ok;
+    const items = [...(server?.reasons || []), ...(debug?.reasons || [])];
+
+    if (serverFailed && debugFailed) return { title: 'Not saved.', items };
+    if (serverFailed) {
+        return { title: debug ? 'Debug mode saved. Server settings not saved.' : 'Not saved.', items };
+    }
+    if (debugFailed) {
+        return { title: server ? 'Server settings saved. Debug mode not saved.' : 'Debug mode not saved.', items };
+    }
+    if (server && !readBack) {
+        return {
+            title: 'Saved, but not read back.',
+            items: ['The stored values could not be read from the server, so the fields you changed still show as unsaved. Saving again is harmless and reads them again.'],
+        };
+    }
+    return null;
 }

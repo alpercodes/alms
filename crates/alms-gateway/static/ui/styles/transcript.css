@@ -164,11 +164,14 @@
 .markdown-body h2 { font-size: var(--fs-md); }
 .markdown-body h3,
 .markdown-body h4 { font-size: var(--fs-base); }
-.markdown-body > pre,
-.markdown-body > .code-block-wrapper,
-.markdown-body > table,
-.markdown-body > blockquote,
-.markdown-body > :is(pre, .code-block-wrapper, table, blockquote) + * { margin-top: var(--s-4); }
+/* :where(), not :is() or a bare class: both of those would give these
+   rules the weight of `.code-block-wrapper` and let "after a code block"
+   outrank the heading and rule distances above, and "is a code block"
+   outrank "follows a heading" below. With no weight of their own they
+   lose to every rule that names an element, which is the order wanted:
+   a heading after code keeps its 32px, code after a heading sits at 8px. */
+.markdown-body > :where(pre, .code-block-wrapper, table, blockquote),
+.markdown-body > :where(pre, .code-block-wrapper, table, blockquote) + * { margin-top: var(--s-4); }
 .markdown-body > p + :is(ul, ol),
 .markdown-body > :is(h1, h2, h3, h4) + * { margin-top: var(--s-2); }
 .markdown-body > hr + * { margin-top: var(--s-6); }

@@ -373,6 +373,18 @@ function reportMessages() {
         "- Reword 4.4 to name the minimum kernel.",
         "- Decide whether `/tmp` should be writable, then make the code and the document agree.",
         "",
+        "### Check a host",
+        "",
+        "```sh",
+        "uname -r",
+        "```",
+        "",
+        "## Open questions",
+        "",
+        "| Question | Owner |",
+        "| --- | --- |",
+        "| Should `/tmp` be writable? | atlas |",
+        "",
         "---",
         "",
         "I have not changed any file.",
@@ -660,6 +672,11 @@ export interface ConsoleOptions {
   readonly agentOverrides?: Record<string, Record<string, unknown>>;
   /** Called with the body of every `PATCH /settings`. Return a 422 error list to reject it. */
   readonly onSettingsPatch?: (body: unknown) => readonly string[] | void;
+  /**
+   * Refuse `GET /settings` and `GET /agents` while `refused` is true, read on
+   * each request: a gateway that takes a save and then cannot be read back.
+   */
+  readonly readFault?: { refused: boolean };
   /** Called with the agent id and body of every `PUT /agents/{id}`. */
   readonly onAgentUpdate?: (id: string, body: unknown) => void;
   /** Called with the body of every `PUT /auth/keys`. */
@@ -674,6 +691,25 @@ function mergeInto(target: Record<string, unknown>, patch: Record<string, unknow
     const current = target[key];
     if (isRecord(value) && isRecord(current)) mergeInto(current, value);
     else target[key] = value;
+  }
+}
+
+/**
+ * What the gateway does to a few values before it stores them: the summary
+ * pair is trimmed and an empty half is unset, and a blank sandbox root is
+ * cleared. `GET /settings` then reports the stored form, not the typed one.
+ */
+function normalizeStored(stored: Record<string, unknown>) {
+  const context = stored.context;
+  if (isRecord(context)) {
+    for (const key of ["summary_model", "summary_provider"]) {
+      const value = context[key];
+      if (typeof value === "string") context[key] = value.trim() || null;
+    }
+  }
+  const tools = stored.tools;
+  if (isRecord(tools) && typeof tools.sandbox_root === "string") {
+    tools.sandbox_root = tools.sandbox_root.trim();
   }
 }
 
@@ -749,6 +785,7 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
     onAgentUpdate,
     onKeySet,
     onKeyRemove,
+    readFault,
   } = options;
   let liveServed = false;
   // What the fixture gateway has stored: a save in a dialog changes it, and
@@ -778,10 +815,15 @@ export async function installConsole(page: Page, options: ConsoleOptions = {}) {
         return route.fulfill({ status: 422, json: { errors } });
       }
       mergeInto(stored, body);
+      normalizeStored(stored);
       return route.fulfill({ json: { status: "ok" } });
     }
-    if (path === "/settings") return route.fulfill({ json: stored });
+    if (path === "/settings") {
+      if (readFault?.refused) return route.abort("connectionrefused");
+      return route.fulfill({ json: stored });
+    }
     if (path === "/agents" && method === "GET") {
+      if (readFault?.refused) return route.abort("connectionrefused");
       return route.fulfill({ json: { agents: settings().agents.map((a) => agentRecord(a)) } });
     }
     const agentPut = /^\/agents\/([^/]+)$/.exec(path);

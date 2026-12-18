@@ -1,4 +1,4 @@
-import{a as e,c as t,i as n,l as r,n as i,o as a,r as o,s,u as c}from"./index-DX3sVO8H.js";import{n as l,t as u}from"./deps-CU93wvo3.js";import{A as d,C as f,D as p,E as m,M as h,N as g,O as _,P as v,S as y,T as b,_ as x,a as S,b as C,c as w,d as T,f as ee,g as E,h as D,i as te,j as O,l as ne,m as re,o as k,p as A,r as ie,s as ae,t as oe,u as se,v as ce,w as le,x as ue,y as de}from"./pending-messages-bwH0fo94.js";import{A as fe,B as pe,C as me,D as he,E as ge,F as _e,I as ve,M as ye,N as be,P as xe,R as Se,S as Ce,T as we,_ as Te,a as Ee,c as De,d as j,f as Oe,h as ke,j as Ae,k as je,l as Me,n as Ne,o as Pe,p as Fe,r as Ie,s as Le,t as Re,u as ze,v as Be,w as Ve,x as He}from"./use-session-stream-C-APhCc-.js";import{t as M}from"./entity-state-Dvifu_4n.js";import{a as Ue,n as N,r as P,t as We}from"./agents-Bc5Z2rIH.js";import{activeRunId as F,clearRuns as Ge,replaceRuns as Ke,runListGeneration as qe,selectedRunId as Je}from"./runs-DhT_MF92.js";import{a as Ye,i as Xe,o as Ze,r as Qe}from"./chat-actions-uXEv39RD.js";import{agentSwitchLoading as $e,bootRetryAvailable as et,runBoot as tt,sessionSwitchLoading as nt,setRunBoot as rt}from"./loading-B7C3xrg3.js";import{n as it,t as at}from"./select-generation-DvILpFQd.js";import{n as ot,o as st,r as ct,t as lt}from"./runs-Cb2Ce6nZ.js";import{a as ut,i as dt,r as ft,t as pt}from"./load-session-TXa7Sb5D.js";var mt=()=>O(`/settings`),ht=e=>h(`/settings`,e),gt=a({});async function _t(){try{gt.value=await mt()}catch(e){console.error(`[settings] refresh failed:`,e)}}var I=a(null),L=a(null),R=null,vt=null,z=0,yt=null,B=null,V=null;function bt(e,t){let n=t&&t.streamEpoch!=null?String(t.streamEpoch):null;if(Ct(),t&&(t.retry||t.manual)||Ee(`agent-events`),!e)return;V!==null&&(clearTimeout(V),V=null);let r=localStorage.getItem(`alms_auth_token`),i=new URLSearchParams;r&&i.set(`token`,r),t&&t.lastEventId!=null&&i.set(`last_event_id`,String(t.lastEventId)),n&&i.set(`stream_epoch`,n);let a=i.toString(),o=`/events/session-activity${a?`?`+a:``}`,s=new EventSource(o);R=s,vt=e,t&&t.retry||(z=0),yt=t&&t.lastEventId!=null?t.lastEventId:null,B=n;let c=!1,l=!1,u=!1,d=!1,f=null,p=null,m=0,h=!1,g=(e,t,n)=>ne(e,t,n,B),_=async(e,t=B)=>{let n=Number.isSafeInteger(e)?e:null,r=t;if(u){d=!0,p===r?n!=null&&(f=f==null?n:Math.max(f,n)):(p=r,f=n);return}if(s!==R)return;u=!0;let i=se(n,r),a=null;try{a=await pe(null,{includeDms:!0})}catch(e){console.error(`[agent-events] activity reconciliation failed:`,e)}if(s!==R){w(i);return}a?ee(i,a.sessions||[])?m=0:(d=!0,f=n,p=r):w(i),u=!1;let o=d,c=f,l=p;if(d=!1,f=null,p=null,o&&s===R){_(c,l);return}if(!a&&s===R){m++;let e=Math.min(1e3*2**(m-1),3e4);s._reconciliationRetryTimer=setTimeout(()=>{s._reconciliationRetryTimer=null,s===R&&_(null)},e)}};s.addEventListener(`open`,()=>{if(s!==R)return;let e=c||!!(t&&t.reconcileOnOpen);c=!0,l=!0,z=0,Ee(`agent-events`),e&&_(null)});let v=async(t,n)=>{if(!(h||s!==R)){h=!0,s.close(),console.error(`[agent-events] rejected live event; reconciling:`,n);try{let n=await pe(null,{includeDms:!0});if(s!==R)return;re(n.sessions||[],t,B),R=null,bt(e,{lastEventId:t,streamEpoch:B,reconcileOnOpen:!0})}catch(e){console.error(`[agent-events] contract reconciliation failed:`,e),Le(`agent-events`)}}},y=(e,t)=>s.addEventListener(e,n=>{if(s!==R)return;let r=n.lastEventId,i=r&&/^\d+$/.test(r)?Number(r):null;try{let a=globalThis.__almsContracts;if(!a)throw Error(`Frontend contract bridge is not installed`);t({data:a.parseSseJsonPayload(e,n.data),lastEventId:n.lastEventId}),i!=null&&(yt=r)}catch(t){i==null?(console.error(`[agent-events]`,e,`handler failed:`,t),s.close(),Le(`agent-events`)):v(i,t)}});y(`session_activity_started`,e=>{let t=e.data,n=/^\d+$/.test(e.lastEventId)?Number(e.lastEventId):null;g(`session_activity_started`,t,n)}),y(`session_activity_ended`,e=>{let t=e.data,n=/^\d+$/.test(e.lastEventId)?Number(e.lastEventId):null;g(`session_activity_ended`,t,n)}),y(`stream_state`,e=>{let t=e.data,n=!!(B&&t.stream_epoch&&B!==t.stream_epoch);if(t.stream_epoch&&(B=t.stream_epoch),t.requires_reconciliation||n){let e=Number.isSafeInteger(t.newest)?t.newest:null;_(e)}}),s.onerror=()=>{if(s!==R)return;let t=l;if(l=!1,t&&s.readyState!==EventSource.CLOSED)return;s.close(),z++,z>=4&&(z===4&&console.warn(`[agent-events] still unreachable after`,z,`attempts for agent`,e,`— retrying in the background`),De(`agent-events`));let n=Math.min(2e3*2**(z-1),3e4),r=e,i=yt,a=B;V=setTimeout(()=>{V=null,vt===r&&bt(r,{lastEventId:i,streamEpoch:a,reconcileOnOpen:!0,retry:!0})},n)}}function xt(){if(z=0,R&&R.readyState===EventSource.OPEN)return;let e=vt;e?bt(e,{lastEventId:yt,streamEpoch:B,reconcileOnOpen:!0,manual:!0}):Ee(`agent-events`)}ze(xt);function St(){Ct(),Ee(`agent-events`)}function Ct(){R&&=(R._reconciliationRetryTimer!=null&&(clearTimeout(R._reconciliationRetryTimer),R._reconciliationRetryTimer=null),R.close(),null),vt=null,yt=null,B=null,V!==null&&(clearTimeout(V),V=null)}function wt(e,t){return!t||typeof t!=`string`?e??null:t===e?null:t}function Tt(e){return!e||typeof e!=`string`?null:e}function Et(e,t){return!t||typeof t!=`string`||!e||typeof e!=`string`?!1:e===t}function Dt(e){let t=new Map;if(!Array.isArray(e))return t;for(let n of e){if(!n||typeof n.agent_id!=`string`||!n.agent_id)continue;let e=t.get(n.agent_id);e?e.push(n):t.set(n.agent_id,[n])}return t}function Ot(e,t){if(!e||!t||typeof t!=`string`)return!1;if(e.session_type===`notification`)return ft(e.agent_name,t);if(e.session_type===`dm`){let n=e.participants;return Array.isArray(n)&&n.some(e=>ft(e,t))}return!1}function kt(e,t){if(!Array.isArray(e))return[];let n=e.map((e,n)=>({s:e,idx:n,owned:+!Ot(e,t)}));return n.sort((e,t)=>e.owned-t.owned||e.idx-t.idx),n.map(e=>e.s)}function At(e){return Array.isArray(e)?e.filter(e=>e&&e.session_type!==`notification`&&e.session_type!==`job`&&e.session_type!==`subagent`):[]}function jt(e){return Array.isArray(e)?e.filter(e=>e&&e.session_type===`job`):[]}function Mt(e){return Array.isArray(e)?e.filter(e=>e&&e.session_type===`subagent`):[]}function Nt(e){return!!e&&e.session_type!==`subagent`}var Pt=`alms_active_agent`,H=0;function Ft(e){return`alms_active_session_${e}`}function It(e,t){e&&t&&localStorage.setItem(Ft(e),t)}function Lt(e,t,n){if(n){let e=t.find(e=>e.id===n);if(e)return e}let r=localStorage.getItem(Ft(e));if(r){let e=t.find(e=>e.id===r);if(e)return e}return t[0]||null}async function Rt(e,t){let n=localStorage.getItem(Ft(e));if(!n||t.some(e=>e.id===n))return null;try{return await Se(n),n}catch(t){return t&&t.status===404&&localStorage.removeItem(Ft(e)),null}}async function zt(){try{let e=await mt();gt.value=e,Ue(e.agents||[]);let t=localStorage.getItem(Pt),n=P.value.find(e=>e.is_default),r=P.value[0],i=P.value.find(e=>e.id===t)||n||r;i&&(N.value=i.id,ue.value=Tt(i.id),localStorage.setItem(Pt,i.id),await Vt(i.id))}catch(e){throw console.error(`[boot] failed:`,e),e}}async function Bt(){try{return(await pe(null,{includeDms:!0})).sessions||[]}catch(e){return console.error(`[fetchCrossAgentSurfaces] failed:`,e),[]}}async function Vt(e,t){let n=++H,r=!1;try{let[i,a]=await Promise.all([pe(e,{includeDms:!1}),Bt()]);if(n!==H)return;let o=At(i.sessions||[]);m(o,a),re([...o,...a]),bt(e),r=!0;let s=t?null:await Rt(e,o);if(n!==H)return;if(s)x.value=s,It(e,s),await pt(s,{isStale:()=>n!==H,logPrefix:`loadAgentSessions:hidden`});else if(o.length>0){let r=Lt(e,o,t);x.value=r.id,It(e,r.id),await pt(r.id,{isStale:()=>n!==H,logPrefix:`loadAgentSessions`})}else{let t=await _e(e,`web-chat-`+Date.now());if(n!==H)return;let[r,i]=await Promise.all([pe(e,{includeDms:!1}),Bt()]);if(n!==H)return;m(At(r.sessions||[]),i),x.value=t.session_id,Ye([],t.session_id),Ke(t.session_id,[]),Ie(t.session_id)}}catch(t){if(n!==H)return;console.error(`[loadAgentSessions] failed:`,t),r||bt(e,{reconcileOnOpen:!0})}}async function Ht(e,t){if(!P.value.find(t=>t.id===e))return;Re(),St(),at(),N.value=e,ue.value=Tt(e),localStorage.setItem(Pt,e),$e.value=!0,x.value=null,Je.value=null,p(),Ye([]),A.value=[],I.value=null,L.value=null,Ve();let n=Vt(e,t&&t.targetSessionId),r=H;try{await n}finally{r===H&&($e.value=!1)}}var Ut=a(!1);function Wt(){Ut.value=!Ut.value}function Gt(){Ut.value=!1}var Kt=a(!1),qt=a(`keys`);function Jt(e){qt.value=typeof e==`string`?e:`keys`,Kt.value=!0}function Yt(){Kt.value=!1}var U=a(`connecting...`),W=(e,t=16)=>u`<svg class="icon" width=${t} height=${t} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${e}</svg>`,Xt=()=>W(u`<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/>`),Zt=()=>W(u`<circle cx="6" cy="5.5" r="2.25"/><path d="M2 13c0-2.2 1.8-3.5 4-3.5s4 1.3 4 3.5"/><path d="M10.5 3.6a2.25 2.25 0 010 3.8M12 9.8c1.2.5 2 1.6 2 3.2"/>`),Qt=()=>W(u`<path d="M2 4.5a1 1 0 011-1h3l1.5 1.5H13a1 1 0 011 1v6a1 1 0 01-1 1H3a1 1 0 01-1-1z"/>`),$t=()=>W(u`<rect x="2.5" y="3.5" width="11" height="10" rx="1"/><path d="M5.5 2v3M10.5 2v3M2.5 7h11"/>`),en=()=>W(u`<path d="M4 4l8 8M12 4l-8 8"/>`),tn=()=>W(u`<path d="M8 13V3M8 3L4 7M8 3l4 4"/>`),nn=()=>W(u`<rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor"/>`),rn=()=>W(u`<circle cx="8" cy="8" r="2"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/>`),an=()=>W(u`<path d="M8 3.5v9M3.5 8h9"/>`),on=()=>W(u`<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>`),sn=()=>W(u`<circle cx="8" cy="8" r="2.75"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/>`),cn=()=>W(u`<path d="M13 9.5A5.5 5.5 0 016.5 3 5.5 5.5 0 1013 9.5z"/>`),ln=()=>W(u`<path d="M2.5 4h7M2.5 8h11M2.5 12h5"/><circle cx="12" cy="4" r="1.25"/><circle cx="10" cy="12" r="1.25"/>`),un=()=>W(u`<path d="M1.5 8.5h3l1.5-4 3 7.5 1.5-3.5h4"/>`),dn=()=>W(u`<path d="M4 2.5h6l2.5 2.5v8.5H4z"/><path d="M6.25 8.5l1.25 1.25 2.25-2.5"/>`),fn=()=>W(u`<path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/>`),pn=()=>W(u`<path d="M13 8H3M3 8l4-4M3 8l4 4"/>`),mn=()=>W(u`<path d="M4 11V7.5a4 4 0 018 0V11l1 1.5H3z"/><path d="M6.75 14h2.5"/>`),hn=()=>W(u`<path d="M2.5 5.5h10M12.5 5.5l-2.5-2.5M13.5 10.5h-10M3.5 10.5l2.5 2.5"/>`),gn=()=>W(u`<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M4.5 9.5c0-2 7-1 7-2"/>`),_n=()=>W(u`<path d="M14 2L2 7l4.5 2L9 14z"/><path d="M6.5 9L14 2"/>`),vn=()=>W(u`<path d="M13 8a5 5 0 11-1.5-3.6"/><path d="M13 3v2.5h-2.5"/>`);async function G(t,n){if(!t||t===x.value)return;Gt();let r=_.value.find(e=>e.id===t)||de.value.find(e=>e.id===t);if(r&&r.session_type!==`dm`&&r.session_type!==`notification`&&r.session_type!==`job`&&r.agent_id&&N.value&&r.agent_id!==N.value&&P.value.some(e=>e.id===r.agent_id)){await Ht(r.agent_id,{targetSessionId:t});return}let i=at();Re(),e(()=>{x.value=t,Ge(),Je.value=null,Ye([],t),A.value=[],L.value=null,Ve(),he.value=null,nt.value=!0}),It(N.value,t);try{await pt(t,{isStale:()=>i!==it,logPrefix:n&&n.logPrefix||`navigateToSession`})}finally{i===it&&(nt.value=!1)}}var yn=`alms.composer.draft.`,bn=`alms.composer.queue.`,xn=64*1024,Sn=50,Cn=256*1024;function wn(){try{return typeof window<`u`&&!!window.localStorage}catch{return!1}}function Tn(e){return yn+e}function En(e){return bn+e}function Dn(e){if(!e||!wn())return``;try{let t=localStorage.getItem(Tn(e));return typeof t==`string`?t:``}catch{return``}}function On(e,t){if(!(!e||!wn())){if(!t){try{localStorage.removeItem(Tn(e))}catch{}return}try{localStorage.setItem(Tn(e),t)}catch{try{let n=t.length>xn?t.slice(0,xn):t;localStorage.setItem(Tn(e),n),n.length<t.length&&console.warn(`[composer-storage] draft truncated from %d to %d chars on save (storage quota)`,t.length,n.length)}catch{console.warn(`[composer-storage] draft not persisted (storage rejected both full and truncated writes); in-memory textarea is still authoritative`)}}}}function kn(e){if(!(!e||!wn()))try{localStorage.removeItem(Tn(e))}catch{}}function An(e){if(!e||!wn())return[];try{let t=localStorage.getItem(En(e));if(!t)return[];let n=JSON.parse(t);return Array.isArray(n)?n.slice(0,Sn).filter(e=>e&&typeof e.text==`string`).map(e=>({text:e.text})):[]}catch{return[]}}function jn(e,t){if(!(!e||!wn()))try{if(!Array.isArray(t)||t.length===0){localStorage.removeItem(En(e));return}let n=t.slice(0,Sn).map(e=>({text:e.text})),r=JSON.stringify(n);for(;r.length>Cn&&n.length>0;)n=n.slice(0,-1),r=JSON.stringify(n);if(n.length===0){localStorage.removeItem(En(e));return}localStorage.setItem(En(e),r)}catch{}}function Mn(e){if(!(!e||!wn()))try{localStorage.removeItem(En(e))}catch{}}function Nn(e){kn(e),Mn(e)}function Pn(e,t,n){return!n||!Array.isArray(e)||e[0]!==t?e:e.slice(1)}function Fn({restoredQueue:e,activeRunId:t,activeAgentId:n}){return!Array.isArray(e)||e.length===0?{drain:!1,head:null,remaining:[]}:t||!n?{drain:!1,head:null,remaining:e}:{drain:!0,head:e[0],remaining:e.slice(1)}}var In={chat:{Icon:Xt,cls:``,label:`Chat session`},dm:{Icon:hn,cls:`dm`,label:`DM conversation`},notification:{Icon:mn,cls:`notification`,label:`Notification session`},job:{Icon:$t,cls:`job`,label:`Job session`},subagent:{Icon:gn,cls:`subagent`,label:`Subagent session`},telegram:{Icon:_n,cls:`telegram`,label:`Telegram session`}};function Ln(e){return In[e.session_type]||In.chat}function Rn(e,t,n,r){if(e===t&&n)return!0;let i=r[e];return!!(i&&!i.finished)}function zn(e){return G(e,{logPrefix:`selectSession`})}async function Bn(){if(N.value){Re(),at();try{let t=`web-chat-`+Date.now(),n=await _e(N.value,t),[r,i]=await Promise.all([pe(N.value,{includeDms:!0}),Bt()]);e(()=>{m(r.sessions||[],i),x.value=n.session_id,It(N.value,n.session_id),Je.value=null,Ye([],n.session_id),A.value=[],Ke(n.session_id,[]),L.value=null,Ve()}),Ie(n.session_id)}catch(e){console.error(`[newSession] failed:`,e)}}}function Vn(e){let t=e.participants;return Array.isArray(t)&&t.length>=2?t.join(` and `):e.context_id||e.id.slice(0,8)}function Hn(e){return e.agent_name?`notifications`:e.context_id||e.id.slice(0,8)}function Un(e){let t=e.context_id||``;return t.startsWith(`job_`)&&t.length>4?`job `+t.slice(4,12):t||e.id.slice(0,8)}function Wn(e){return e.agent_name?`subagent`:e.context_id||e.id.slice(0,8)}function Gn(e){return e.session_type===`dm`?Vn(e):e.session_type===`notification`?Hn(e):e.session_type===`job`?Un(e):e.session_type===`subagent`?Wn(e):e.context_id||e.id.slice(0,8)}function Kn(e){if(e.session_type===`notification`&&e.agent_name)return e.agent_name;if(e.session_type===`job`&&e.agent_id){let t=P.value.find(t=>t.id===e.agent_id);return t?t.name:null}if(e.session_type===`subagent`&&e.parent_agent_id){let t=P.value.find(t=>t.id===e.parent_agent_id);return t?t.name:null}return null}function qn(e,t){return e.session_type===`subagent`?`Invoked by `+t:`Owned by `+t}function Jn({session:t,activeAgentName:n}){let r=i(!1),a=i(null),o=x.value,s=t.id===o,c=Rn(t.id,o,F.value,T.value),l=Ln(t),d=l.cls?` session-item-`+l.cls:``,f=e=>{e.stopPropagation(),r.value=!0,a.value=setTimeout(()=>{r.value=!1},3e3)},p=async n=>{n.stopPropagation(),a.value&&=(clearTimeout(a.value),null),r.value=!1;try{await ve(t.id),Nn(t.id),Qe(t.id),Ge(t.id),t.id===x.value&&(Re(),e(()=>{x.value=null,Je.value=null,L.value=null,Ve(),A.value=[]}));let[n,r]=await Promise.all([pe(N.value,{includeDms:!0}),Bt()]);m(n.sessions||[],r)}catch(e){console.error(`[deleteSession] failed:`,e)}},h=e=>{e.stopPropagation(),a.value&&=(clearTimeout(a.value),null),r.value=!1},g=Gn(t),_=t.session_type===`chat`?``:`
+import{a as e,c as t,i as n,l as r,n as i,o as a,r as o,s,u as c}from"./index-BxQ4XB3i.js";import{n as l,t as u}from"./deps-B2-lNvwM.js";import{A as d,C as f,D as p,E as m,M as h,N as g,O as _,P as v,S as y,T as b,_ as x,a as S,b as C,c as w,d as T,f as ee,g as E,h as D,i as te,j as O,l as ne,m as re,o as k,p as A,r as ie,s as ae,t as oe,u as se,v as ce,w as le,x as ue,y as de}from"./pending-messages-BznZSazk.js";import{A as fe,B as pe,C as me,D as he,E as ge,F as _e,I as ve,M as ye,N as be,P as xe,R as Se,S as Ce,T as we,_ as Te,a as Ee,c as De,d as j,f as Oe,h as ke,j as Ae,k as je,l as Me,n as Ne,o as Pe,p as Fe,r as Ie,s as Le,t as Re,u as ze,v as Be,w as Ve,x as He}from"./use-session-stream-C73VrouR.js";import{t as M}from"./entity-state-Dvifu_4n.js";import{a as Ue,n as N,r as P,t as We}from"./agents-zIU8_0Kq.js";import{activeRunId as F,clearRuns as Ge,replaceRuns as Ke,runListGeneration as qe,selectedRunId as Je}from"./runs-BTMYXc0C.js";import{a as Ye,i as Xe,o as Ze,r as Qe}from"./chat-actions-uXEv39RD.js";import{agentSwitchLoading as $e,bootRetryAvailable as et,runBoot as tt,sessionSwitchLoading as nt,setRunBoot as rt}from"./loading-BcDH2Rxr.js";import{n as it,t as at}from"./select-generation-DvILpFQd.js";import{n as ot,o as st,r as ct,t as lt}from"./runs-DIH5kmn1.js";import{a as ut,i as dt,r as ft,t as pt}from"./load-session-CYj21jib.js";var mt=()=>O(`/settings`),ht=e=>h(`/settings`,e),I=a({});async function gt(){try{return I.value=await mt(),!0}catch(e){return console.error(`[settings] refresh failed:`,e),!1}}var L=a(null),R=a(null),z=null,_t=null,B=0,vt=null,V=null,yt=null;function bt(e,t){let n=t&&t.streamEpoch!=null?String(t.streamEpoch):null;if(Ct(),t&&(t.retry||t.manual)||Ee(`agent-events`),!e)return;yt!==null&&(clearTimeout(yt),yt=null);let r=localStorage.getItem(`alms_auth_token`),i=new URLSearchParams;r&&i.set(`token`,r),t&&t.lastEventId!=null&&i.set(`last_event_id`,String(t.lastEventId)),n&&i.set(`stream_epoch`,n);let a=i.toString(),o=`/events/session-activity${a?`?`+a:``}`,s=new EventSource(o);z=s,_t=e,t&&t.retry||(B=0),vt=t&&t.lastEventId!=null?t.lastEventId:null,V=n;let c=!1,l=!1,u=!1,d=!1,f=null,p=null,m=0,h=!1,g=(e,t,n)=>ne(e,t,n,V),_=async(e,t=V)=>{let n=Number.isSafeInteger(e)?e:null,r=t;if(u){d=!0,p===r?n!=null&&(f=f==null?n:Math.max(f,n)):(p=r,f=n);return}if(s!==z)return;u=!0;let i=se(n,r),a=null;try{a=await pe(null,{includeDms:!0})}catch(e){console.error(`[agent-events] activity reconciliation failed:`,e)}if(s!==z){w(i);return}a?ee(i,a.sessions||[])?m=0:(d=!0,f=n,p=r):w(i),u=!1;let o=d,c=f,l=p;if(d=!1,f=null,p=null,o&&s===z){_(c,l);return}if(!a&&s===z){m++;let e=Math.min(1e3*2**(m-1),3e4);s._reconciliationRetryTimer=setTimeout(()=>{s._reconciliationRetryTimer=null,s===z&&_(null)},e)}};s.addEventListener(`open`,()=>{if(s!==z)return;let e=c||!!(t&&t.reconcileOnOpen);c=!0,l=!0,B=0,Ee(`agent-events`),e&&_(null)});let v=async(t,n)=>{if(!(h||s!==z)){h=!0,s.close(),console.error(`[agent-events] rejected live event; reconciling:`,n);try{let n=await pe(null,{includeDms:!0});if(s!==z)return;re(n.sessions||[],t,V),z=null,bt(e,{lastEventId:t,streamEpoch:V,reconcileOnOpen:!0})}catch(e){console.error(`[agent-events] contract reconciliation failed:`,e),Le(`agent-events`)}}},y=(e,t)=>s.addEventListener(e,n=>{if(s!==z)return;let r=n.lastEventId,i=r&&/^\d+$/.test(r)?Number(r):null;try{let a=globalThis.__almsContracts;if(!a)throw Error(`Frontend contract bridge is not installed`);t({data:a.parseSseJsonPayload(e,n.data),lastEventId:n.lastEventId}),i!=null&&(vt=r)}catch(t){i==null?(console.error(`[agent-events]`,e,`handler failed:`,t),s.close(),Le(`agent-events`)):v(i,t)}});y(`session_activity_started`,e=>{let t=e.data,n=/^\d+$/.test(e.lastEventId)?Number(e.lastEventId):null;g(`session_activity_started`,t,n)}),y(`session_activity_ended`,e=>{let t=e.data,n=/^\d+$/.test(e.lastEventId)?Number(e.lastEventId):null;g(`session_activity_ended`,t,n)}),y(`stream_state`,e=>{let t=e.data,n=!!(V&&t.stream_epoch&&V!==t.stream_epoch);if(t.stream_epoch&&(V=t.stream_epoch),t.requires_reconciliation||n){let e=Number.isSafeInteger(t.newest)?t.newest:null;_(e)}}),s.onerror=()=>{if(s!==z)return;let t=l;if(l=!1,t&&s.readyState!==EventSource.CLOSED)return;s.close(),B++,B>=4&&(B===4&&console.warn(`[agent-events] still unreachable after`,B,`attempts for agent`,e,`— retrying in the background`),De(`agent-events`));let n=Math.min(2e3*2**(B-1),3e4),r=e,i=vt,a=V;yt=setTimeout(()=>{yt=null,_t===r&&bt(r,{lastEventId:i,streamEpoch:a,reconcileOnOpen:!0,retry:!0})},n)}}function xt(){if(B=0,z&&z.readyState===EventSource.OPEN)return;let e=_t;e?bt(e,{lastEventId:vt,streamEpoch:V,reconcileOnOpen:!0,manual:!0}):Ee(`agent-events`)}ze(xt);function St(){Ct(),Ee(`agent-events`)}function Ct(){z&&=(z._reconciliationRetryTimer!=null&&(clearTimeout(z._reconciliationRetryTimer),z._reconciliationRetryTimer=null),z.close(),null),_t=null,vt=null,V=null,yt!==null&&(clearTimeout(yt),yt=null)}function wt(e,t){return!t||typeof t!=`string`?e??null:t===e?null:t}function Tt(e){return!e||typeof e!=`string`?null:e}function Et(e,t){return!t||typeof t!=`string`||!e||typeof e!=`string`?!1:e===t}function Dt(e){let t=new Map;if(!Array.isArray(e))return t;for(let n of e){if(!n||typeof n.agent_id!=`string`||!n.agent_id)continue;let e=t.get(n.agent_id);e?e.push(n):t.set(n.agent_id,[n])}return t}function Ot(e,t){if(!e||!t||typeof t!=`string`)return!1;if(e.session_type===`notification`)return ft(e.agent_name,t);if(e.session_type===`dm`){let n=e.participants;return Array.isArray(n)&&n.some(e=>ft(e,t))}return!1}function kt(e,t){if(!Array.isArray(e))return[];let n=e.map((e,n)=>({s:e,idx:n,owned:+!Ot(e,t)}));return n.sort((e,t)=>e.owned-t.owned||e.idx-t.idx),n.map(e=>e.s)}function At(e){return Array.isArray(e)?e.filter(e=>e&&e.session_type!==`notification`&&e.session_type!==`job`&&e.session_type!==`subagent`):[]}function jt(e){return Array.isArray(e)?e.filter(e=>e&&e.session_type===`job`):[]}function Mt(e){return Array.isArray(e)?e.filter(e=>e&&e.session_type===`subagent`):[]}function Nt(e){return!!e&&e.session_type!==`subagent`}var Pt=`alms_active_agent`,H=0;function Ft(e){return`alms_active_session_${e}`}function It(e,t){e&&t&&localStorage.setItem(Ft(e),t)}function Lt(e,t,n){if(n){let e=t.find(e=>e.id===n);if(e)return e}let r=localStorage.getItem(Ft(e));if(r){let e=t.find(e=>e.id===r);if(e)return e}return t[0]||null}async function Rt(e,t){let n=localStorage.getItem(Ft(e));if(!n||t.some(e=>e.id===n))return null;try{return await Se(n),n}catch(t){return t&&t.status===404&&localStorage.removeItem(Ft(e)),null}}async function zt(){try{let e=await mt();I.value=e,Ue(e.agents||[]);let t=localStorage.getItem(Pt),n=P.value.find(e=>e.is_default),r=P.value[0],i=P.value.find(e=>e.id===t)||n||r;i&&(N.value=i.id,ue.value=Tt(i.id),localStorage.setItem(Pt,i.id),await Vt(i.id))}catch(e){throw console.error(`[boot] failed:`,e),e}}async function Bt(){try{return(await pe(null,{includeDms:!0})).sessions||[]}catch(e){return console.error(`[fetchCrossAgentSurfaces] failed:`,e),[]}}async function Vt(e,t){let n=++H,r=!1;try{let[i,a]=await Promise.all([pe(e,{includeDms:!1}),Bt()]);if(n!==H)return;let o=At(i.sessions||[]);m(o,a),re([...o,...a]),bt(e),r=!0;let s=t?null:await Rt(e,o);if(n!==H)return;if(s)x.value=s,It(e,s),await pt(s,{isStale:()=>n!==H,logPrefix:`loadAgentSessions:hidden`});else if(o.length>0){let r=Lt(e,o,t);x.value=r.id,It(e,r.id),await pt(r.id,{isStale:()=>n!==H,logPrefix:`loadAgentSessions`})}else{let t=await _e(e,`web-chat-`+Date.now());if(n!==H)return;let[r,i]=await Promise.all([pe(e,{includeDms:!1}),Bt()]);if(n!==H)return;m(At(r.sessions||[]),i),x.value=t.session_id,Ye([],t.session_id),Ke(t.session_id,[]),Ie(t.session_id)}}catch(t){if(n!==H)return;console.error(`[loadAgentSessions] failed:`,t),r||bt(e,{reconcileOnOpen:!0})}}async function Ht(e,t){if(!P.value.find(t=>t.id===e))return;Re(),St(),at(),N.value=e,ue.value=Tt(e),localStorage.setItem(Pt,e),$e.value=!0,x.value=null,Je.value=null,p(),Ye([]),A.value=[],L.value=null,R.value=null,Ve();let n=Vt(e,t&&t.targetSessionId),r=H;try{await n}finally{r===H&&($e.value=!1)}}var Ut=a(!1);function Wt(){Ut.value=!Ut.value}function Gt(){Ut.value=!1}var Kt=a(!1),qt=a(`keys`);function Jt(e){qt.value=typeof e==`string`?e:`keys`,Kt.value=!0}function Yt(){Kt.value=!1}var U=a(`connecting...`),W=(e,t=16)=>u`<svg class="icon" width=${t} height=${t} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${e}</svg>`,Xt=()=>W(u`<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/>`),Zt=()=>W(u`<circle cx="6" cy="5.5" r="2.25"/><path d="M2 13c0-2.2 1.8-3.5 4-3.5s4 1.3 4 3.5"/><path d="M10.5 3.6a2.25 2.25 0 010 3.8M12 9.8c1.2.5 2 1.6 2 3.2"/>`),Qt=()=>W(u`<path d="M2 4.5a1 1 0 011-1h3l1.5 1.5H13a1 1 0 011 1v6a1 1 0 01-1 1H3a1 1 0 01-1-1z"/>`),$t=()=>W(u`<rect x="2.5" y="3.5" width="11" height="10" rx="1"/><path d="M5.5 2v3M10.5 2v3M2.5 7h11"/>`),en=()=>W(u`<path d="M4 4l8 8M12 4l-8 8"/>`),tn=()=>W(u`<path d="M8 13V3M8 3L4 7M8 3l4 4"/>`),nn=()=>W(u`<rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor"/>`),rn=()=>W(u`<circle cx="8" cy="8" r="2"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/>`),an=()=>W(u`<path d="M8 3.5v9M3.5 8h9"/>`),on=()=>W(u`<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>`),sn=()=>W(u`<circle cx="8" cy="8" r="2.75"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/>`),cn=()=>W(u`<path d="M13 9.5A5.5 5.5 0 016.5 3 5.5 5.5 0 1013 9.5z"/>`),ln=()=>W(u`<path d="M2.5 4h7M2.5 8h11M2.5 12h5"/><circle cx="12" cy="4" r="1.25"/><circle cx="10" cy="12" r="1.25"/>`),un=()=>W(u`<path d="M1.5 8.5h3l1.5-4 3 7.5 1.5-3.5h4"/>`),dn=()=>W(u`<path d="M4 2.5h6l2.5 2.5v8.5H4z"/><path d="M6.25 8.5l1.25 1.25 2.25-2.5"/>`),fn=()=>W(u`<path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/>`),pn=()=>W(u`<path d="M13 8H3M3 8l4-4M3 8l4 4"/>`),mn=()=>W(u`<path d="M4 11V7.5a4 4 0 018 0V11l1 1.5H3z"/><path d="M6.75 14h2.5"/>`),hn=()=>W(u`<path d="M2.5 5.5h10M12.5 5.5l-2.5-2.5M13.5 10.5h-10M3.5 10.5l2.5 2.5"/>`),gn=()=>W(u`<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M4.5 9.5c0-2 7-1 7-2"/>`),_n=()=>W(u`<path d="M14 2L2 7l4.5 2L9 14z"/><path d="M6.5 9L14 2"/>`),vn=()=>W(u`<path d="M13 8a5 5 0 11-1.5-3.6"/><path d="M13 3v2.5h-2.5"/>`);async function G(t,n){if(!t||t===x.value)return;Gt();let r=_.value.find(e=>e.id===t)||de.value.find(e=>e.id===t);if(r&&r.session_type!==`dm`&&r.session_type!==`notification`&&r.session_type!==`job`&&r.agent_id&&N.value&&r.agent_id!==N.value&&P.value.some(e=>e.id===r.agent_id)){await Ht(r.agent_id,{targetSessionId:t});return}let i=at();Re(),e(()=>{x.value=t,Ge(),Je.value=null,Ye([],t),A.value=[],R.value=null,Ve(),he.value=null,nt.value=!0}),It(N.value,t);try{await pt(t,{isStale:()=>i!==it,logPrefix:n&&n.logPrefix||`navigateToSession`})}finally{i===it&&(nt.value=!1)}}var yn=`alms.composer.draft.`,bn=`alms.composer.queue.`,xn=64*1024,Sn=50,Cn=256*1024;function wn(){try{return typeof window<`u`&&!!window.localStorage}catch{return!1}}function Tn(e){return yn+e}function En(e){return bn+e}function Dn(e){if(!e||!wn())return``;try{let t=localStorage.getItem(Tn(e));return typeof t==`string`?t:``}catch{return``}}function On(e,t){if(!(!e||!wn())){if(!t){try{localStorage.removeItem(Tn(e))}catch{}return}try{localStorage.setItem(Tn(e),t)}catch{try{let n=t.length>xn?t.slice(0,xn):t;localStorage.setItem(Tn(e),n),n.length<t.length&&console.warn(`[composer-storage] draft truncated from %d to %d chars on save (storage quota)`,t.length,n.length)}catch{console.warn(`[composer-storage] draft not persisted (storage rejected both full and truncated writes); in-memory textarea is still authoritative`)}}}}function kn(e){if(!(!e||!wn()))try{localStorage.removeItem(Tn(e))}catch{}}function An(e){if(!e||!wn())return[];try{let t=localStorage.getItem(En(e));if(!t)return[];let n=JSON.parse(t);return Array.isArray(n)?n.slice(0,Sn).filter(e=>e&&typeof e.text==`string`).map(e=>({text:e.text})):[]}catch{return[]}}function jn(e,t){if(!(!e||!wn()))try{if(!Array.isArray(t)||t.length===0){localStorage.removeItem(En(e));return}let n=t.slice(0,Sn).map(e=>({text:e.text})),r=JSON.stringify(n);for(;r.length>Cn&&n.length>0;)n=n.slice(0,-1),r=JSON.stringify(n);if(n.length===0){localStorage.removeItem(En(e));return}localStorage.setItem(En(e),r)}catch{}}function Mn(e){if(!(!e||!wn()))try{localStorage.removeItem(En(e))}catch{}}function Nn(e){kn(e),Mn(e)}function Pn(e,t,n){return!n||!Array.isArray(e)||e[0]!==t?e:e.slice(1)}function Fn({restoredQueue:e,activeRunId:t,activeAgentId:n}){return!Array.isArray(e)||e.length===0?{drain:!1,head:null,remaining:[]}:t||!n?{drain:!1,head:null,remaining:e}:{drain:!0,head:e[0],remaining:e.slice(1)}}var In={chat:{Icon:Xt,cls:``,label:`Chat session`},dm:{Icon:hn,cls:`dm`,label:`DM conversation`},notification:{Icon:mn,cls:`notification`,label:`Notification session`},job:{Icon:$t,cls:`job`,label:`Job session`},subagent:{Icon:gn,cls:`subagent`,label:`Subagent session`},telegram:{Icon:_n,cls:`telegram`,label:`Telegram session`}};function Ln(e){return In[e.session_type]||In.chat}function Rn(e,t,n,r){if(e===t&&n)return!0;let i=r[e];return!!(i&&!i.finished)}function zn(e){return G(e,{logPrefix:`selectSession`})}async function Bn(){if(N.value){Re(),at();try{let t=`web-chat-`+Date.now(),n=await _e(N.value,t),[r,i]=await Promise.all([pe(N.value,{includeDms:!0}),Bt()]);e(()=>{m(r.sessions||[],i),x.value=n.session_id,It(N.value,n.session_id),Je.value=null,Ye([],n.session_id),A.value=[],Ke(n.session_id,[]),R.value=null,Ve()}),Ie(n.session_id)}catch(e){console.error(`[newSession] failed:`,e)}}}function Vn(e){let t=e.participants;return Array.isArray(t)&&t.length>=2?t.join(` and `):e.context_id||e.id.slice(0,8)}function Hn(e){return e.agent_name?`notifications`:e.context_id||e.id.slice(0,8)}function Un(e){let t=e.context_id||``;return t.startsWith(`job_`)&&t.length>4?`job `+t.slice(4,12):t||e.id.slice(0,8)}function Wn(e){return e.agent_name?`subagent`:e.context_id||e.id.slice(0,8)}function Gn(e){return e.session_type===`dm`?Vn(e):e.session_type===`notification`?Hn(e):e.session_type===`job`?Un(e):e.session_type===`subagent`?Wn(e):e.context_id||e.id.slice(0,8)}function Kn(e){if(e.session_type===`notification`&&e.agent_name)return e.agent_name;if(e.session_type===`job`&&e.agent_id){let t=P.value.find(t=>t.id===e.agent_id);return t?t.name:null}if(e.session_type===`subagent`&&e.parent_agent_id){let t=P.value.find(t=>t.id===e.parent_agent_id);return t?t.name:null}return null}function qn(e,t){return e.session_type===`subagent`?`Invoked by `+t:`Owned by `+t}function Jn({session:t,activeAgentName:n}){let r=i(!1),a=i(null),o=x.value,s=t.id===o,c=Rn(t.id,o,F.value,T.value),l=Ln(t),d=l.cls?` session-item-`+l.cls:``,f=e=>{e.stopPropagation(),r.value=!0,a.value=setTimeout(()=>{r.value=!1},3e3)},p=async n=>{n.stopPropagation(),a.value&&=(clearTimeout(a.value),null),r.value=!1;try{await ve(t.id),Nn(t.id),Qe(t.id),Ge(t.id),t.id===x.value&&(Re(),e(()=>{x.value=null,Je.value=null,R.value=null,Ve(),A.value=[]}));let[n,r]=await Promise.all([pe(N.value,{includeDms:!0}),Bt()]);m(n.sessions||[],r)}catch(e){console.error(`[deleteSession] failed:`,e)}},h=e=>{e.stopPropagation(),a.value&&=(clearTimeout(a.value),null),r.value=!1},g=Gn(t),_=t.session_type===`chat`?``:`
 Type: `+t.session_type,v=Kn(t);return u`
         <div class="session-item${d}${Ot(t,n)?` session-item-active-agent`:``} ${s?`active`:``} ${c?`has-run`:``}"
              role="option"
@@ -132,7 +132,7 @@ Context: `+t.context_id+_}
                 New session
             </button>
         </div>
-    `}var K=a(null),q=a(`agents`);function tr(e){K.value===e?K.value=null:(K.value=e,q.value=e)}var nr=`alms_theme`;function rr(){let e=localStorage.getItem(nr);return e===`dark`||e===`light`?e:typeof window<`u`&&typeof window.matchMedia==`function`&&window.matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`}var J=a(rr());function ir(){let e=J.value===`dark`?`light`:`dark`;J.value=e,localStorage.setItem(nr,e),document.documentElement.setAttribute(`data-theme`,e)}document.documentElement.setAttribute(`data-theme`,J.value);var ar=o(()=>gt.value.posture||`guarded`),or={guarded:`Server default posture: runs you start ask for approval before any tool call that is not auto-approved`,autonomous:`Server default posture: tool calls run without asking for approval`,full_control:`Server default posture: tool calls run without asking for approval`};function sr(e,t=!1){return e===`connected`&&t?`hold`:e===`connected`?`ok`:e===`running`?`busy`:e===`error`||e===`offline`?`fail`:`idle`}function cr(e,t=!1,n=!1){return e===`connected`&&t?n?`Live updates stopped`:`Reconnecting…`:e===`connected`?`Connected`:e===`offline`?`Gateway unreachable`:e===`connecting...`?`Connecting`:e}function lr(e){let t=Ut.value;tr(e),Gt(),t&&requestAnimationFrame(()=>{let t=document.getElementById(`panel-tab-`+e)||document.querySelector(`.topbar [aria-controls="sidebar"]`);t&&t.focus({preventScroll:!0})})}function ur(e){if(e.key!==`Escape`)return;e.stopPropagation(),Gt();let t=document.querySelector(`.topbar [aria-controls="sidebar"]`);t&&t.focus({preventScroll:!0})}function dr(){let e=ar.value,t=Ut.value,n=K.value;return u`
+    `}var K=a(null),q=a(`agents`);function tr(e){K.value===e?K.value=null:(K.value=e,q.value=e)}var nr=`alms_theme`;function rr(){let e=localStorage.getItem(nr);return e===`dark`||e===`light`?e:typeof window<`u`&&typeof window.matchMedia==`function`&&window.matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`}var J=a(rr());function ir(){let e=J.value===`dark`?`light`:`dark`;J.value=e,localStorage.setItem(nr,e),document.documentElement.setAttribute(`data-theme`,e)}document.documentElement.setAttribute(`data-theme`,J.value);var ar=o(()=>I.value.posture||`guarded`),or={guarded:`Server default posture: runs you start ask for approval before any tool call that is not auto-approved`,autonomous:`Server default posture: tool calls run without asking for approval`,full_control:`Server default posture: tool calls run without asking for approval`};function sr(e,t=!1){return e===`connected`&&t?`hold`:e===`connected`?`ok`:e===`running`?`busy`:e===`error`||e===`offline`?`fail`:`idle`}function cr(e,t=!1,n=!1){return e===`connected`&&t?n?`Live updates stopped`:`Reconnecting…`:e===`connected`?`Connected`:e===`offline`?`Gateway unreachable`:e===`connecting...`?`Connecting`:e}function lr(e){let t=Ut.value;tr(e),Gt(),t&&requestAnimationFrame(()=>{let t=document.getElementById(`panel-tab-`+e)||document.querySelector(`.topbar [aria-controls="sidebar"]`);t&&t.focus({preventScroll:!0})})}function ur(e){if(e.key!==`Escape`)return;e.stopPropagation(),Gt();let t=document.querySelector(`.topbar [aria-controls="sidebar"]`);t&&t.focus({preventScroll:!0})}function dr(){let e=ar.value,t=Ut.value,n=K.value;return u`
         ${t&&u`<div class="sidebar-backdrop" onClick=${Gt}></div>`}
         <aside id="sidebar" class=${t?`sidebar-open`:``} aria-label="Sessions and system"
                onKeyDown=${t?ur:void 0}>
@@ -1183,32 +1183,32 @@ Context: `+t.context_id+_}
             <span class="model-default-label">Default</span>
             <${pa} provider=${i} />
         </span>
-    `:u`<span class="model-display model-display--muted">unknown</span>`}function _a(e){return e===`Enter`||e===` `}function va(e){return!e||typeof e.key!=`string`||e.defaultPrevented?!1:_a(e.key)}function ya(e){return!(!e||e.defaultPrevented)}function ba(e,t){let n=!!e,r=!!t;return n===r?{}:{debug_mode:r}}function xa(e){return e==null?`inherit`:e===0?`disable`:`custom`}var Sa=e=>e&&e>0?String(e):``;function Ca(e){return{description:e.description||``,model:e.model||``,provider:e.provider||``,posture:e.posture||``,thinkingMode:xa(e.thinking_budget_tokens),thinkingDraft:Sa(e.thinking_budget_tokens),effort:e.reasoning_effort||``,geminiMode:xa(e.gemini_thinking_budget),geminiDraft:Sa(e.gemini_thinking_budget),summaryProvider:e.summary_provider||``,summaryModel:e.summary_model||``,debugMode:!!e.debug_mode,telegramAction:`keep`,telegramToken:``}}var wa={description:`description`,model:`model`,provider:`provider`,posture:`posture`,thinking_budget_tokens:`thinking`,clear_thinking_budget_tokens:`thinking`,reasoning_effort:`effort`,clear_reasoning_effort:`effort`,gemini_thinking_budget:`gemini`,clear_gemini_thinking_budget:`gemini`,summary_provider:`summaryProvider`,clear_summary_provider:`summaryProvider`,summary_model:`summaryModel`,clear_summary_model:`summaryModel`,debug_mode:`debugMode`,telegram_token:`telegram`},Ta={description:`general`,model:`general`,provider:`general`,posture:`general`,thinking:`reasoning`,effort:`reasoning`,gemini:`reasoning`,summaryProvider:`summaries`,summaryModel:`summaries`,telegram:`telegram`,debugMode:`debug`};function Ea(e,t,n,r,i){if(n===`inherit`)i!=null&&(e[`clear_${t}`]=!0);else if(n===`disable`)i!==0&&(e[t]=0);else if(n===`custom`){let n=parseInt(r,10);!isNaN(n)&&n>=0&&n!==i&&(e[t]=n)}}function Da(e,t,n,r){let i=(n||``).trim();i!==(r||``)&&(i===``?e[`clear_${t}`]=!0:e[t]=i)}function Oa(e,t){let n={};e.description!==(t.description||``)&&(n.description=e.description),(e.model||``)!==(t.model||``)&&(n.model=e.model||``),(e.posture||``)!==(t.posture||``)&&(n.posture=e.posture||``),(e.provider||``)!==(t.provider||``)&&(n.provider=e.provider||``),e.telegramAction===`set`&&e.telegramToken.trim()?n.telegram_token=e.telegramToken.trim():e.telegramAction===`remove`&&(n.telegram_token=``),Ea(n,`thinking_budget_tokens`,e.thinkingMode,e.thinkingDraft,t.thinking_budget_tokens);let r=t.reasoning_effort||null;e.effort===``?r!=null&&(n.clear_reasoning_effort=!0):e.effort!==r&&(n.reasoning_effort=e.effort),Ea(n,`gemini_thinking_budget`,e.geminiMode,e.geminiDraft,t.gemini_thinking_budget),Da(n,`summary_provider`,e.summaryProvider,t.summary_provider),Da(n,`summary_model`,e.summaryModel,t.summary_model),Object.assign(n,ba(t.debug_mode,e.debugMode));let i=[],a=[];for(let e of Object.keys(n)){let t=wa[e];i.includes(t)||i.push(t),a.includes(Ta[t])||a.push(Ta[t])}return{body:n,changed:i,sections:a}}function ka(e){let t={},n=(e.summaryModel||``).trim()!==``,r=(e.summaryProvider||``)!==``;return n&&!r&&(t.summaryProvider=`Choose a provider for the summary model.`),r&&!n&&(t.summaryModel=`Name a model for the summary provider.`),e.thinkingMode===`custom`&&e.thinkingDraft===``&&(t.thinking=`Enter a token count.`),e.geminiMode===`custom`&&e.geminiDraft===``&&(t.gemini=`Enter a token count.`),e.telegramAction===`set`&&e.telegramToken.trim()===``&&(t.telegram=`Paste the bot token.`),t}var Aa=`Emits a snapshot of the context window sent to the LLM on every turn, rendered below the chat. Applies from the next run.`;function ja(e){return`Each ${e} applies only when the agent is on that provider; the others are ignored.`}var Ma=`Optional cheaper model for compaction summaries and episodic memory. Set provider and model together, or neither.`,Na=[`a[href]`,`button:not([disabled])`,`input:not([disabled])`,`select:not([disabled])`,`textarea:not([disabled])`,`summary`,`[tabindex]:not([tabindex="-1"])`].join(`,`),Pa=[];function Fa(e){if(e){Pa.push(document.activeElement),e.focus({preventScroll:!0});return}let t=Pa.pop();t&&typeof t.focus==`function`&&document.contains(t)&&t.focus({preventScroll:!0})}function Ia(e){return Array.from(e.querySelectorAll(Na)).filter(e=>e.getAttribute(`tabindex`)!==`-1`&&e.getClientRects().length>0)}function La(e,t){if(e.key!==`Tab`||!t)return!1;let n=Ia(t);if(n.length===0)return e.preventDefault(),!0;let r=n[0],i=n[n.length-1],a=document.activeElement;return e.shiftKey&&(a===r||a===t||!t.contains(a))?(e.preventDefault(),i.focus(),!0):!e.shiftKey&&(a===i||!t.contains(a))?(e.preventDefault(),r.focus(),!0):!1}function Ra(e){return t=>{if(t.key===`Escape`){t.stopPropagation(),e();return}La(t,t.currentTarget.querySelector(`[role="dialog"]`))}}function za({name:e,title:t,lead:n,sections:i,active:a,onSelect:o,unsaved:s=[],onClose:c,footer:l,children:d}){let f=i.find(e=>e.id===a)||i[0],p=t=>`${e}-tab-${t}`;return r(()=>{let t=document.getElementById(`${e}-pane`);t&&(t.scrollTop=0)},[f.id]),r(()=>{let t=t=>{let n=document.getElementById(`${e}-dialog`);!n||n.contains(t.target)||(t.key===`Escape`?c():t.key===`Tab`&&(t.preventDefault(),n.focus()))};return document.addEventListener(`keydown`,t),()=>document.removeEventListener(`keydown`,t)},[e,c]),u`
-        <div class="settings-overlay open" onClick=${e=>{e.target===e.currentTarget&&s.length===0&&c()}} onKeyDown=${Ra(c)}>
+    `:u`<span class="model-display model-display--muted">unknown</span>`}function _a(e){return e===`Enter`||e===` `}function va(e){return!e||typeof e.key!=`string`||e.defaultPrevented?!1:_a(e.key)}function ya(e){return!(!e||e.defaultPrevented)}function ba(e,t){let n=!!e,r=!!t;return n===r?{}:{debug_mode:r}}function xa(e){return e==null?`inherit`:e===0?`disable`:`custom`}var Sa=e=>e&&e>0?String(e):``;function Ca(e){return{description:e.description||``,model:e.model||``,provider:e.provider||``,posture:e.posture||``,thinkingMode:xa(e.thinking_budget_tokens),thinkingDraft:Sa(e.thinking_budget_tokens),effort:e.reasoning_effort||``,geminiMode:xa(e.gemini_thinking_budget),geminiDraft:Sa(e.gemini_thinking_budget),summaryProvider:e.summary_provider||``,summaryModel:e.summary_model||``,debugMode:!!e.debug_mode,telegramAction:`keep`,telegramToken:``}}var wa={description:`description`,model:`model`,provider:`provider`,posture:`posture`,thinking_budget_tokens:`thinking`,clear_thinking_budget_tokens:`thinking`,reasoning_effort:`effort`,clear_reasoning_effort:`effort`,gemini_thinking_budget:`gemini`,clear_gemini_thinking_budget:`gemini`,summary_provider:`summaryProvider`,clear_summary_provider:`summaryProvider`,summary_model:`summaryModel`,clear_summary_model:`summaryModel`,debug_mode:`debugMode`,telegram_token:`telegram`},Ta={description:`general`,model:`general`,provider:`general`,posture:`general`,thinking:`reasoning`,effort:`reasoning`,gemini:`reasoning`,summaryProvider:`summaries`,summaryModel:`summaries`,telegram:`telegram`,debugMode:`debug`};function Ea(e,t,n,r,i){if(n===`inherit`)i!=null&&(e[`clear_${t}`]=!0);else if(n===`disable`)i!==0&&(e[t]=0);else if(n===`custom`){let n=parseInt(r,10);!isNaN(n)&&n>=0&&n!==i&&(e[t]=n)}}function Da(e,t,n,r){let i=(n||``).trim();i!==(r||``)&&(i===``?e[`clear_${t}`]=!0:e[t]=i)}function Oa(e,t){let n={};e.description!==(t.description||``)&&(n.description=e.description),(e.model||``)!==(t.model||``)&&(n.model=e.model||``),(e.posture||``)!==(t.posture||``)&&(n.posture=e.posture||``),(e.provider||``)!==(t.provider||``)&&(n.provider=e.provider||``),e.telegramAction===`set`&&e.telegramToken.trim()?n.telegram_token=e.telegramToken.trim():e.telegramAction===`remove`&&(n.telegram_token=``),Ea(n,`thinking_budget_tokens`,e.thinkingMode,e.thinkingDraft,t.thinking_budget_tokens);let r=t.reasoning_effort||null;e.effort===``?r!=null&&(n.clear_reasoning_effort=!0):e.effort!==r&&(n.reasoning_effort=e.effort),Ea(n,`gemini_thinking_budget`,e.geminiMode,e.geminiDraft,t.gemini_thinking_budget),Da(n,`summary_provider`,e.summaryProvider,t.summary_provider),Da(n,`summary_model`,e.summaryModel,t.summary_model),Object.assign(n,ba(t.debug_mode,e.debugMode));let i=[],a=[];for(let e of Object.keys(n)){let t=wa[e];i.includes(t)||i.push(t),a.includes(Ta[t])||a.push(Ta[t])}return{body:n,changed:i,sections:a}}function ka(e){let t={},n=(e.summaryModel||``).trim()!==``,r=(e.summaryProvider||``)!==``;return n&&!r&&(t.summaryProvider=`Choose a provider for the summary model.`),r&&!n&&(t.summaryModel=`Name a model for the summary provider.`),e.thinkingMode===`custom`&&e.thinkingDraft===``&&(t.thinking=`Enter a token count.`),e.geminiMode===`custom`&&e.geminiDraft===``&&(t.gemini=`Enter a token count.`),e.telegramAction===`set`&&e.telegramToken.trim()===``&&(t.telegram=`Paste the bot token.`),t}var Aa=`Emits a snapshot of the context window sent to the LLM on every turn, rendered below the chat. Applies from the next run.`;function ja(e){return`Each ${e} applies only when the agent is on that provider; the others are ignored.`}var Ma=`Optional cheaper model for compaction summaries and episodic memory. Set provider and model together, or neither.`,Na=[`a[href]`,`button:not([disabled])`,`input:not([disabled])`,`select:not([disabled])`,`textarea:not([disabled])`,`summary`,`[tabindex]:not([tabindex="-1"])`].join(`,`),Pa=[];function Fa(e){if(e){Pa.push(document.activeElement),e.focus({preventScroll:!0});return}let t=Pa.pop();t&&typeof t.focus==`function`&&document.contains(t)&&t.focus({preventScroll:!0})}function Ia(e){return Array.from(e.querySelectorAll(Na)).filter(e=>e.getAttribute(`tabindex`)!==`-1`&&e.getClientRects().length>0)}function La(e,t){if(e.key!==`Tab`||!t)return!1;let n=Ia(t);if(n.length===0)return e.preventDefault(),!0;let r=n[0],i=n[n.length-1],a=document.activeElement;return e.shiftKey&&(a===r||a===t||!t.contains(a))?(e.preventDefault(),i.focus(),!0):!e.shiftKey&&(a===i||!t.contains(a))?(e.preventDefault(),r.focus(),!0):!1}function Ra(e){return t=>{if(t.key===`Escape`){t.stopPropagation(),e();return}La(t,t.currentTarget.querySelector(`[role="dialog"]`))}}var za=`(max-width: 720px)`;function Ba({name:e,title:n,lead:i,sections:a,active:o,onSelect:s,unsaved:c=[],onClose:l,footer:d,children:f}){let p=a.find(e=>e.id===o)||a[0],m=t=>`${e}-tab-${t}`,[h,g]=t(()=>window.matchMedia(za).matches);return r(()=>{let e=window.matchMedia(za),t=()=>g(e.matches);return e.addEventListener(`change`,t),()=>e.removeEventListener(`change`,t)},[]),r(()=>{let t=document.getElementById(`${e}-pane`);t&&(t.scrollTop=0)},[p.id]),r(()=>{let t=t=>{let n=document.getElementById(`${e}-dialog`);!n||n.contains(t.target)||(t.key===`Escape`?l():t.key===`Tab`&&(t.preventDefault(),n.focus()))};return document.addEventListener(`keydown`,t),()=>document.removeEventListener(`keydown`,t)},[e,l]),u`
+        <div class="settings-overlay open" onClick=${e=>{e.target===e.currentTarget&&c.length===0&&l()}} onKeyDown=${Ra(l)}>
             <div class="settings-modal" role="dialog" aria-modal="true" id=${`${e}-dialog`}
                  aria-labelledby=${`${e}-title`} tabindex="-1" ref=${Fa}>
                 <header class="sd-head">
                     <div class="sd-head-text">
-                        <h2 id=${`${e}-title`}>${t}</h2>
-                        ${n&&u`<p class="sd-lead">${n}</p>`}
+                        <h2 id=${`${e}-title`}>${n}</h2>
+                        ${i&&u`<p class="sd-lead">${i}</p>`}
                     </div>
                     <button class="icon-btn sd-close" type="button"
-                            aria-label=${`Close ${t}`} title="Close"
-                            onClick=${c}><${en} /></button>
+                            aria-label=${`Close ${n}`} title="Close"
+                            onClick=${l}><${en} /></button>
                 </header>
 
-                <div class="sd-nav" role="tablist" aria-label=${`${t} sections`}
-                     aria-orientation="vertical" onKeyDown=${e=>{let t=i.findIndex(t=>p(t.id)===e.target.id),n=t>=0?t:i.findIndex(e=>e.id===f.id),r=-1;if(e.key===`ArrowDown`||e.key===`ArrowRight`?r=(n+1)%i.length:e.key===`ArrowUp`||e.key===`ArrowLeft`?r=(n-1+i.length)%i.length:e.key===`Home`?r=0:e.key===`End`&&(r=i.length-1),r<0)return;e.preventDefault(),o(i[r].id);let a=document.getElementById(p(i[r].id));a&&a.focus()}}>
-                    ${i.map(t=>{let n=t.id===f.id,r=s.includes(t.id);return u`
+                <div class="sd-nav" role="tablist" aria-label=${`${n} sections`}
+                     aria-orientation=${h?`horizontal`:`vertical`} onKeyDown=${e=>{let t=a.findIndex(t=>m(t.id)===e.target.id),n=t>=0?t:a.findIndex(e=>e.id===p.id),r=-1;if(e.key===`ArrowDown`||e.key===`ArrowRight`?r=(n+1)%a.length:e.key===`ArrowUp`||e.key===`ArrowLeft`?r=(n-1+a.length)%a.length:e.key===`Home`?r=0:e.key===`End`&&(r=a.length-1),r<0)return;e.preventDefault(),s(a[r].id);let i=document.getElementById(m(a[r].id));i&&i.focus()}}>
+                    ${a.map(t=>{let n=t.id===p.id,r=c.includes(t.id);return u`
                             <button class="sd-tab ${n?`active`:``} ${t.group?`sd-tab--group`:``}"
                                     type="button" key=${t.id}
                                     role="tab"
-                                    id=${p(t.id)}
+                                    id=${m(t.id)}
                                     aria-selected=${n}
                                     aria-label=${r?`${t.label}, unsaved changes`:void 0}
                                     aria-controls=${`${e}-pane`}
                                     tabindex=${n?0:-1}
-                                    onClick=${()=>o(t.id)}>
+                                    onClick=${()=>s(t.id)}>
                                 <span class="sd-tab-label">${t.label}</span>
                                 ${r&&u`<span class="sd-tab-mark" aria-hidden="true"></span>`}
                             </button>
@@ -1216,20 +1216,20 @@ Context: `+t.context_id+_}
                 </div>
 
                 <div class="sd-pane" id=${`${e}-pane`} role="tabpanel"
-                     aria-labelledby=${p(f.id)}>
-                    <h3 class="sd-pane-title">${f.title||f.label}</h3>
-                    ${f.lead&&u`<p class="sd-pane-lead">${f.lead}</p>`}
-                    ${d}
+                     aria-labelledby=${m(p.id)}>
+                    <h3 class="sd-pane-title">${p.title||p.label}</h3>
+                    ${p.lead&&u`<p class="sd-pane-lead">${p.lead}</p>`}
+                    ${f}
                 </div>
 
-                <footer class="sd-foot">${l}</footer>
+                <footer class="sd-foot">${d}</footer>
             </div>
         </div>
-    `}function Ba({count:e,saving:t,saved:n,error:r,onSave:i,onClose:a}){let o=`No unsaved changes`,s=``;return t?o=`Saving…`:e>0?(o=e===1?`1 unsaved change`:`${e} unsaved changes`,s=`sd-status--unsaved`):n&&(o=n,s=`sd-status--saved`),u`
+    `}function Va({count:e,saving:t,saved:n,error:r,onSave:i,onClose:a}){let o=`No unsaved changes`,s=``;return t?o=`Saving…`:e>0?(o=e===1?`1 unsaved change`:`${e} unsaved changes`,s=`sd-status--unsaved`):n&&(o=n,s=`sd-status--saved`),u`
         ${r&&u`
             <div class="sd-error" role="alert">
-                <strong>Not saved.</strong>
-                ${Array.isArray(r)&&r.length>1?u`<ul>${r.map(e=>u`<li key=${e}>${e}</li>`)}</ul>`:u` ${Array.isArray(r)?r[0]:r}`}
+                <strong>${r.title}</strong>
+                ${r.items.length>1?u`<ul>${r.items.map(e=>u`<li key=${e}>${e}</li>`)}</ul>`:u` ${r.items[0]||``}`}
             </div>
         `}
         <div class="sd-foot-row">
@@ -1246,7 +1246,7 @@ Context: `+t.context_id+_}
                 Save changes
             </button>
         </div>
-    `}function Va(e){requestAnimationFrame(()=>{let t=document.querySelector(`#${e}-dialog .settings-cancel`);t&&t.focus()})}function Ha({title:e,note:t,children:n}){let r=`sf-group-${e.toLowerCase().replace(/[^a-z0-9]+/g,`-`)}`;return u`
+    `}function Ha(e){requestAnimationFrame(()=>{let t=document.querySelector(`#${e}-dialog .settings-cancel`);t&&t.focus()})}function Ua({title:e,note:t,children:n}){let r=`sf-group-${e.toLowerCase().replace(/[^a-z0-9]+/g,`-`)}`;return u`
         <section class="sf-group" aria-labelledby=${r}>
             <h4 class="sf-group-title" id=${r}>${e}</h4>
             ${t&&u`<p class="sf-group-note">${t}</p>`}
@@ -1270,13 +1270,13 @@ Context: `+t.context_id+_}
                onInput=${e=>n(e.target.value)} />
         ${r&&u`<span class="sf-unit">${r}</span>`}
         ${a&&u`<span class="sf-unit sf-unit--note">${a}</span>`}
-    `}function Ua({attrs:e,checked:t,onChange:n,disabled:r}){return u`
+    `}function Wa({attrs:e,checked:t,onChange:n,disabled:r}){return u`
         <input ...${e} class="sf-switch" type="checkbox" role="switch"
                checked=${t}
                disabled=${r}
                onChange=${e=>n(e.target.checked)} />
         <span class="sf-switch-text" aria-hidden="true">${t?`On`:`Off`}</span>
-    `}function Wa({attrs:e,name:t,value:n,options:r,onChange:i,inline:a}){return u`
+    `}function Ga({attrs:e,name:t,value:n,options:r,onChange:i,inline:a}){return u`
         <div ...${e} class="sf-choice ${a?`sf-choice--inline`:``}" role="radiogroup">
             ${r.map(e=>u`
                 <label class="sf-option ${e.value===n?`selected`:``}" key=${e.value}>
@@ -1290,7 +1290,7 @@ Context: `+t.context_id+_}
                 </label>
             `)}
         </div>
-    `}function Ga({rows:e}){return u`
+    `}function Ka({rows:e}){return u`
         <dl class="sf-facts">
             ${e.map(([e,t])=>u`
                 <div class="sf-fact" key=${e}>
@@ -1299,7 +1299,7 @@ Context: `+t.context_id+_}
                 </div>
             `)}
         </dl>
-    `}function Ka(e){let t=Number(e);if(e===``||!Number.isFinite(t)||t<60)return``;for(let[e,n]of[[86400,`d`],[3600,`h`],[60,`min`]])if(t>=e){let r=t/e;return`= ${Number.isInteger(r)?r:r.toFixed(1)} ${n}`}return``}var qa=[{id:`general`,label:`General`,lead:`What this agent runs on and how far it may act without asking. Anything left on the server default follows Settings.`},{id:`reasoning`,label:`Reasoning`,lead:ja(`row`)},{id:`summaries`,label:`Summaries`,lead:`${Ma} Leave both on the server default to follow Settings.`},{id:`telegram`,label:`Telegram`,title:`Telegram bot`,lead:`A bot token gives this agent its own Telegram bot. A change takes effect after the server restarts.`},{id:`debug`,label:`Debug`}],Ja=[`minimal`,`low`,`medium`,`high`],Ya=[`openai`,`anthropic`,`openrouter`],Xa=[`openai`,`anthropic`,`openrouter`,`gemini`],Za=e=>Number(e).toLocaleString();function Qa(e){return e==null?`unset`:e===0?`off`:`${Za(e)} tokens`}function $a({id:e,label:t,mode:n,draft:r,serverValue:i,changed:a,warn:o,onMode:s,onDraft:c}){let l=[{value:`inherit`,label:`Server default (${Qa(i)})`},{value:`disable`,label:`Off`},{value:`custom`,label:`Custom`}];return u`
+    `}function qa(e){let t=Number(e);if(e===``||!Number.isFinite(t)||t<60)return``;for(let[e,n]of[[86400,`d`],[3600,`h`],[60,`min`]])if(t>=e){let r=t/e;return`= ${Number.isInteger(r)?r:r.toFixed(1)} ${n}`}return``}var Ja=[{id:`general`,label:`General`,lead:`What this agent runs on and how far it may act without asking. Anything left on the server default follows Settings.`},{id:`reasoning`,label:`Reasoning`,lead:ja(`row`)},{id:`summaries`,label:`Summaries`,lead:`${Ma} Leave both on the server default to follow Settings.`},{id:`telegram`,label:`Telegram`,title:`Telegram bot`,lead:`A bot token gives this agent its own Telegram bot. A change takes effect after the server restarts.`},{id:`debug`,label:`Debug`}],Ya=[`minimal`,`low`,`medium`,`high`],Xa=[`openai`,`anthropic`,`openrouter`],Za=[`openai`,`anthropic`,`openrouter`,`gemini`],Qa=e=>Number(e).toLocaleString();function $a(e){return e==null?`unset`:e===0?`off`:`${Qa(e)} tokens`}function eo({id:e,label:t,mode:n,draft:r,serverValue:i,changed:a,warn:o,onMode:s,onDraft:c}){let l=[{value:`inherit`,label:`Server default (${$a(i)})`},{value:`disable`,label:`Off`},{value:`custom`,label:`Custom`}];return u`
         <${X} id=${e} label=${t} group changed=${a} warn=${o}
                   below=${n===`custom`&&u`
                       <div class="sf-control sf-control--follow">
@@ -1309,102 +1309,102 @@ Context: `+t.context_id+_}
                       </div>
                   `}>
             ${t=>u`
-                <${Wa} attrs=${t} name=${e} inline value=${n} options=${l}
+                <${Ga} attrs=${t} name=${e} inline value=${n} options=${l}
                            onChange=${s} />
             `}
         <//>
-    `}async function eo(){try{let e=await na();Ue(e.agents||e||[])}catch(e){console.error(`[agents] fetch failed:`,e)}}function to({agent:e,onClose:t}){let n=P.value.find(t=>t.id===e.id)||e,r=i(`general`),a=i(Ca(n)),o=i(!1),s=i(``),c=i(null),l=gt.value,d=l.model||``,f=l.provider||``,p=l.posture||`guarded`,m=l.llm||{},h=l.context?.summary_provider||``,g=l.context?.summary_model||``,_=l.llm_providers||[],v=a.value,y=e=>t=>{a.value={...a.value,[e]:t},s.value=``},b=Oa(v,n),x=ka(v),S=e=>b.changed.includes(e),C=async()=>{o.value=!0,s.value=``,c.value=null;try{await ia(n.id,b.body),await eo();let e=P.value.find(e=>e.id===n.id)||n;a.value=Ca(e),s.value=b.changed.includes(`telegram`)?`Saved. The Telegram change needs a server restart.`:`Saved. Applies from the next run.`,Va(`agent-edit`)}catch(e){c.value=e.error?.message||e.message||`The agent was not saved.`}finally{o.value=!1}},w=!!n.has_telegram,T=v.provider&&!Ya.includes(v.provider)?[...Ya,v.provider]:Ya,ee=_.length>0?_:Xa,E=v.summaryProvider&&!ee.includes(v.summaryProvider)?[...ee,v.summaryProvider]:ee,D=[{value:``,label:`Server default (${p})`},{value:`guarded`,label:`Guarded`,desc:`Asks you before a risky tool call.`},{value:`full_control`,label:`Full control`,desc:`Runs every tool without asking.`},{value:`autonomous`,label:`Autonomous`,desc:`Runs every tool without asking, and expects nobody to be watching: for background agents, scheduled jobs and subagents.`}],te=[{value:`keep`,label:w?`Keep it`:`None`},{value:`set`,label:w?`Replace it`:`Set a token`},...w?[{value:`remove`,label:`Remove it`}]:[]],O={general:()=>u`
-            <${X} id="agent-description" label="Description" changed=${S(`description`)}
+    `}async function to(){try{let e=await na();return Ue(e.agents||e||[]),!0}catch(e){return console.error(`[agents] fetch failed:`,e),!1}}function no({agent:e,onClose:t}){let n=i(null),r=n.value||P.value.find(t=>t.id===e.id)||e,a=i(`general`),o=i(Ca(r)),s=i(!1),c=i(``),l=i(null),d=I.value,f=d.model||``,p=d.provider||``,m=d.posture||`guarded`,h=d.llm||{},g=d.context?.summary_provider||``,_=d.context?.summary_model||``,v=d.llm_providers||[],y=o.value,b=e=>t=>{o.value={...o.value,[e]:t},c.value=``},x=Oa(y,r),S=ka(y),C=e=>x.changed.includes(e),w=async()=>{s.value=!0,c.value=``,l.value=null;try{let e=await ia(r.id,x.body),t=await to(),i=t&&P.value.find(e=>e.id===r.id)||e;n.value=t?null:i,o.value=Ca(i);let a=x.changed.includes(`telegram`)?`Saved. The Telegram change needs a server restart.`:`Saved. Applies from the next run.`;c.value=t?a:`${a} The agent list could not be refreshed, so other views may show the old values until it is.`,Ha(`agent-edit`)}catch(e){l.value={title:`Not saved.`,items:[e.error?.message||e.message||`The server did not accept the request.`]}}finally{s.value=!1}},T=!!r.has_telegram,ee=y.provider&&!Xa.includes(y.provider)?[...Xa,y.provider]:Xa,E=v.length>0?v:Za,D=y.summaryProvider&&!E.includes(y.summaryProvider)?[...E,y.summaryProvider]:E,te=[{value:``,label:`Server default (${m})`},{value:`guarded`,label:`Guarded`,desc:`Asks you before a risky tool call.`},{value:`full_control`,label:`Full control`,desc:`Runs every tool without asking.`},{value:`autonomous`,label:`Autonomous`,desc:`Runs every tool without asking, and expects nobody to be watching: for background agents, scheduled jobs and subagents.`}],O=[{value:`keep`,label:T?`Keep it`:`None`},{value:`set`,label:T?`Replace it`:`Set a token`},...T?[{value:`remove`,label:`Remove it`}]:[]],ne={general:()=>u`
+            <${X} id="agent-description" label="Description" changed=${C(`description`)}
                       hint="A line about what this agent is for. Optional.">
                 ${e=>u`
                     <input ...${e} class="settings-input" type="text"
-                           value=${v.description}
-                           onInput=${e=>y(`description`)(e.target.value)} />
+                           value=${y.description}
+                           onInput=${e=>b(`description`)(e.target.value)} />
                 `}
             <//>
-            <${X} id="agent-model" label="Model" changed=${S(`model`)}
+            <${X} id="agent-model" label="Model" changed=${C(`model`)}
                       hint="Leave empty to use the server default."
                       below=${u`
                           <p class="sf-readback">
-                              Runs on <${ha} value=${v.model.trim()} defaultValue=${d} />
-                              ${v.model.trim()&&u`
+                              Runs on <${ha} value=${y.model.trim()} defaultValue=${f} />
+                              ${y.model.trim()&&u`
                                   <button class="link-btn" type="button"
-                                          onClick=${()=>{y(`model`)(``);let e=document.getElementById(`agent-model`);e&&e.focus()}}>Use the server default</button>
+                                          onClick=${()=>{b(`model`)(``);let e=document.getElementById(`agent-model`);e&&e.focus()}}>Use the server default</button>
                               `}
                           </p>
                       `}>
                 ${e=>u`
                     <input ...${e} class="settings-input sf-mono" type="text"
                            list="agent-model-suggestions" spellcheck="false" autocomplete="off"
-                           placeholder=${d||`server default`}
-                           value=${v.model}
-                           onInput=${e=>y(`model`)(e.target.value)} />
+                           placeholder=${f||`server default`}
+                           value=${y.model}
+                           onInput=${e=>b(`model`)(e.target.value)} />
                     <datalist id="agent-model-suggestions">
                         ${ca.map(e=>u`<option value=${e} key=${e} />`)}
                     </datalist>
                 `}
             <//>
-            <${X} id="agent-provider" label="Provider" changed=${S(`provider`)}
+            <${X} id="agent-provider" label="Provider" changed=${C(`provider`)}
                       below=${u`
                           <p class="sf-readback">
-                              Runs on <${ga} value=${v.provider} defaultValue=${f||`openai`} />
+                              Runs on <${ga} value=${y.provider} defaultValue=${p||`openai`} />
                           </p>
                       `}>
                 ${e=>u`
-                    <select ...${e} class="settings-select" value=${v.provider}
-                            onChange=${e=>y(`provider`)(e.target.value)}>
-                        <option value="">Server default (${fa(f||`openai`)})</option>
-                        ${T.map(e=>u`<option value=${e} key=${e}>${fa(e)}</option>`)}
+                    <select ...${e} class="settings-select" value=${y.provider}
+                            onChange=${e=>b(`provider`)(e.target.value)}>
+                        <option value="">Server default (${fa(p||`openai`)})</option>
+                        ${ee.map(e=>u`<option value=${e} key=${e}>${fa(e)}</option>`)}
                     </select>
                 `}
             <//>
-            <${X} id="agent-posture" label="Posture" group changed=${S(`posture`)}>
+            <${X} id="agent-posture" label="Posture" group changed=${C(`posture`)}>
                 ${e=>u`
-                    <${Wa} attrs=${e} name="agent-posture" value=${v.posture}
-                               options=${D} onChange=${y(`posture`)} />
+                    <${Ga} attrs=${e} name="agent-posture" value=${y.posture}
+                               options=${te} onChange=${b(`posture`)} />
                 `}
             <//>
         `,reasoning:()=>u`
-            <${$a} id="agent-thinking" label="Anthropic thinking budget"
-                mode=${v.thinkingMode} draft=${v.thinkingDraft}
-                serverValue=${m.anthropic?.thinking_budget_tokens}
-                changed=${S(`thinking`)} warn=${x.thinking}
-                onMode=${e=>{a.value={...a.value,thinkingMode:e,thinkingDraft:e===`custom`?a.value.thinkingDraft:``},s.value=``}}
-                onDraft=${y(`thinkingDraft`)} />
-            <${X} id="agent-effort" label="OpenAI reasoning effort" changed=${S(`effort`)}>
+            <${eo} id="agent-thinking" label="Anthropic thinking budget"
+                mode=${y.thinkingMode} draft=${y.thinkingDraft}
+                serverValue=${h.anthropic?.thinking_budget_tokens}
+                changed=${C(`thinking`)} warn=${S.thinking}
+                onMode=${e=>{o.value={...o.value,thinkingMode:e,thinkingDraft:e===`custom`?o.value.thinkingDraft:``},c.value=``}}
+                onDraft=${b(`thinkingDraft`)} />
+            <${X} id="agent-effort" label="OpenAI reasoning effort" changed=${C(`effort`)}>
                 ${e=>u`
-                    <select ...${e} class="settings-select" value=${v.effort}
-                            onChange=${e=>y(`effort`)(e.target.value)}>
-                        <option value="">Server default (${m.openai?.reasoning_effort||`no override`})</option>
-                        ${Ja.map(e=>u`<option value=${e} key=${e}>${e[0].toUpperCase()+e.slice(1)}</option>`)}
+                    <select ...${e} class="settings-select" value=${y.effort}
+                            onChange=${e=>b(`effort`)(e.target.value)}>
+                        <option value="">Server default (${h.openai?.reasoning_effort||`no override`})</option>
+                        ${Ya.map(e=>u`<option value=${e} key=${e}>${e[0].toUpperCase()+e.slice(1)}</option>`)}
                     </select>
                 `}
             <//>
-            <${$a} id="agent-gemini" label="Gemini thinking budget"
-                mode=${v.geminiMode} draft=${v.geminiDraft}
-                serverValue=${m.gemini?.thinking_budget}
-                changed=${S(`gemini`)} warn=${x.gemini}
-                onMode=${e=>{a.value={...a.value,geminiMode:e,geminiDraft:e===`custom`?a.value.geminiDraft:``},s.value=``}}
-                onDraft=${y(`geminiDraft`)} />
+            <${eo} id="agent-gemini" label="Gemini thinking budget"
+                mode=${y.geminiMode} draft=${y.geminiDraft}
+                serverValue=${h.gemini?.thinking_budget}
+                changed=${C(`gemini`)} warn=${S.gemini}
+                onMode=${e=>{o.value={...o.value,geminiMode:e,geminiDraft:e===`custom`?o.value.geminiDraft:``},c.value=``}}
+                onDraft=${b(`geminiDraft`)} />
         `,summaries:()=>u`
             <${X} id="agent-summary-provider" label="Provider"
-                      changed=${S(`summaryProvider`)} warn=${x.summaryProvider}>
+                      changed=${C(`summaryProvider`)} warn=${S.summaryProvider}>
                 ${e=>u`
-                    <select ...${e} class="settings-select" value=${v.summaryProvider}
-                            onChange=${e=>y(`summaryProvider`)(e.target.value)}>
-                        <option value="">Server default (${h?fa(h):`same as the agent`})</option>
-                        ${E.map(e=>u`<option value=${e} key=${e}>${fa(e)}</option>`)}
+                    <select ...${e} class="settings-select" value=${y.summaryProvider}
+                            onChange=${e=>b(`summaryProvider`)(e.target.value)}>
+                        <option value="">Server default (${g?fa(g):`same as the agent`})</option>
+                        ${D.map(e=>u`<option value=${e} key=${e}>${fa(e)}</option>`)}
                     </select>
                 `}
             <//>
             <${X} id="agent-summary-model" label="Model"
-                      changed=${S(`summaryModel`)} warn=${x.summaryModel}>
+                      changed=${C(`summaryModel`)} warn=${S.summaryModel}>
                 ${e=>u`
                     <input ...${e} class="settings-input sf-mono" type="text"
                            list="agent-summary-model-suggestions" spellcheck="false" autocomplete="off"
-                           placeholder=${g||`server default`}
-                           value=${v.summaryModel}
-                           onInput=${e=>y(`summaryModel`)(e.target.value)} />
+                           placeholder=${_||`server default`}
+                           value=${y.summaryModel}
+                           onInput=${e=>b(`summaryModel`)(e.target.value)} />
                     <datalist id="agent-summary-model-suggestions">
                         ${ca.map(e=>u`<option value=${e} key=${e} />`)}
                     </datalist>
@@ -1415,51 +1415,51 @@ Context: `+t.context_id+_}
                 <span class="sf-label">Stored token</span>
                 <div class="sf-body">
                     <p class="key-state">
-                        <span class="lamp ${w?`lamp--ok`:`lamp--off`}" aria-hidden="true"></span>
-                        <span>${w?`A token is stored. It is never shown.`:`None.`}</span>
+                        <span class="lamp ${T?`lamp--ok`:`lamp--off`}" aria-hidden="true"></span>
+                        <span>${T?`A token is stored. It is never shown.`:`None.`}</span>
                     </p>
                 </div>
             </div>
             <${X} id="agent-telegram" label="Change" group
-                      changed=${S(`telegram`)} warn=${x.telegram}
-                      below=${v.telegramAction===`set`&&u`
+                      changed=${C(`telegram`)} warn=${S.telegram}
+                      below=${y.telegramAction===`set`&&u`
                           <div class="sf-control sf-control--follow">
                               <input class="settings-input sf-mono" type="password"
                                      id="agent-telegram-token"
                                      aria-label="Telegram bot token"
                                      autocomplete="off" spellcheck="false"
                                      placeholder="Paste the bot token"
-                                     value=${v.telegramToken}
-                                     onInput=${e=>y(`telegramToken`)(e.target.value)} />
+                                     value=${y.telegramToken}
+                                     onInput=${e=>b(`telegramToken`)(e.target.value)} />
                           </div>
                       `}>
                 ${e=>u`
-                    <${Wa} attrs=${e} name="agent-telegram" inline value=${v.telegramAction}
-                               options=${te}
-                               onChange=${e=>{a.value={...a.value,telegramAction:e,telegramToken:e===`set`?a.value.telegramToken:``},s.value=``}} />
+                    <${Ga} attrs=${e} name="agent-telegram" inline value=${y.telegramAction}
+                               options=${O}
+                               onChange=${e=>{o.value={...o.value,telegramAction:e,telegramToken:e===`set`?o.value.telegramToken:``},c.value=``}} />
                 `}
             <//>
         `,debug:()=>u`
             <${X} id="agent-debug" label="Context-window inspection"
-                      changed=${S(`debugMode`)} hint=${Aa}>
-                ${e=>u`<${Ua} attrs=${e} checked=${v.debugMode} onChange=${y(`debugMode`)} />`}
+                      changed=${C(`debugMode`)} hint=${Aa}>
+                ${e=>u`<${Wa} attrs=${e} checked=${y.debugMode} onChange=${b(`debugMode`)} />`}
             <//>
         `};return u`
-        <${za}
+        <${Ba}
             name="agent-edit"
-            title=${`${n.name} settings`}
-            sections=${qa}
-            active=${r.value}
-            onSelect=${e=>{r.value=e}}
-            unsaved=${b.sections}
+            title=${`${r.name} settings`}
+            sections=${Ja}
+            active=${a.value}
+            onSelect=${e=>{a.value=e}}
+            unsaved=${x.sections}
             onClose=${t}
             footer=${u`
-                <${Ba} count=${b.changed.length} saving=${o.value} saved=${s.value}
-                            error=${c.value} onSave=${C} onClose=${t} />
+                <${Va} count=${x.changed.length} saving=${s.value} saved=${c.value}
+                            error=${l.value} onSave=${w} onClose=${t} />
             `}>
-            ${(O[r.value]||O.general)()}
+            ${(ne[a.value]||ne.general)()}
         <//>
-    `}async function no(){try{let e=await na();Ue(e.agents||e||[])}catch(e){console.error(`[agents] fetch failed:`,e)}}function ro({agent:e,isActive:t,onEdit:n}){let r=i(``),a=i(!1),o=i(null),s=gt.value.model||``,c=gt.value.provider||``;return u`
+    `}async function ro(){try{let e=await na();Ue(e.agents||e||[])}catch(e){console.error(`[agents] fetch failed:`,e)}}function io({agent:e,isActive:t,onEdit:n}){let r=i(``),a=i(!1),o=i(null),s=I.value.model||``,c=I.value.provider||``;return u`
         <div class="agent-card ${t?`active`:``}"
              role="option"
              tabindex="0"
@@ -1491,15 +1491,15 @@ Context: `+t.context_id+_}
             <div class="agent-card-actions">
                 <button class="agent-card-btn" onClick=${t=>{t&&t.stopPropagation(),n(e)}}>Edit</button>
                 ${!e.is_default&&u`
-                    <button class="agent-card-btn" onClick=${async t=>{t&&t.stopPropagation();try{await oa(e.id),await no()}catch(e){r.value=e.error?.message||e.message||`Failed`}}}>Make default</button>
+                    <button class="agent-card-btn" onClick=${async t=>{t&&t.stopPropagation();try{await oa(e.id),await ro()}catch(e){r.value=e.error?.message||e.message||`Failed`}}}>Make default</button>
                 `}
                 ${a.value?u`
-                        <button class="agent-card-btn agent-card-btn--danger agent-card-btn--confirm" onClick=${async t=>{t&&t.stopPropagation(),o.value&&=(clearTimeout(o.value),null),a.value=!1;try{if(await aa(e.id),await no(),e.id===N.value){let e=P.value.find(e=>e.is_default)||P.value[0]||null;e?Ht(e.id):(N.value=null,ue.value=null)}}catch(e){r.value=e.error?.message||e.message||`Delete failed`}}}>Confirm delete</button>
+                        <button class="agent-card-btn agent-card-btn--danger agent-card-btn--confirm" onClick=${async t=>{t&&t.stopPropagation(),o.value&&=(clearTimeout(o.value),null),a.value=!1;try{if(await aa(e.id),await ro(),e.id===N.value){let e=P.value.find(e=>e.is_default)||P.value[0]||null;e?Ht(e.id):(N.value=null,ue.value=null)}}catch(e){r.value=e.error?.message||e.message||`Delete failed`}}}>Confirm delete</button>
                         <button class="agent-card-btn" onClick=${e=>{e&&e.stopPropagation(),o.value&&=(clearTimeout(o.value),null),a.value=!1}}>Cancel</button>
                     `:u`<button class="agent-card-btn agent-card-btn--danger" onClick=${e=>{e&&e.stopPropagation(),a.value=!0,o.value=setTimeout(()=>{a.value=!1},3e3)}}>Delete</button>`}
             </div>
         </div>
-    `}function io(){let e=i(``),t=i(``),n=i(!1),a=i(null);r(()=>{q.value===`agents`&&no()},[q.value]);let o=dt(e.value),s=(e.value||``).trim(),c=s!==``&&o!==s,l=async()=>{let r=dt(e.value);if(!r){(e.value||``).trim()===``?t.value=`Agent name is required`:t.value=`Agent name must contain at least one letter or digit`;return}let i=ut(r);if(i){t.value=i.message;return}t.value=``,n.value=!0;try{let t=await ra({name:r});t.id||console.warn(`[agents] POST /agents returned no id for agent:`,r,t),e.value=``,await no()}catch(e){t.value=e.error?.message||e.message||`Failed to create agent`}finally{n.value=!1}};return u`
+    `}function ao(){let e=i(``),t=i(``),n=i(!1),a=i(null);r(()=>{q.value===`agents`&&ro()},[q.value]);let o=dt(e.value),s=(e.value||``).trim(),c=s!==``&&o!==s,l=async()=>{let r=dt(e.value);if(!r){(e.value||``).trim()===``?t.value=`Agent name is required`:t.value=`Agent name must contain at least one letter or digit`;return}let i=ut(r);if(i){t.value=i.message;return}t.value=``,n.value=!0;try{let t=await ra({name:r});t.id||console.warn(`[agents] POST /agents returned no id for agent:`,r,t),e.value=``,await ro()}catch(e){t.value=e.error?.message||e.message||`Failed to create agent`}finally{n.value=!1}};return u`
         <div class="agent-list-container">
             <div class="agent-create-row">
                 <input type="text" placeholder="New agent name..."
@@ -1522,19 +1522,19 @@ Context: `+t.context_id+_}
 
             <div class="agent-list" role="listbox" aria-label="Agents">
                 ${P.value.length===0?u`<div class="empty-state">No agents</div>`:P.value.map(e=>u`
-                        <${ro} key=${e.id} agent=${e}
+                        <${io} key=${e.id} agent=${e}
                                       isActive=${e.id===N.value}
                                       onEdit=${e=>{a.value=e}} />
                     `)}
             </div>
 
             ${a.value&&u`
-                <${to}
+                <${no}
                     agent=${a.value}
                     onClose=${()=>{a.value=null}} />
             `}
         </div>
-    `}var ao=e=>O(`/agents/${e}/workspace`),oo=(e,t,n)=>v(`/agents/${e}/workspace/${t}`,{content:n}),so=e=>g(`/agents/${e}/workspace/open`,{}),co=[`personality`,`goals`,`memories`,`user`];async function lo(){if(!N.value){I.value=null;return}try{let e=await ao(N.value);I.value=e.files||e}catch(e){e.status===404||e.error?.code===`NOT_FOUND`?I.value=`unavailable`:I.value=`error`}}function uo({agentId:e,doOpen:t}){let n=i(!1),r=i(null),a=async()=>{if(!(n.value||!e)){n.value=!0,r.value=null;try{await t(e),r.value={kind:`ok`,text:`Opened`},setTimeout(()=>{r.value?.kind===`ok`&&(r.value=null)},2e3)}catch(e){let t=e?.error?.code,n=e?.error?.message||e?.message||`Failed to open workspace`,i=n;t===`NOT_CONFIGURED`?i=`Workspace dir not configured`:t===`WORKSPACE_PATH_MISSING`?i=`Workspace path is missing on disk`:t===`LAUNCHER_FAILED`&&(i=`Failed to launch file explorer`),r.value={kind:`err`,text:i,full:n}}finally{n.value=!1}}};return u`
+    `}var oo=e=>O(`/agents/${e}/workspace`),so=(e,t,n)=>v(`/agents/${e}/workspace/${t}`,{content:n}),co=e=>g(`/agents/${e}/workspace/open`,{}),lo=[`personality`,`goals`,`memories`,`user`];async function uo(){if(!N.value){L.value=null;return}try{let e=await oo(N.value);L.value=e.files||e}catch(e){e.status===404||e.error?.code===`NOT_FOUND`?L.value=`unavailable`:L.value=`error`}}function fo({agentId:e,doOpen:t}){let n=i(!1),r=i(null),a=async()=>{if(!(n.value||!e)){n.value=!0,r.value=null;try{await t(e),r.value={kind:`ok`,text:`Opened`},setTimeout(()=>{r.value?.kind===`ok`&&(r.value=null)},2e3)}catch(e){let t=e?.error?.code,n=e?.error?.message||e?.message||`Failed to open workspace`,i=n;t===`NOT_CONFIGURED`?i=`Workspace dir not configured`:t===`WORKSPACE_PATH_MISSING`?i=`Workspace path is missing on disk`:t===`LAUNCHER_FAILED`&&(i=`Failed to launch file explorer`),r.value={kind:`err`,text:i,full:n}}finally{n.value=!1}}};return u`
         <div class="ws-open-row">
             <button class="ws-open-btn"
                     type="button"
@@ -1553,7 +1553,7 @@ Context: `+t.context_id+_}
                 </span>
             `}
         </div>
-    `}function fo({agentId:e,filename:t,content:n}){let a=i(n||``),o=i(``),s=i(!1);return r(()=>{a.value=n||``},[n]),u`
+    `}function po({agentId:e,filename:t,content:n}){let a=i(n||``),o=i(``),s=i(!1);return r(()=>{a.value=n||``},[n]),u`
         <div class="ws-file">
             <div class="ws-file-label">${t}</div>
             <textarea class="ws-textarea"
@@ -1561,7 +1561,7 @@ Context: `+t.context_id+_}
                       value=${a.value}
                       onInput=${e=>{a.value=e.target.value}}></textarea>
             <div class="ws-file-actions">
-                <button class="ws-save" onClick=${async()=>{if(!s.value){s.value=!0,o.value=``;try{await oo(e,t,a.value),o.value=`Saved`,setTimeout(()=>{o.value=``},2e3),await lo()}catch(e){o.value=`Error: `+(e.error?.message||e.message||`save failed`)}finally{s.value=!1}}}} disabled=${s.value}>
+                <button class="ws-save" onClick=${async()=>{if(!s.value){s.value=!0,o.value=``;try{await so(e,t,a.value),o.value=`Saved`,setTimeout(()=>{o.value=``},2e3),await uo()}catch(e){o.value=`Error: `+(e.error?.message||e.message||`save failed`)}finally{s.value=!1}}}} disabled=${s.value}>
                     ${s.value?`Saving...`:`Save`}
                 </button>
                 ${o.value&&u`
@@ -1571,20 +1571,20 @@ Context: `+t.context_id+_}
                 `}
             </div>
         </div>
-    `}function po(){return r(()=>{q.value===`workspace`&&lo()},[q.value,N.value]),N.value?I.value===null?u`<div class="loading-state">Loading...</div>`:I.value===`unavailable`?u`<div class="ws-notice">Workspace not configured for this agent</div>`:I.value===`error`?u`<div class="ws-notice ws-notice--error">The workspace could not be loaded. Close this view and open it again to retry.</div>`:u`
+    `}function mo(){return r(()=>{q.value===`workspace`&&uo()},[q.value,N.value]),N.value?L.value===null?u`<div class="loading-state">Loading...</div>`:L.value===`unavailable`?u`<div class="ws-notice">Workspace not configured for this agent</div>`:L.value===`error`?u`<div class="ws-notice ws-notice--error">The workspace could not be loaded. Close this view and open it again to retry.</div>`:u`
         <div>
-            <${uo}
+            <${fo}
                 agentId=${N.value}
-                doOpen=${so} />
-            ${co.map(e=>u`
-                <${fo}
+                doOpen=${co} />
+            ${lo.map(e=>u`
+                <${po}
                     key=${e}
                     agentId=${N.value}
                     filename=${e}
-                    content=${I.value[e+`.md`]||I.value[e]||``} />
+                    content=${L.value[e+`.md`]||L.value[e]||``} />
             `)}
         </div>
-    `:u`<div class="ws-notice">No agent selected</div>`}var mo=M.jobs;function ho(){return M.getJobMutationGeneration()}function go(e,t){M.replaceJobs(e,t)}function _o(e){M.createOptimisticJob(e)}function vo(e,t){M.confirmOptimisticJobCreate(e,t)}function yo(e){M.rollbackOptimisticJobCreate(e)}function bo(e){M.cancelOptimisticJob(e)}function xo(e,t){M.confirmOptimisticJobCancel(e,t)}function So(e){M.rollbackOptimisticJobCancel(e)}var Co=()=>O(`/jobs`),wo=e=>g(`/jobs`,e),To=e=>d(`/jobs/${e}`),Eo=0,Do=[{label:`1m`,cron:`* * * * *`,desc:`Every minute`},{label:`5m`,cron:`*/5 * * * *`,desc:`Every 5 minutes`},{label:`15m`,cron:`*/15 * * * *`,desc:`Every 15 minutes`},{label:`30m`,cron:`*/30 * * * *`,desc:`Every 30 minutes`},{label:`1h`,cron:`0 * * * *`,desc:`Every hour`},{label:`6h`,cron:`0 */6 * * *`,desc:`Every 6 hours`},{label:`12h`,cron:`0 */12 * * *`,desc:`Every 12 hours`},{label:`1d`,cron:`0 0 * * *`,desc:`Daily at midnight`}];function Oo(e){return e===`pending`||e===`active`}function ko(e){let t=e.status||`active`;return e.terminal_reason?`${t} (${e.terminal_reason.replaceAll(`_`,` `)})`:t}function Ao(e){return e.retry_count?`${e.retry_count} dispatch ${e.retry_count===1?`retry`:`retries`}`:``}function jo(e){if(!e)return``;let t=Do.find(t=>t.cron===e.trim());return t?t.desc:e.trim().split(/\s+/).length===5?e:`Invalid cron (need 5 fields)`}function Mo(e){let t=e=>String(e).padStart(2,`0`);return`${e.getFullYear()}-${t(e.getMonth()+1)}-${t(e.getDate())}T${t(e.getHours())}:${t(e.getMinutes())}`}function No(){let e=new Date(Date.now()+5*6e4);return e.setSeconds(0,0),Mo(e)}function Po(){let e=new Date;return e.setSeconds(0,0),Mo(e)}async function Fo(){let e=ho();try{let t=await Co();go(t.jobs||t||[],e)}catch(e){console.error(`[jobs] fetch failed:`,e)}}function Io(){let e=i(`recurring`),t=i(``),n=i(No()),a=i(``),o=i(N.value||``),s=i(``),c=i(``),l=i(!1),d=i(!1);r(()=>{q.value===`jobs`&&Fo()},[q.value]),r(()=>{o.value=N.value||``},[N.value]);let f=jo(t.value),p=e.value===`once`?!!n.value:!!t.value.trim(),m=!!o.value&&p&&!!a.value.trim(),h=async()=>{if(!m)return;s.value=``,c.value=``,l.value=!0;let r=null;try{let i;if(e.value===`once`){let e=new Date(n.value);if(isNaN(e.getTime())){s.value=`Invalid date/time. Please select a valid date.`,l.value=!1;return}i={type:`once`,run_at:e.toISOString()}}else i={type:`recurring`,cron:t.value.trim()};let u={agent_id:o.value,schedule:i,prompt:a.value.trim()};r=`optimistic-job-`+ ++Eo,_o({id:r,...u,status:`pending`,next_run_at:null,last_run_at:null});let f=await wo(u);vo(r,f),r=null,t.value=``,a.value=``,d.value=!1,n.value=No(),c.value=e.value===`once`?`Job scheduled (one-time).`:`Recurring job created.`,setTimeout(()=>{c.value=``},4e3)}catch(e){r&&yo(r);let t=e.error?.message||e.message||``;s.value=t||`Failed to create job. Check that all fields are filled and the schedule is valid.`}finally{l.value=!1}},g=async e=>{s.value=``,bo(e);try{xo(e,await To(e))}catch(t){So(e),t.status===409&&await Fo(),s.value=t.error?.message||t.message||`Failed to cancel job`}};return u`
+    `:u`<div class="ws-notice">No agent selected</div>`}var ho=M.jobs;function go(){return M.getJobMutationGeneration()}function _o(e,t){M.replaceJobs(e,t)}function vo(e){M.createOptimisticJob(e)}function yo(e,t){M.confirmOptimisticJobCreate(e,t)}function bo(e){M.rollbackOptimisticJobCreate(e)}function xo(e){M.cancelOptimisticJob(e)}function So(e,t){M.confirmOptimisticJobCancel(e,t)}function Co(e){M.rollbackOptimisticJobCancel(e)}var wo=()=>O(`/jobs`),To=e=>g(`/jobs`,e),Eo=e=>d(`/jobs/${e}`),Do=0,Oo=[{label:`1m`,cron:`* * * * *`,desc:`Every minute`},{label:`5m`,cron:`*/5 * * * *`,desc:`Every 5 minutes`},{label:`15m`,cron:`*/15 * * * *`,desc:`Every 15 minutes`},{label:`30m`,cron:`*/30 * * * *`,desc:`Every 30 minutes`},{label:`1h`,cron:`0 * * * *`,desc:`Every hour`},{label:`6h`,cron:`0 */6 * * *`,desc:`Every 6 hours`},{label:`12h`,cron:`0 */12 * * *`,desc:`Every 12 hours`},{label:`1d`,cron:`0 0 * * *`,desc:`Daily at midnight`}];function ko(e){return e===`pending`||e===`active`}function Ao(e){let t=e.status||`active`;return e.terminal_reason?`${t} (${e.terminal_reason.replaceAll(`_`,` `)})`:t}function jo(e){return e.retry_count?`${e.retry_count} dispatch ${e.retry_count===1?`retry`:`retries`}`:``}function Mo(e){if(!e)return``;let t=Oo.find(t=>t.cron===e.trim());return t?t.desc:e.trim().split(/\s+/).length===5?e:`Invalid cron (need 5 fields)`}function No(e){let t=e=>String(e).padStart(2,`0`);return`${e.getFullYear()}-${t(e.getMonth()+1)}-${t(e.getDate())}T${t(e.getHours())}:${t(e.getMinutes())}`}function Po(){let e=new Date(Date.now()+5*6e4);return e.setSeconds(0,0),No(e)}function Fo(){let e=new Date;return e.setSeconds(0,0),No(e)}async function Io(){let e=go();try{let t=await wo();_o(t.jobs||t||[],e)}catch(e){console.error(`[jobs] fetch failed:`,e)}}function Lo(){let e=i(`recurring`),t=i(``),n=i(Po()),a=i(``),o=i(N.value||``),s=i(``),c=i(``),l=i(!1),d=i(!1);r(()=>{q.value===`jobs`&&Io()},[q.value]),r(()=>{o.value=N.value||``},[N.value]);let f=Mo(t.value),p=e.value===`once`?!!n.value:!!t.value.trim(),m=!!o.value&&p&&!!a.value.trim(),h=async()=>{if(!m)return;s.value=``,c.value=``,l.value=!0;let r=null;try{let i;if(e.value===`once`){let e=new Date(n.value);if(isNaN(e.getTime())){s.value=`Invalid date/time. Please select a valid date.`,l.value=!1;return}i={type:`once`,run_at:e.toISOString()}}else i={type:`recurring`,cron:t.value.trim()};let u={agent_id:o.value,schedule:i,prompt:a.value.trim()};r=`optimistic-job-`+ ++Do,vo({id:r,...u,status:`pending`,next_run_at:null,last_run_at:null});let f=await To(u);yo(r,f),r=null,t.value=``,a.value=``,d.value=!1,n.value=Po(),c.value=e.value===`once`?`Job scheduled (one-time).`:`Recurring job created.`,setTimeout(()=>{c.value=``},4e3)}catch(e){r&&bo(r);let t=e.error?.message||e.message||``;s.value=t||`Failed to create job. Check that all fields are filled and the schedule is valid.`}finally{l.value=!1}},g=async e=>{s.value=``,xo(e);try{So(e,await Eo(e))}catch(t){Co(e),t.status===409&&await Io(),s.value=t.error?.message||t.message||`Failed to cancel job`}};return u`
         <div>
             <div class="jobs-form">
                 <select class="jobs-select" aria-label="Agent that runs the job" value=${o.value}
@@ -1607,7 +1607,7 @@ Context: `+t.context_id+_}
 
                 ${e.value===`recurring`?u`
                     <div class="cron-presets">
-                        ${Do.map(e=>u`
+                        ${Oo.map(e=>u`
                             <button class="cron-btn ${t.value===e.cron?`active`:``}"
                                     title=${e.desc}
                                     onClick=${()=>{t.value=e.cron,d.value=!1}}>
@@ -1634,7 +1634,7 @@ Context: `+t.context_id+_}
                 `:u`
                     <input class="jobs-input" type="datetime-local" aria-label="Run at"
                            value=${n.value}
-                           min=${Po()}
+                           min=${Fo()}
                            onInput=${e=>{n.value=e.target.value}} />
                 `}
 
@@ -1660,26 +1660,26 @@ Context: `+t.context_id+_}
 
             <div class="jobs-divider"></div>
 
-            ${mo.value.length===0?u`<div class="jobs-empty">No scheduled jobs</div>`:mo.value.map(e=>u`
+            ${ho.value.length===0?u`<div class="jobs-empty">No scheduled jobs</div>`:ho.value.map(e=>u`
                     <div class="job-item">
                         <div class="job-prompt">${e.prompt||e.task||`(no prompt)`}</div>
                         <div class="job-meta">
-                            <span>${jo(e.schedule?.cron)||(e.schedule?.type===`once`?`Once at `+mr(e.schedule.run_at):JSON.stringify(e.schedule))}</span>
+                            <span>${Mo(e.schedule?.cron)||(e.schedule?.type===`once`?`Once at `+mr(e.schedule.run_at):JSON.stringify(e.schedule))}</span>
                             ${e.next_run_at&&u`<span>Next: ${mr(e.next_run_at)}</span>`}
                             ${e.last_run_at&&u`<span>Last run: ${mr(e.last_run_at)}</span>`}
-                            ${Ao(e)&&u`<span>${Ao(e)}</span>`}
+                            ${jo(e)&&u`<span>${jo(e)}</span>`}
                             ${e.last_error&&u`<span class="job-last-error">Last error: ${e.last_error}</span>`}
                         </div>
-                        <span class="tag job-status job-status-${e.status||`active`}">${ko(e)}</span>
-                        ${Oo(e.status||`active`)&&!e.optimistic&&u`
+                        <span class="tag job-status job-status-${e.status||`active`}">${Ao(e)}</span>
+                        ${ko(e.status||`active`)&&!e.optimistic&&u`
                             <button class="job-cancel" onClick=${()=>g(e.id)}>Cancel</button>
                         `}
                     </div>
                 `)}
         </div>
-    `}var Lo=(e,t=50)=>O(`/audit?session_id=${e}&limit=${t}`),Ro=50;async function zo(e){if(!x.value){L.value=null;return}try{let t=await Lo(x.value,e);L.value=t.events||t||[]}catch{L.value=[]}}function Bo(){let e=i(Ro),t=i(!1);r(()=>{q.value===`audit`&&(e.value=Ro,zo(Ro))},[q.value,x.value]);let n=async()=>{t.value=!0;try{let t=e.value+Ro;e.value=t,await zo(t)}catch(e){console.error(`[AuditTab] loadMore failed:`,e)}finally{t.value=!1}};if(!x.value)return u`<div class="empty-state">No session selected</div>`;if(L.value===null)return u`<div class="loading-state">Loading...</div>`;if(L.value.length===0)return u`<div class="empty-state">No audit events</div>`;let a=L.value.length>=e.value;return u`
+    `}var Ro=(e,t=50)=>O(`/audit?session_id=${e}&limit=${t}`),zo=50;async function Bo(e){if(!x.value){R.value=null;return}try{let t=await Ro(x.value,e);R.value=t.events||t||[]}catch{R.value=[]}}function Vo(){let e=i(zo),t=i(!1);r(()=>{q.value===`audit`&&(e.value=zo,Bo(zo))},[q.value,x.value]);let n=async()=>{t.value=!0;try{let t=e.value+zo;e.value=t,await Bo(t)}catch(e){console.error(`[AuditTab] loadMore failed:`,e)}finally{t.value=!1}};if(!x.value)return u`<div class="empty-state">No session selected</div>`;if(R.value===null)return u`<div class="loading-state">Loading...</div>`;if(R.value.length===0)return u`<div class="empty-state">No audit events</div>`;let a=R.value.length>=e.value;return u`
         <div>
-            ${L.value.map((e,t)=>u`
+            ${R.value.map((e,t)=>u`
                 <div class="audit-event" key=${e.id||`audit-${e.timestamp||``}-${t}`}>
                     <span class="audit-tool">${e.tool||e.action||`unknown`}</span>
                     <span class="${e.decision===`deny`?`audit-deny`:e.decision===`error`?`audit-error`:`audit-allow`}">
@@ -1699,7 +1699,7 @@ Context: `+t.context_id+_}
                 </button>
             `}
         </div>
-    `}var Vo=50,Ho={completed:`ok`,failed:`fail`,cancelled:`off`,running:`busy`,queued:`idle`},Uo={user:`user`,scheduled:`scheduled`,subagent:`subagent`,dm:`dm`,notification:`notif`,telegram:`telegram`},Wo={chat:`chat`,dm:`dm`,subagent:`sub`,job:`job`,notification:`notif`,telegram:`tg`};function Go(e){if(e==null)return`--`;if(e<1e3)return e+`ms`;if(e<6e4)return(e/1e3).toFixed(1)+`s`;let t=Math.floor(e/6e4),n=Math.round(e%6e4/1e3);return t+`m`+(n>0?n+`s`:``)}function Ko(e){return e==null?`--`:e>=1e4?(e/1e3).toFixed(0)+`k`:e>=1e3?(e/1e3).toFixed(1)+`k`:String(e)}function qo(e){if(!e)return``;let t=Date.now()-new Date(e).getTime();if(t<0)return`just now`;let n=Math.floor(t/1e3);if(n<60)return n+`s ago`;let r=Math.floor(n/60);if(r<60)return r+`m ago`;let i=Math.floor(r/60);return i<24?i+`h ago`:Math.floor(i/24)+`d ago`}function Jo(){let e=i([]),t=i(!1),n=i(``),a=async()=>{if(!N.value){e.value=[];return}t.value=!0,n.value=``;try{let t=await st(N.value,Vo);e.value=t.runs||[]}catch(t){console.error(`[RunsTab] fetch failed:`,t),n.value=t.error?.message||t.message||`Failed to load runs`,e.value=[]}finally{t.value=!1}};return r(()=>{q.value===`runs`&&a()},[q.value,N.value,qe.value]),N.value?t.value&&e.value.length===0?u`<div class="loading-state">Loading runs...</div>`:n.value?u`
+    `}var Ho=50,Uo={completed:`ok`,failed:`fail`,cancelled:`off`,running:`busy`,queued:`idle`},Wo={user:`user`,scheduled:`scheduled`,subagent:`subagent`,dm:`dm`,notification:`notif`,telegram:`telegram`},Go={chat:`chat`,dm:`dm`,subagent:`sub`,job:`job`,notification:`notif`,telegram:`tg`};function Ko(e){if(e==null)return`--`;if(e<1e3)return e+`ms`;if(e<6e4)return(e/1e3).toFixed(1)+`s`;let t=Math.floor(e/6e4),n=Math.round(e%6e4/1e3);return t+`m`+(n>0?n+`s`:``)}function qo(e){return e==null?`--`:e>=1e4?(e/1e3).toFixed(0)+`k`:e>=1e3?(e/1e3).toFixed(1)+`k`:String(e)}function Jo(e){if(!e)return``;let t=Date.now()-new Date(e).getTime();if(t<0)return`just now`;let n=Math.floor(t/1e3);if(n<60)return n+`s ago`;let r=Math.floor(n/60);if(r<60)return r+`m ago`;let i=Math.floor(r/60);return i<24?i+`h ago`:Math.floor(i/24)+`d ago`}function Yo(){let e=i([]),t=i(!1),n=i(``),a=async()=>{if(!N.value){e.value=[];return}t.value=!0,n.value=``;try{let t=await st(N.value,Ho);e.value=t.runs||[]}catch(t){console.error(`[RunsTab] fetch failed:`,t),n.value=t.error?.message||t.message||`Failed to load runs`,e.value=[]}finally{t.value=!1}};return r(()=>{q.value===`runs`&&a()},[q.value,N.value,qe.value]),N.value?t.value&&e.value.length===0?u`<div class="loading-state">Loading runs...</div>`:n.value?u`
             <div>
                 <div class="runs-tab-error">${n.value}</div>
                 <button class="btn btn-quiet runs-tab-retry" type="button" onClick=${a}>Retry</button>
@@ -1722,33 +1722,33 @@ Context: `+t.context_id+_}
                          onKeyDown=${t=>{(t.key===`Enter`||t.key===` `)&&(t.preventDefault(),e.session_id&&G(e.session_id))}}
                          title=${`Run `+e.run_id.slice(0,8)+` | Session `+(e.session_id||``).slice(0,8)}>
                         <div class="runs-tab-row-top">
-                            <span class="lamp lamp--${Ho[e.status]||`idle`}" aria-hidden="true"></span>
+                            <span class="lamp lamp--${Uo[e.status]||`idle`}" aria-hidden="true"></span>
                             <span class="runs-tab-status">${e.status||`unknown`}</span>
                             <span class="runs-tab-trigger runs-tab-trigger--${e.trigger||`user`}">
-                                ${Uo[e.trigger]||e.trigger||`user`}
+                                ${Wo[e.trigger]||e.trigger||`user`}
                             </span>
                             <span class="runs-tab-session-type">
-                                ${Wo[e.session_type]||e.session_type||``}
+                                ${Go[e.session_type]||e.session_type||``}
                             </span>
-                            <span class="runs-tab-time">${qo(e.ts)}</span>
+                            <span class="runs-tab-time">${Jo(e.ts)}</span>
                         </div>
                         <div class="runs-tab-row-bottom">
-                            <span class="runs-tab-duration">${Go(e.duration_ms)}</span>
+                            <span class="runs-tab-duration">${Ko(e.duration_ms)}</span>
                             <span class="runs-tab-tools">${e.tool_call_count==null?``:e.tool_call_count+` tools`}</span>
                             <span class="runs-tab-tokens">
-                                ${e.usage?Ko(e.usage.prompt_tokens)+` in / `+Ko(e.usage.completion_tokens)+` out`+(typeof e.usage.reasoning_tokens==`number`&&e.usage.reasoning_tokens>0?` (+`+Ko(e.usage.reasoning_tokens)+` reasoning)`:``)+(typeof e.usage.cache_read_input_tokens==`number`&&e.usage.cache_read_input_tokens>0?` (`+Ko(e.usage.cache_read_input_tokens)+` cached)`:``):``}
+                                ${e.usage?qo(e.usage.prompt_tokens)+` in / `+qo(e.usage.completion_tokens)+` out`+(typeof e.usage.reasoning_tokens==`number`&&e.usage.reasoning_tokens>0?` (+`+qo(e.usage.reasoning_tokens)+` reasoning)`:``)+(typeof e.usage.cache_read_input_tokens==`number`&&e.usage.cache_read_input_tokens>0?` (`+qo(e.usage.cache_read_input_tokens)+` cached)`:``):``}
                             </span>
                         </div>
                     </div>
                 `)}
             </div>
         </div>
-    `:u`<div class="runs-tab-empty">No agent selected</div>`}function Yo(e,t=50,n=null){let r=`/agents/${e}/timeline?limit=${t}`;return n&&(r+=`&before=${encodeURIComponent(n)}`),O(r)}var Xo=50,Zo={run_started:`started`,run_completed:`completed`,run_failed:`failed`,run_cancelled:`cancelled`,run_ended:`ended`,tool_call:`tool`,message_received:`message`,message_sent:`sent`,marker:`marker`},Qo={chat:`chat`,dm:`dm`,subagent:`sub`,job:`job`,notification:`notif`,telegram:`tg`,episodic:`epis`};function $o(e){if(!e)return``;let t=Date.now()-new Date(e).getTime();if(t<0)return`just now`;let n=Math.floor(t/1e3);if(n<60)return n+`s ago`;let r=Math.floor(n/60);if(r<60)return r+`m ago`;let i=Math.floor(r/60);return i<24?i+`h ago`:Math.floor(i/24)+`d ago`}function es(e){return e?new Date(e).toLocaleTimeString([],{hour:`2-digit`,minute:`2-digit`}):``}function ts(e){if(!e)return``;let t=new Date(e),n=new Date,r=new Date;return r.setDate(r.getDate()-1),t.toDateString()===n.toDateString()?`Today`:t.toDateString()===r.toDateString()?`Yesterday`:t.toLocaleDateString([],{weekday:`short`,month:`short`,day:`numeric`})}function ns(){let e=i([]),t=i(!1),n=i(!1),a=i(``),o=i(!1),s=i(null),c=async(r=!1)=>{if(!N.value){e.value=[];return}r?n.value=!0:t.value=!0,a.value=``;try{let t=r?s.value:null,n=await Yo(N.value,Xo,t),i=n.events||[];r?e.value=[...e.value,...i]:e.value=i,o.value=n.pagination?.has_more||!1,s.value=n.pagination?.next_before||null}catch(t){console.error(`[TimelineTab] fetch failed:`,t),a.value=t.error?.message||t.message||`Failed to load timeline`,r||(e.value=[])}finally{t.value=!1,n.value=!1}};if(r(()=>{q.value===`timeline`&&c(!1)},[q.value,N.value]),!N.value)return u`<div class="tl-empty">No agent selected</div>`;if(t.value&&e.value.length===0)return u`<div class="loading-state">Loading timeline...</div>`;if(a.value)return u`
+    `:u`<div class="runs-tab-empty">No agent selected</div>`}function Xo(e,t=50,n=null){let r=`/agents/${e}/timeline?limit=${t}`;return n&&(r+=`&before=${encodeURIComponent(n)}`),O(r)}var Zo=50,Qo={run_started:`started`,run_completed:`completed`,run_failed:`failed`,run_cancelled:`cancelled`,run_ended:`ended`,tool_call:`tool`,message_received:`message`,message_sent:`sent`,marker:`marker`},$o={chat:`chat`,dm:`dm`,subagent:`sub`,job:`job`,notification:`notif`,telegram:`tg`,episodic:`epis`};function es(e){if(!e)return``;let t=Date.now()-new Date(e).getTime();if(t<0)return`just now`;let n=Math.floor(t/1e3);if(n<60)return n+`s ago`;let r=Math.floor(n/60);if(r<60)return r+`m ago`;let i=Math.floor(r/60);return i<24?i+`h ago`:Math.floor(i/24)+`d ago`}function ts(e){return e?new Date(e).toLocaleTimeString([],{hour:`2-digit`,minute:`2-digit`}):``}function ns(e){if(!e)return``;let t=new Date(e),n=new Date,r=new Date;return r.setDate(r.getDate()-1),t.toDateString()===n.toDateString()?`Today`:t.toDateString()===r.toDateString()?`Yesterday`:t.toLocaleDateString([],{weekday:`short`,month:`short`,day:`numeric`})}function rs(){let e=i([]),t=i(!1),n=i(!1),a=i(``),o=i(!1),s=i(null),c=async(r=!1)=>{if(!N.value){e.value=[];return}r?n.value=!0:t.value=!0,a.value=``;try{let t=r?s.value:null,n=await Xo(N.value,Zo,t),i=n.events||[];r?e.value=[...e.value,...i]:e.value=i,o.value=n.pagination?.has_more||!1,s.value=n.pagination?.next_before||null}catch(t){console.error(`[TimelineTab] fetch failed:`,t),a.value=t.error?.message||t.message||`Failed to load timeline`,r||(e.value=[])}finally{t.value=!1,n.value=!1}};if(r(()=>{q.value===`timeline`&&c(!1)},[q.value,N.value]),!N.value)return u`<div class="tl-empty">No agent selected</div>`;if(t.value&&e.value.length===0)return u`<div class="loading-state">Loading timeline...</div>`;if(a.value)return u`
             <div>
                 <div class="tl-error">${a.value}</div>
                 <button class="btn btn-quiet tl-retry" type="button" onClick=${()=>c(!1)}>Retry</button>
             </div>
-        `;if(e.value.length===0)return u`<div class="tl-empty">No activity yet</div>`;let l=new Set;{let t=``;for(let n of e.value){let e=ts(n.timestamp);e!==t&&(l.add(n),t=e)}}return u`
+        `;if(e.value.length===0)return u`<div class="tl-empty">No activity yet</div>`;let l=new Set;{let t=``;for(let n of e.value){let e=ns(n.timestamp);e!==t&&(l.add(n),t=e)}}return u`
         <div class="tl-tab">
             <div class="tl-header">
                 <span class="tl-count">${e.value.length} event${e.value.length===1?``:`s`}</span>
@@ -1758,7 +1758,7 @@ Context: `+t.context_id+_}
                 </button>
             </div>
             <div class="tl-list">
-                ${e.value.map((e,t)=>{let n=ts(e.timestamp),r=l.has(e),i=e.event_type===`tool_call`,a=e.event_type===`run_started`||e.event_type===`run_completed`||e.event_type===`run_failed`||e.event_type===`run_cancelled`||e.event_type===`run_ended`,o=e.metadata?.tool_name,s=e.event_type+`-`+e.timestamp+`-`+(e.run_id||``)+`-`+t+(o?`-`+o:``);return u`
+                ${e.value.map((e,t)=>{let n=ns(e.timestamp),r=l.has(e),i=e.event_type===`tool_call`,a=e.event_type===`run_started`||e.event_type===`run_completed`||e.event_type===`run_failed`||e.event_type===`run_cancelled`||e.event_type===`run_ended`,o=e.metadata?.tool_name,s=e.event_type+`-`+e.timestamp+`-`+(e.run_id||``)+`-`+t+(o?`-`+o:``);return u`
                         ${r&&u`
                             <div class="tl-date-group" key=${`g-`+n}>${n}</div>
                         `}
@@ -1768,13 +1768,13 @@ Context: `+t.context_id+_}
                              onClick=${()=>G(e.session_id)}
                              onKeyDown=${t=>{(t.key===`Enter`||t.key===` `)&&(t.preventDefault(),G(e.session_id))}}
                              title=${`Session `+(e.session_id||``).slice(0,8)+(e.run_id?` | Run `+e.run_id.slice(0,8):``)}>
-                            <span class="tl-time">${es(e.timestamp)}</span>
+                            <span class="tl-time">${ts(e.timestamp)}</span>
                             <span class="tl-icon tl-icon--${e.event_type}" aria-hidden="true"></span>
                             <span class="tl-session-badge tl-session-badge--${e.session_type||`chat`}">
-                                ${Qo[e.session_type]||e.session_type||`chat`}
+                                ${$o[e.session_type]||e.session_type||`chat`}
                             </span>
-                            <span class="tl-event-label">${Zo[e.event_type]||e.event_type}</span>
-                            <span class="tl-ago">${$o(e.timestamp)}</span>
+                            <span class="tl-event-label">${Qo[e.event_type]||e.event_type}</span>
+                            <span class="tl-ago">${es(e.timestamp)}</span>
                         </div>
                         ${e.summary&&u`
                             <div class="tl-summary${i?` tl-summary--indent`:``}"
@@ -1792,12 +1792,12 @@ Context: `+t.context_id+_}
                 </button>
             `}
         </div>
-    `}var Q=[{id:`workspace`,label:`Workspace`},{id:`timeline`,label:`Timeline`},{id:`runs`,label:`Runs`},{id:`audit`,label:`Audit`},{id:`agents`,label:`Agents`},{id:`jobs`,label:`Jobs`}];function rs({tab:e}){return e===`agents`?u`<${io} />`:e===`workspace`?u`<${po} />`:e===`runs`?u`<${Jo} />`:e===`jobs`?u`<${Io} />`:e===`audit`?u`<${Bo} />`:e===`timeline`?u`<${ns} />`:null}function is(){let e=K.value;K.value=null;let t=e=>e&&e.getClientRects().length>0,n=Array.from(document.querySelectorAll(`[data-opens-view="${e}"]`)).find(t)||[document.querySelector(`.topbar [aria-controls="sidebar"]`)].find(t);n&&n.focus({preventScroll:!0})}function as(e){e.key!==`Escape`||e.isComposing||e.target.closest(`textarea, input, select, [contenteditable="true"]`)||(e.stopPropagation(),is())}function os(e){K.value!==e&&tr(e)}function ss(e){let t=Q.findIndex(t=>`panel-tab-`+t.id===e.target.id),n=t>=0?t:Q.findIndex(e=>e.id===q.value),r=-1;if(e.key===`ArrowRight`?r=(n+1)%Q.length:e.key===`ArrowLeft`?r=(n-1+Q.length)%Q.length:e.key===`Home`?r=0:e.key===`End`&&(r=Q.length-1),r<0)return;e.preventDefault(),os(Q[r].id);let i=document.getElementById(`panel-tab-`+Q[r].id);i&&i.focus()}function cs(){if(!K.value)return null;let e=q.value;return u`
+    `}var Q=[{id:`workspace`,label:`Workspace`},{id:`timeline`,label:`Timeline`},{id:`runs`,label:`Runs`},{id:`audit`,label:`Audit`},{id:`agents`,label:`Agents`},{id:`jobs`,label:`Jobs`}];function is({tab:e}){return e===`agents`?u`<${ao} />`:e===`workspace`?u`<${mo} />`:e===`runs`?u`<${Yo} />`:e===`jobs`?u`<${Lo} />`:e===`audit`?u`<${Vo} />`:e===`timeline`?u`<${rs} />`:null}function as(){let e=K.value;K.value=null;let t=e=>e&&e.getClientRects().length>0,n=Array.from(document.querySelectorAll(`[data-opens-view="${e}"]`)).find(t)||[document.querySelector(`.topbar [aria-controls="sidebar"]`)].find(t);n&&n.focus({preventScroll:!0})}function os(e){e.key!==`Escape`||e.isComposing||e.target.closest(`textarea, input, select, [contenteditable="true"]`)||(e.stopPropagation(),as())}function ss(e){K.value!==e&&tr(e)}function cs(e){let t=Q.findIndex(t=>`panel-tab-`+t.id===e.target.id),n=t>=0?t:Q.findIndex(e=>e.id===q.value),r=-1;if(e.key===`ArrowRight`?r=(n+1)%Q.length:e.key===`ArrowLeft`?r=(n-1+Q.length)%Q.length:e.key===`Home`?r=0:e.key===`End`&&(r=Q.length-1),r<0)return;e.preventDefault(),ss(Q[r].id);let i=document.getElementById(`panel-tab-`+Q[r].id);i&&i.focus()}function ls(){if(!K.value)return null;let e=q.value;return u`
         <aside id="panel" class="open" aria-label="Inspector"
-               onKeyDown=${as}>
+               onKeyDown=${os}>
             <div class="panel-header">
                 <div class="panel-tabs" role="tablist" aria-label="Inspector views"
-                     onKeyDown=${ss}>
+                     onKeyDown=${cs}>
                     ${Q.map(t=>u`
                         <button class="panel-tab ${e===t.id?`active`:``}" type="button"
                                 key=${t.id}
@@ -1806,19 +1806,19 @@ Context: `+t.context_id+_}
                                 aria-selected=${e===t.id}
                                 aria-controls="panel-body"
                                 tabindex=${e===t.id?0:-1}
-                                onClick=${()=>os(t.id)}>${t.label}</button>
+                                onClick=${()=>ss(t.id)}>${t.label}</button>
                     `)}
                 </div>
                 <button class="icon-btn panel-close-btn" type="button"
                         title="Close inspector" aria-label="Close inspector"
-                        onClick=${is}><${en} /></button>
+                        onClick=${as}><${en} /></button>
             </div>
             <div class="panel-body" id="panel-body" role="tabpanel"
                  aria-labelledby=${`panel-tab-`+e}>
-                <${rs} tab=${e} />
+                <${is} tab=${e} />
             </div>
         </aside>
-    `}var ls=()=>O(`/auth/keys`),us=(e,t)=>v(`/auth/keys`,{provider:e,key:t}),ds=e=>d(`/auth/keys/${e}`);function fs(e,t){let n=e;for(let e of t){if(n==null)return;n=n[e]}return n}function ps(e,t,n){let r=e;for(let e=0;e<t.length-1;e+=1)r[t[e]]=r[t[e]]||{},r=r[t[e]];r[t[t.length-1]]=n}var ms=e=>e==null?``:String(e),$={int:{init:ms,delta:(e,t)=>{let n=parseInt(e,10);return!isNaN(n)&&n!==t?n:void 0}},float:{init:ms,delta:(e,t)=>{let n=parseFloat(e);return!isNaN(n)&&n!==t?n:void 0}},choice:e=>({init:t=>t||e,delta:(e,t)=>e&&e!==(t||``)?e:void 0}),text:(e=``)=>({init:t=>t||e,delta:(e,t)=>e===(t||``)?void 0:e}),required:{init:e=>e||``,delta:(e,t)=>{let n=e.trim();return n&&n!==(t||``)?n:void 0}},bool:e=>({init:t=>t??e,delta:(e,t)=>e===t?void 0:e}),toggled:e=>({init:t=>t==null?e:!!t,delta:(t,n)=>t!==(n==null?e:!!n)&&t!==!!n?t:void 0})},hs={init:ms,delta:(e,t)=>{let n=parseInt(e,10);return e!==``&&!isNaN(n)&&n!==t?n:void 0}},gs=[{key:`model`,section:`models`,path:[`model`],...$.required},{key:`provider`,section:`models`,path:[`provider`],...$.required},{key:`summaryModel`,section:`summaries`,path:[`context`,`summary_model`],...$.text()},{key:`summaryProvider`,section:`summaries`,path:[`context`,`summary_provider`],...$.text()},{key:`anthropicThinking`,section:`reasoning`,path:[`llm`,`anthropic`,`thinking_budget_tokens`],...hs},{key:`anthropicCache`,section:`reasoning`,path:[`llm`,`anthropic`,`prompt_cache_enabled`],...$.toggled(!0)},{key:`openaiEffort`,section:`reasoning`,path:[`llm`,`openai`,`reasoning_effort`],...$.text()},{key:`geminiThinking`,section:`reasoning`,path:[`llm`,`gemini`,`thinking_budget`],...hs},{key:`geminiCache`,section:`reasoning`,path:[`llm`,`gemini`,`cache_enabled`],...$.toggled(!0)},{key:`geminiCacheTtl`,section:`reasoning`,path:[`llm`,`gemini`,`cache_ttl_seconds`],...hs},{key:`strategy`,section:`context`,path:[`context`,`strategy`],...$.choice(`truncate`)},{key:`maxInputTokens`,section:`context`,path:[`context`,`max_input_tokens`],...$.int},{key:`compactTrigger`,section:`context`,path:[`context`,`compact_trigger_pct`],...$.float},{key:`compactRetain`,section:`context`,path:[`context`,`compact_retain_pct`],...$.float},{key:`shellPolicy`,section:`tools`,path:[`tools`,`shell_policy`],...$.choice(`sandboxed`)},{key:`sandboxRoot`,section:`tools`,path:[`tools`,`sandbox_root`],...$.text(`.`)},{key:`toolTimeout`,section:`tools`,path:[`tools`,`timeout_secs`],...$.int},{key:`maxOutputBytes`,section:`tools`,path:[`tools`,`max_output_bytes`],...$.int},{key:`maxMessages`,section:`sessions`,path:[`session`,`max_messages`],...$.int},{key:`maxContextTokens`,section:`sessions`,path:[`session`,`max_context_tokens`],...$.int},{key:`idleTimeout`,section:`sessions`,path:[`session`,`idle_timeout_secs`],...$.int},{key:`autoArchive`,section:`sessions`,path:[`session`,`auto_archive`],...$.bool(!0)},{key:`archiveTtl`,section:`sessions`,path:[`session`,`archive_ttl_secs`],...$.int}];function _s(e){let t={};for(let n of gs)t[n.key]=n.init(fs(e||{},n.path));return t}function vs(e,t){let n={},r=[],i=[];for(let a of gs){let o=a.delta(e[a.key],fs(t||{},a.path));o!==void 0&&(ps(n,a.path,o),r.push(a.key),i.includes(a.section)||i.push(a.section))}return{body:n,changed:r,sections:i}}function ys(e){let t={},n=t=>e[t]===``?NaN:Number(e[t]),r=n(`maxInputTokens`);if(r<=0&&(t.maxInputTokens=`Must be greater than 0.`),e.strategy===`compact`){let r=n(`compactTrigger`),i=n(`compactRetain`);(r<.5||r>.95)&&(t.compactTrigger=`Must be between 0.50 and 0.95.`),i<.2||i>.6?t.compactRetain=`Must be between 0.20 and 0.60.`:!isNaN(r)&&i>r-.1+1e-9&&(t.compactRetain=`Must be at least 0.10 below the trigger (${e.compactTrigger}).`)}let i=n(`maxContextTokens`);!isNaN(r)&&i<r&&(t.maxContextTokens=`Must be at least the context input budget (${r.toLocaleString()}).`),n(`toolTimeout`)<=0&&(t.toolTimeout=`Must be greater than 0.`),n(`geminiCacheTtl`)<=0&&(t.geminiCacheTtl=`Must be greater than 0.`);let a=(e.summaryModel||``).trim()!==``,o=(e.summaryProvider||``)!==``;return a&&!o&&(t.summaryProvider=`Choose a provider for the summary model.`),o&&!a&&(t.summaryModel=`Name a model for the summary provider.`),t}var bs=[`openai`,`anthropic`,`openrouter`,`gemini`],xs=[{id:`keys`,label:`API keys`,lead:`One key per provider. A key is stored when you save its row, and every run after that uses it, Telegram-triggered runs included.`},{id:`models`,label:`Models`,lead:`What agents run on unless they set their own in Agent settings.`},{id:`summaries`,label:`Summaries`,lead:`${Ma} Agents can override both in Agent settings.`,group:!0},{id:`reasoning`,label:`Reasoning`,title:`Reasoning and caching`,lead:`Defaults for each provider. ${ja(`block`)}`},{id:`context`,label:`Context`,lead:`How conversation history is fitted into the model’s context window.`},{id:`tools`,label:`Tools`,lead:`How tools run, for every agent.`},{id:`sessions`,label:`Sessions`,lead:`Not enforced yet. The server stores these values but nothing reads them, so no session is capped, archived or deleted because of them.`},{id:`diagnostics`,label:`Diagnostics`,lead:`What the server is running, and what it records.`}],Ss=(e,t)=>e.error?.message||e.message||t;function Cs({keys:e,failed:t,defaultProvider:n,onChanged:r}){let a=i(null),o=i(null),s=i(``),c=i(!1),l=i({provider:null,text:``}),d=e=>{requestAnimationFrame(()=>{let t=document.getElementById(`key-action-${e}`);t&&t.focus()})},f=e=>{a.value=e,o.value=null,s.value=``,l.value={provider:null,text:``},requestAnimationFrame(()=>{let t=document.getElementById(`key-input-${e}`);t&&t.focus()})},p=e=>{a.value=null,s.value=``,d(e)},m=async e=>{let t=s.value.trim();if(t){c.value=!0,l.value={provider:null,text:``};try{await us(e,t),await r(),p(e)}catch(t){l.value={provider:e,text:Ss(t,`The key was not saved.`)}}finally{c.value=!1}}},h=async e=>{c.value=!0,l.value={provider:null,text:``};try{await ds(e),await r(),o.value=null,d(e)}catch(t){l.value={provider:e,text:Ss(t,`The key was not removed.`)}}finally{c.value=!1}};return u`
+    `}var us=()=>O(`/auth/keys`),ds=(e,t)=>v(`/auth/keys`,{provider:e,key:t}),fs=e=>d(`/auth/keys/${e}`);function ps(e,t){let n=e;for(let e of t){if(n==null)return;n=n[e]}return n}function ms(e,t,n){let r=e;for(let e=0;e<t.length-1;e+=1)r[t[e]]=r[t[e]]||{},r=r[t[e]];r[t[t.length-1]]=n}var hs=e=>e==null?``:String(e),$={int:{init:hs,delta:(e,t)=>{let n=parseInt(e,10);return!isNaN(n)&&n!==t?n:void 0}},float:{init:hs,delta:(e,t)=>{let n=parseFloat(e);return!isNaN(n)&&n!==t?n:void 0}},choice:e=>({init:t=>t||e,delta:(e,t)=>e&&e!==(t||``)?e:void 0}),text:{init:e=>e||``,delta:(e,t)=>e===(t||``)?void 0:e},required:{init:e=>e||``,delta:(e,t)=>{let n=e.trim();return n&&n!==(t||``)?n:void 0}},bool:e=>({init:t=>t??e,delta:(e,t)=>e===t?void 0:e}),toggled:e=>({init:t=>t==null?e:!!t,delta:(t,n)=>t!==(n==null?e:!!n)&&t!==!!n?t:void 0})},gs={init:hs,delta:(e,t)=>{let n=parseInt(e,10);return e!==``&&!isNaN(n)&&n!==t?n:void 0}},_s=[{key:`model`,section:`models`,path:[`model`],...$.required},{key:`provider`,section:`models`,path:[`provider`],...$.required},{key:`summaryModel`,section:`summaries`,path:[`context`,`summary_model`],...$.text},{key:`summaryProvider`,section:`summaries`,path:[`context`,`summary_provider`],...$.text},{key:`anthropicThinking`,section:`reasoning`,path:[`llm`,`anthropic`,`thinking_budget_tokens`],...gs},{key:`anthropicCache`,section:`reasoning`,path:[`llm`,`anthropic`,`prompt_cache_enabled`],...$.toggled(!0)},{key:`openaiEffort`,section:`reasoning`,path:[`llm`,`openai`,`reasoning_effort`],...$.text},{key:`geminiThinking`,section:`reasoning`,path:[`llm`,`gemini`,`thinking_budget`],...gs},{key:`geminiCache`,section:`reasoning`,path:[`llm`,`gemini`,`cache_enabled`],...$.toggled(!0)},{key:`geminiCacheTtl`,section:`reasoning`,path:[`llm`,`gemini`,`cache_ttl_seconds`],...gs},{key:`strategy`,section:`context`,path:[`context`,`strategy`],...$.choice(`truncate`)},{key:`maxInputTokens`,section:`context`,path:[`context`,`max_input_tokens`],...$.int},{key:`compactTrigger`,section:`context`,path:[`context`,`compact_trigger_pct`],...$.float},{key:`compactRetain`,section:`context`,path:[`context`,`compact_retain_pct`],...$.float},{key:`shellPolicy`,section:`tools`,path:[`tools`,`shell_policy`],...$.choice(`sandboxed`)},{key:`sandboxRoot`,section:`tools`,path:[`tools`,`sandbox_root`],...$.text},{key:`toolTimeout`,section:`tools`,path:[`tools`,`timeout_secs`],...$.int},{key:`maxOutputBytes`,section:`tools`,path:[`tools`,`max_output_bytes`],...$.int},{key:`maxMessages`,section:`sessions`,path:[`session`,`max_messages`],...$.int},{key:`maxContextTokens`,section:`sessions`,path:[`session`,`max_context_tokens`],...$.int},{key:`idleTimeout`,section:`sessions`,path:[`session`,`idle_timeout_secs`],...$.int},{key:`autoArchive`,section:`sessions`,path:[`session`,`auto_archive`],...$.bool(!0)},{key:`archiveTtl`,section:`sessions`,path:[`session`,`archive_ttl_secs`],...$.int}];function vs(e){let t={};for(let n of _s)t[n.key]=n.init(ps(e||{},n.path));return t}function ys(e,t){let n={},r=[],i=[];for(let a of _s){let o=a.delta(e[a.key],ps(t||{},a.path));o!==void 0&&(ms(n,a.path,o),r.push(a.key),i.includes(a.section)||i.push(a.section))}return{body:n,changed:r,sections:i}}function bs(e){let t={},n=t=>e[t]===``?NaN:Number(e[t]),r=n(`maxInputTokens`);if(r<=0&&(t.maxInputTokens=`Must be greater than 0.`),e.strategy===`compact`){let r=n(`compactTrigger`),i=n(`compactRetain`);(r<.5||r>.95)&&(t.compactTrigger=`Must be between 0.50 and 0.95.`),i<.2||i>.6?t.compactRetain=`Must be between 0.20 and 0.60.`:!isNaN(r)&&i>r-.1+1e-9&&(t.compactRetain=`Must be at least 0.10 below the trigger (${e.compactTrigger}).`)}let i=n(`maxContextTokens`);!isNaN(r)&&i<r&&(t.maxContextTokens=`Must be at least the context input budget (${r.toLocaleString()}).`),n(`toolTimeout`)<=0&&(t.toolTimeout=`Must be greater than 0.`),n(`geminiCacheTtl`)<=0&&(t.geminiCacheTtl=`Must be greater than 0.`);let a=(e.summaryModel||``).trim()!==``,o=(e.summaryProvider||``)!==``;return a&&!o&&(t.summaryProvider=`Choose a provider for the summary model.`),o&&!a&&(t.summaryModel=`Name a model for the summary provider.`),t}function xs(e,t,n){let r=!!e&&!e.ok,i=!!t&&!t.ok,a=[...e?.reasons||[],...t?.reasons||[]];return r&&i?{title:`Not saved.`,items:a}:r?{title:t?`Debug mode saved. Server settings not saved.`:`Not saved.`,items:a}:i?{title:e?`Server settings saved. Debug mode not saved.`:`Debug mode not saved.`,items:a}:e&&!n?{title:`Saved, but not read back.`,items:[`The stored values could not be read from the server, so the fields you changed still show as unsaved. Saving again is harmless and reads them again.`]}:null}var Ss=[`openai`,`anthropic`,`openrouter`,`gemini`],Cs=[{id:`keys`,label:`API keys`,lead:`One key per provider. A key is stored when you save its row, and every run after that uses it, Telegram-triggered runs included.`},{id:`models`,label:`Models`,lead:`What agents run on unless they set their own in Agent settings.`},{id:`summaries`,label:`Summaries`,lead:`${Ma} Agents can override both in Agent settings.`,group:!0},{id:`reasoning`,label:`Reasoning`,title:`Reasoning and caching`,lead:`Defaults for each provider. ${ja(`block`)}`},{id:`context`,label:`Context`,lead:`How conversation history is fitted into the model’s context window.`},{id:`tools`,label:`Tools`,lead:`How tools run, for every agent.`},{id:`sessions`,label:`Sessions`,lead:`Not enforced yet. The server stores these values but nothing reads them, so no session is capped, archived or deleted because of them.`},{id:`diagnostics`,label:`Diagnostics`,lead:`What the server is running, and what it records.`}],ws=(e,t)=>e.error?.message||e.message||t;function Ts({keys:e,failed:t,defaultProvider:n,onChanged:r}){let a=i(null),o=i(null),s=i(``),c=i(!1),l=i({provider:null,text:``}),d=e=>{requestAnimationFrame(()=>{let t=document.getElementById(e);t&&t.focus()})},f=e=>d(`key-action-${e}`),p=e=>{a.value=e,o.value=null,s.value=``,l.value={provider:null,text:``},d(`key-input-${e}`)},m=e=>{a.value=null,s.value=``,f(e)},h=async e=>{let t=s.value.trim();if(t){c.value=!0,l.value={provider:null,text:``};try{await ds(e,t),await r(),m(e)}catch(t){l.value={provider:e,text:ws(t,`The key was not saved.`)}}finally{c.value=!1}}},g=async e=>{c.value=!0,l.value={provider:null,text:``};try{await fs(e),await r(),o.value=null,f(e)}catch(t){l.value={provider:e,text:ws(t,`The key was not removed.`)}}finally{c.value=!1}};return u`
         ${t&&u`
             <p class="sf-warn sf-warn--block" role="alert">
                 The stored keys could not be read, so the list below may be out of date.
@@ -1826,10 +1826,10 @@ Context: `+t.context_id+_}
             </p>
         `}
         <ul class="key-list">
-            ${bs.map(t=>{let r=e.find(e=>e.provider===t),i=!!r?.configured,g=i&&r.source===`secrets`,_=fa(t);return u`
+            ${Ss.map(t=>{let r=e.find(e=>e.provider===t),i=!!r?.configured,_=i&&r.source===`secrets`,v=fa(t);return u`
                     <li class="key-row" key=${t}>
                         <div class="key-id">
-                            <span class="key-name">${_}</span>
+                            <span class="key-name">${v}</span>
                             ${t===n&&u`<span class="tag" title="Agents use this provider unless they set their own">Default provider</span>`}
                         </div>
 
@@ -1838,27 +1838,27 @@ Context: `+t.context_id+_}
                                 <input class="settings-input" type="password"
                                        autocomplete="off" spellcheck="false"
                                        id=${`key-input-${t}`}
-                                       aria-label=${`${_} API key`}
+                                       aria-label=${`${v} API key`}
                                        placeholder="Paste the key"
                                        value=${s.value}
                                        onInput=${e=>{s.value=e.target.value}}
-                                       onKeyDown=${e=>{e.key===`Enter`&&m(t),e.key===`Escape`&&(e.stopPropagation(),p(t))}} />
-                                <button class="btn btn-primary" type="button" onClick=${()=>m(t)}
+                                       onKeyDown=${e=>{e.key===`Enter`&&h(t),e.key===`Escape`&&(e.stopPropagation(),m(t))}} />
+                                <button class="btn btn-primary" type="button" onClick=${()=>h(t)}
                                         disabled=${c.value||!s.value.trim()}>
                                     ${c.value?`Saving…`:`Save key`}
                                 </button>
-                                <button class="btn btn-quiet" type="button" onClick=${()=>p(t)}>Cancel</button>
+                                <button class="btn btn-quiet" type="button" onClick=${()=>m(t)}>Cancel</button>
                             </div>
                         `:o.value===t?u`
                             <div class="key-state">
-                                <span class="key-confirm">Remove the stored ${_} key? Runs on ${_} will fail without one.</span>
+                                <span class="key-confirm">Remove the stored ${v} key? Runs on ${v} will fail without one.</span>
                             </div>
                             <div class="key-actions">
-                                <button class="btn btn-danger" type="button" id=${`key-action-${t}`}
+                                <button class="btn btn-danger" type="button"
                                         disabled=${c.value}
-                                        onClick=${()=>h(t)}>Remove key</button>
-                                <button class="btn btn-quiet" type="button"
-                                        onClick=${()=>{o.value=null,d(t)}}>Keep</button>
+                                        onClick=${()=>g(t)}>Remove key</button>
+                                <button class="btn btn-quiet" type="button" id=${`key-keep-${t}`}
+                                        onClick=${()=>{o.value=null,f(t)}}>Keep</button>
                             </div>
                         `:u`
                             <div class="key-state">
@@ -1867,14 +1867,14 @@ Context: `+t.context_id+_}
                             </div>
                             <div class="key-actions">
                                 <button class="btn btn-quiet" type="button" id=${`key-action-${t}`}
-                                        aria-label=${`${i?`Replace`:`Add`} ${_} key`}
-                                        onClick=${()=>f(t)}>
+                                        aria-label=${`${i?`Replace`:`Add`} ${v} key`}
+                                        onClick=${()=>p(t)}>
                                     ${i?`Replace`:`Add key`}
                                 </button>
-                                ${g&&u`
+                                ${_&&u`
                                     <button class="btn key-remove" type="button"
-                                            aria-label=${`Remove ${_} key`}
-                                            onClick=${()=>{o.value=t,l.value={provider:null,text:``},d(t)}}>Remove</button>
+                                            aria-label=${`Remove ${v} key`}
+                                            onClick=${()=>{o.value=t,l.value={provider:null,text:``},d(`key-keep-${t}`)}}>Remove</button>
                                 `}
                             </div>
                         `}
@@ -1884,7 +1884,7 @@ Context: `+t.context_id+_}
                     </li>
                 `})}
         </ul>
-    `}function ws(e,t){let n=e.llm_providers&&e.llm_providers.length>0?e.llm_providers:bs;return(t&&!n.includes(t)?[...n,t]:n).map(e=>u`<option value=${e} key=${e}>${fa(e)}</option>`)}function Ts({open:e,section:t=`keys`,onClose:n}){let a=i(t),o=i(_s({})),s=i(!1),c=i([]),l=i(!1),d=i(!1),f=i(``),p=i(null),m=async()=>{try{let e=await ls();c.value=e.keys||[],l.value=!1}catch(e){console.error(`[auth] list keys failed:`,e),l.value=!0}},h=()=>{let e=P.value.find(e=>e.id===N.value);return!!(e&&e.debug_mode)},g=()=>{o.value=_s(gt.value),s.value=h()};if(r(()=>{e&&(a.value=xs.some(e=>e.id===t)?t:`keys`,f.value=``,p.value=null,g(),m())},[e]),!e)return null;let _=gt.value,v=_.tools||{},y=_.logging||{},b=_.llm||{},x=o.value,S=e=>t=>{o.value={...o.value,[e]:t},f.value=``},C=vs(x,_),w=ys(x),T=P.value.find(e=>e.id===N.value),ee=T?ba(T.debug_mode,s.value):{},E=Object.keys(ee).length>0,D=e=>C.changed.includes(e),te=C.changed.length+ +!!E,O=E&&!C.sections.includes(`diagnostics`)?[...C.sections,`diagnostics`]:C.sections,ne=async()=>{d.value=!0,f.value=``;let e=[];if(C.changed.length>0)try{await ht(C.body),await _t()}catch(t){Array.isArray(t.errors)&&t.errors.length>0?e.push(...t.errors):e.push(t.message||`The server settings were not saved.`)}if(E)try{await ia(T.id,ee);let e=await na();e&&Array.isArray(e.agents)&&Ue(e.agents)}catch(t){e.push(Ss(t,`Debug mode was not saved.`))}if(d.value=!1,e.length>0){p.value=e;return}p.value=null,f.value=`Saved. Applies from the next run.`,Va(`settings`)},re=e=>!l.value&&c.value.length>0&&bs.includes(e)&&!c.value.find(t=>t.provider===e)?.configured,k=(e,t)=>u`
+    `}function Es(e,t){let n=e.llm_providers&&e.llm_providers.length>0?e.llm_providers:Ss;return(t&&!n.includes(t)?[...n,t]:n).map(e=>u`<option value=${e} key=${e}>${fa(e)}</option>`)}function Ds({open:e,section:t=`keys`,onClose:n}){let a=i(t),o=i(vs({})),s=i(!1),c=i([]),l=i(!1),d=i(!1),f=i(``),p=i(null),m=async()=>{try{let e=await us();c.value=e.keys||[],l.value=!1}catch(e){console.error(`[auth] list keys failed:`,e),l.value=!0}},h=()=>{let e=P.value.find(e=>e.id===N.value);return!!(e&&e.debug_mode)},g=()=>{o.value=vs(I.value),s.value=h()};if(r(()=>{e&&(a.value=Cs.some(e=>e.id===t)?t:`keys`,f.value=``,p.value=null,g(),m())},[e]),!e)return null;let _=I.value,v=_.tools||{},y=_.logging||{},b=_.llm||{},x=o.value,S=e=>t=>{o.value={...o.value,[e]:t},f.value=``},C=ys(x,_),w=bs(x),T=P.value.find(e=>e.id===N.value),ee=T?ba(T.debug_mode,s.value):{},E=Object.keys(ee).length>0,D=e=>C.changed.includes(e),te=C.changed.length+ +!!E,O=E&&!C.sections.includes(`diagnostics`)?[...C.sections,`diagnostics`]:C.sections,ne=async()=>{d.value=!0,f.value=``;let e=null,t=null,n=!0;if(C.changed.length>0){try{await ht(C.body),e={ok:!0,reasons:[]}}catch(t){e={ok:!1,reasons:Array.isArray(t.errors)&&t.errors.length>0?t.errors:[t.message||`The server did not accept the request.`]}}e.ok&&(n=await gt(),n&&(o.value=vs(I.value)))}if(E){try{await ia(T.id,ee),t={ok:!0,reasons:[]}}catch(e){t={ok:!1,reasons:[ws(e,`The server did not accept the request.`)]}}if(t.ok){try{let e=await na();if(!e||!Array.isArray(e.agents))throw Error(`no agent list`);Ue(e.agents)}catch(e){console.error(`[agents] refresh after debug save failed:`,e),Ue(P.value.map(e=>e.id===T.id?{...e,...ee}:e))}s.value=!!ee.debug_mode}}d.value=!1;let r=xs(e,t,n);p.value=r,!r&&(f.value=`Saved. Applies from the next run.`,Ha(`settings`))},re=e=>!l.value&&c.value.length>0&&Ss.includes(e)&&!c.value.find(t=>t.provider===e)?.configured,k=(e,t)=>u`
         No ${fa(e)} key is stored, so ${t} will fail.
         ${` `}<button class="link-btn" type="button" onClick=${()=>{a.value=`keys`}}>Add a key</button>
     `,A=v.enabled||_.enabled_tools||[],ie=[{value:`truncate`,label:`Truncate`,desc:`Drop the oldest messages to fit the budget.`},{value:`compact`,label:`Compact`,desc:`Summarise older history and keep recent messages word for word.`}];ie.some(e=>e.value===x.strategy)||ie.push({value:x.strategy,label:x.strategy,desc:`The current value, set outside this dialog.`});let ae=[{value:`sandboxed`,label:`Sandboxed`,desc:`Keeps the shell in the project root and, on Linux, under Landlock.`},{value:`unrestricted`,label:`Unrestricted`,desc:`Removes both limits, for every agent.`}];ae.some(e=>e.value===x.shellPolicy)||ae.push({value:x.shellPolicy,label:x.shellPolicy,desc:`The current value, set outside this dialog.`});let oe=u`
@@ -1892,7 +1892,7 @@ Context: `+t.context_id+_}
             ${ca.map(e=>u`<option value=${e} key=${e}></option>`)}
         </datalist>
     `,se={keys:()=>u`
-            <${Cs} keys=${c.value} failed=${l.value}
+            <${Ts} keys=${c.value} failed=${l.value}
                         defaultProvider=${_.provider} onChanged=${m} />
         `,models:()=>u`
             <${X} id="set-provider" label="Provider" changed=${D(`provider`)}
@@ -1900,7 +1900,7 @@ Context: `+t.context_id+_}
                 ${e=>u`
                     <select ...${e} class="settings-select" value=${x.provider}
                             onChange=${e=>S(`provider`)(e.target.value)}>
-                        ${ws(_,x.provider)}
+                        ${Es(_,x.provider)}
                     </select>
                 `}
             <//>
@@ -1926,7 +1926,7 @@ Context: `+t.context_id+_}
                     <select ...${e} class="settings-select" value=${x.summaryProvider}
                             onChange=${e=>S(`summaryProvider`)(e.target.value)}>
                         <option value="">Same as the agent</option>
-                        ${ws(_,x.summaryProvider)}
+                        ${Es(_,x.summaryProvider)}
                     </select>
                 `}
             <//>
@@ -1945,7 +1945,7 @@ Context: `+t.context_id+_}
                 `}
             <//>
         `,reasoning:()=>u`
-            <${Ha} title="Anthropic">
+            <${Ua} title="Anthropic">
                 <${X} id="set-anthropic-thinking" label="Thinking budget"
                           changed=${D(`anthropicThinking`)}
                           hint="Extended-thinking budget. 0 turns it off; blank keeps the current value.">
@@ -1958,11 +1958,11 @@ Context: `+t.context_id+_}
                 <${X} id="set-anthropic-cache" label="Prompt cache"
                           changed=${D(`anthropicCache`)}
                           hint="Caches the stable request prefix for 5 minutes.">
-                    ${e=>u`<${Ua} attrs=${e} checked=${x.anthropicCache} onChange=${S(`anthropicCache`)} />`}
+                    ${e=>u`<${Wa} attrs=${e} checked=${x.anthropicCache} onChange=${S(`anthropicCache`)} />`}
                 <//>
             <//>
 
-            <${Ha} title="OpenAI and OpenRouter">
+            <${Ua} title="OpenAI and OpenRouter">
                 <${X} id="set-openai-effort" label="Reasoning effort"
                           changed=${D(`openaiEffort`)}
                           hint="Reasoning models only (o-series, GPT-5, Grok); dropped on any other model.">
@@ -1979,7 +1979,7 @@ Context: `+t.context_id+_}
                 <//>
             <//>
 
-            <${Ha} title="Gemini">
+            <${Ua} title="Gemini">
                 <${X} id="set-gemini-thinking" label="Thinking budget"
                           changed=${D(`geminiThinking`)}
                           hint="Extended-thinking budget. 0 turns it off; blank keeps the current value.">
@@ -1992,13 +1992,13 @@ Context: `+t.context_id+_}
                 <${X} id="set-gemini-cache" label="Context cache"
                           changed=${D(`geminiCache`)}
                           hint="Needs a 32k-token prefix; below that Gemini ignores it.">
-                    ${e=>u`<${Ua} attrs=${e} checked=${x.geminiCache} onChange=${S(`geminiCache`)} />`}
+                    ${e=>u`<${Wa} attrs=${e} checked=${x.geminiCache} onChange=${S(`geminiCache`)} />`}
                 <//>
                 <${X} id="set-gemini-ttl" label="Cache lifetime"
                           changed=${D(`geminiCacheTtl`)} warn=${w.geminiCacheTtl}
                           hint="How long Gemini keeps a cached prefix. Must be greater than 0.">
                     ${e=>u`
-                        <${Z} attrs=${e} unit="seconds" note=${Ka(x.geminiCacheTtl)}
+                        <${Z} attrs=${e} unit="seconds" note=${qa(x.geminiCacheTtl)}
                             min="1" step="60"
                             placeholder=${b.gemini?.cache_ttl_seconds==null?`300`:String(b.gemini.cache_ttl_seconds)}
                             value=${x.geminiCacheTtl} onInput=${S(`geminiCacheTtl`)} />
@@ -2009,7 +2009,7 @@ Context: `+t.context_id+_}
             <${X} id="set-strategy" label="When history is too long" group
                       changed=${D(`strategy`)}>
                 ${e=>u`
-                    <${Wa} attrs=${e} name="set-strategy" value=${x.strategy}
+                    <${Ga} attrs=${e} name="set-strategy" value=${x.strategy}
                                options=${ie} onChange=${S(`strategy`)} />
                 `}
             <//>
@@ -2046,7 +2046,7 @@ Context: `+t.context_id+_}
                       changed=${D(`shellPolicy`)}
                       warn=${x.shellPolicy===`unrestricted`&&`Every agent’s shell can reach the whole machine.`}>
                 ${e=>u`
-                    <${Wa} attrs=${e} name="set-shell-policy" value=${x.shellPolicy}
+                    <${Ga} attrs=${e} name="set-shell-policy" value=${x.shellPolicy}
                                options=${ae} onChange=${S(`shellPolicy`)} />
                 `}
             <//>
@@ -2055,6 +2055,7 @@ Context: `+t.context_id+_}
                       hint="Gateway runs are rooted at the project root, not here. A path that doesn\u2019t exist makes runs fail.">
                 ${e=>u`
                     <input ...${e} class="settings-input sf-mono" type="text" spellcheck="false"
+                           placeholder="."
                            value=${x.sandboxRoot}
                            onInput=${e=>S(`sandboxRoot`)(e.target.value)} />
                 `}
@@ -2072,12 +2073,12 @@ Context: `+t.context_id+_}
 
             <!-- #112: both are validated and stored, and no tool reads them.
                  Saying so in one place beats two rows that look live. -->
-            <${Ha} title="Not enforced yet"
+            <${Ua} title="Not enforced yet"
                       note="The server stores these two values but no tool reads them, so setting them has no effect.">
                 <${X} id="set-tool-timeout" label="Tool timeout"
                           changed=${D(`toolTimeout`)} warn=${w.toolTimeout}>
                     ${e=>u`
-                        <${Z} attrs=${e} unit="seconds" note=${Ka(x.toolTimeout)} min="1"
+                        <${Z} attrs=${e} unit="seconds" note=${qa(x.toolTimeout)} min="1"
                             value=${x.toolTimeout} onInput=${S(`toolTimeout`)} />
                     `}
                 <//>
@@ -2105,16 +2106,16 @@ Context: `+t.context_id+_}
             <//>
             <${X} id="set-idle-timeout" label="Idle timeout" changed=${D(`idleTimeout`)}>
                 ${e=>u`
-                    <${Z} attrs=${e} unit="seconds" note=${Ka(x.idleTimeout)} min="0"
+                    <${Z} attrs=${e} unit="seconds" note=${qa(x.idleTimeout)} min="0"
                         value=${x.idleTimeout} onInput=${S(`idleTimeout`)} />
                 `}
             <//>
             <${X} id="set-auto-archive" label="Auto-archive" changed=${D(`autoArchive`)}>
-                ${e=>u`<${Ua} attrs=${e} checked=${x.autoArchive} onChange=${S(`autoArchive`)} />`}
+                ${e=>u`<${Wa} attrs=${e} checked=${x.autoArchive} onChange=${S(`autoArchive`)} />`}
             <//>
             <${X} id="set-archive-ttl" label="Archive TTL" changed=${D(`archiveTtl`)}>
                 ${e=>u`
-                    <${Z} attrs=${e} unit="seconds" note=${Ka(x.archiveTtl)} min="0"
+                    <${Z} attrs=${e} unit="seconds" note=${qa(x.archiveTtl)} min="0"
                         value=${x.archiveTtl} onInput=${S(`archiveTtl`)} />
                 `}
             <//>
@@ -2122,44 +2123,44 @@ Context: `+t.context_id+_}
             <!-- Debug mode is the agent's, not the server's (#1003): it goes
                  to PUT /agents/{id}. It is kept here as well because this is
                  where an operator looks first for "show me the context". -->
-            <${Ha} title="Context inspection">
+            <${Ua} title="Context inspection">
                 <${X} id="set-debug"
                           label=${T?`Debug mode for ${T.name}`:`Debug mode`}
                           changed=${E}
                           hint=${T?`${Aa} For the selected agent only; the same switch is in Agent settings.`:`Select an agent first. Debug mode is set per agent.`}>
                     ${e=>u`
-                        <${Ua} attrs=${e} checked=${s.value} disabled=${!T}
+                        <${Wa} attrs=${e} checked=${s.value} disabled=${!T}
                                    onChange=${e=>{s.value=e,f.value=``}} />
                     `}
                 <//>
             <//>
 
-            <${Ha} title="Logging" note=${u`Read here, changed in <code>alms.toml</code>. Restart the server afterwards.`}>
-                <${Ga} rows=${[[`File logging`,y.file_enabled==null?`Unknown`:y.file_enabled?`On`:`Off`],[`Level`,y.file_level||`Unknown`],[`Rotation`,y.rotation||`Unknown`],[`Directory`,y.log_dir||`data/logs/ (the default)`]]} />
+            <${Ua} title="Logging" note=${u`Read here, changed in <code>alms.toml</code>. Restart the server afterwards.`}>
+                <${Ka} rows=${[[`File logging`,y.file_enabled==null?`Unknown`:y.file_enabled?`On`:`Off`],[`Level`,y.file_level||`Unknown`],[`Rotation`,y.rotation||`Unknown`],[`Directory`,y.log_dir||`data/logs/ (the default)`]]} />
             <//>
 
-            <${Ha} title="Server">
-                <${Ga} rows=${[[`Version`,_.version||`Unknown`],[`Base URL`,_.base_url||`Unknown`],[`Default posture`,_.posture||`Unknown`],[`Stream timeout`,`${_.stream_chunk_timeout_secs||180} seconds`],[`Reference`,u`<code>docs/config.md</code>`]]} />
+            <${Ua} title="Server">
+                <${Ka} rows=${[[`Version`,_.version||`Unknown`],[`Base URL`,_.base_url||`Unknown`],[`Default posture`,_.posture||`Unknown`],[`Stream timeout`,`${_.stream_chunk_timeout_secs||180} seconds`],[`Reference`,u`<code>docs/config.md</code>`]]} />
             <//>
         `};return u`
-        <${za}
+        <${Ba}
             name="settings"
             title="Settings"
             lead=${u`
                 Changes apply from the next run. Telegram-triggered runs take only the API keys from here; the rest they always read from <code>alms.toml</code> and the environment.
             `}
-            sections=${xs}
+            sections=${Cs}
             active=${a.value}
             onSelect=${e=>{a.value=e}}
             unsaved=${O}
             onClose=${n}
             footer=${u`
-                <${Ba} count=${te} saving=${d.value} saved=${f.value}
+                <${Va} count=${te} saving=${d.value} saved=${f.value}
                             error=${p.value} onSave=${ne} onClose=${n} />
             `}>
             ${(se[a.value]||se.keys)()}
         <//>
-    `}function Es({sessionId:e,onOpenSettings:t}){let n=Ce(e);return n?u`
+    `}function Os({sessionId:e,onOpenSettings:t}){let n=Ce(e);return n?u`
         <div class="summary-failure-banner" role="status" data-code=${n.code}>
             <span class="lamp lamp--hold summary-failure-banner-icon" aria-hidden="true"></span>
             <div class="summary-failure-banner-body">
@@ -2177,8 +2178,8 @@ Context: `+t.context_id+_}
                 <${en} />
             </button>
         </div>
-    `:null}var Ds=`openrouter`;function Os(e){let t=e&&e.keys;return Array.isArray(t)?t.some(e=>e&&e.configured===!0&&bs.includes(e.provider)):!1}var ks=`https://openrouter.ai/keys`;function As({onSaved:e,onSkip:t}){let n=i(``),a=i(``),o=i(!1),c=s(null);return r(()=>{c.current?.focus()},[]),u`
-        <form class="onboard-card" onSubmit=${async t=>{t.preventDefault();let r=n.value.trim();if(r){o.value=!0,a.value=``;try{await us(Ds,r),n.value=``,e()}catch(e){a.value=e.error?.message||e.message||`Failed to save key`}finally{o.value=!1}}}}>
+    `:null}var ks=`openrouter`;function As(e){let t=e&&e.keys;return Array.isArray(t)?t.some(e=>e&&e.configured===!0&&Ss.includes(e.provider)):!1}var js=`https://openrouter.ai/keys`;function Ms({onSaved:e,onSkip:t}){let n=i(``),a=i(``),o=i(!1),c=s(null);return r(()=>{c.current?.focus()},[]),u`
+        <form class="onboard-card" onSubmit=${async t=>{t.preventDefault();let r=n.value.trim();if(r){o.value=!0,a.value=``;try{await ds(ks,r),n.value=``,e()}catch(e){a.value=e.error?.message||e.message||`Failed to save key`}finally{o.value=!1}}}}>
             <div class="onboard-step">Step 1 of 2</div>
             <h2>Welcome to ALMS</h2>
             <p>
@@ -2191,7 +2192,7 @@ Context: `+t.context_id+_}
             <div>
                 <div class="onboard-label-row">
                     <label>OpenRouter API key</label>
-                    <a href=${ks} target="_blank" rel="noopener noreferrer">Get a key</a>
+                    <a href=${js} target="_blank" rel="noopener noreferrer">Get a key</a>
                 </div>
                 <input type="password" autocomplete="off" placeholder="sk-or-..."
                     value=${n.value}
@@ -2222,7 +2223,7 @@ Context: `+t.context_id+_}
                 Settings, at the top of this page.
             </p>
         </form>
-    `}function js({stepLabel:e,keySaved:t}){let n=i(``),a=i(``),o=i(!1),c=s(null);return r(()=>{c.current?.focus()},[]),u`
+    `}function Ns({stepLabel:e,keySaved:t}){let n=i(``),a=i(``),o=i(!1),c=s(null);return r(()=>{c.current?.focus()},[]),u`
         <form class="onboard-card" onSubmit=${async e=>{e.preventDefault();let t=n.value.trim();if(t){if(!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?$/.test(t)){a.value=`Invalid name: letters, digits, hyphens only (1-64 chars, no trailing hyphen)`;return}o.value=!0,a.value=``;try{let e=await ra({name:t,is_default:!0});Ue((await na()).agents||[]);let n=e.id||(P.value.find(e=>e.name===t)||{}).id;n?await Ht(n):console.warn(`[onboarding] POST /agents returned no id for agent:`,t,e)}catch(e){a.value=e.error?.message||e.message||`Failed to create agent`}finally{o.value=!1}}}}>
             ${e&&u`<div class="onboard-step">${e}</div>`}
             <h2>Name your agent</h2>
@@ -2242,7 +2243,7 @@ Context: `+t.context_id+_}
             </button>
             <div class="onboard-error">${a.value}</div>
         </form>
-    `}function Ms(){let e=i(`probing`),t=i(!1),n=i(!1);return r(()=>{let n=!1,r=r=>{n||(e.value=r,r===`key`&&(t.value=!0))};return ls().then(e=>r(Os(e)?`name`:`key`)).catch(e=>{console.warn(`[onboarding] GET /auth/keys failed:`,e),r(`key`)}),()=>{n=!0}},[]),e.value===`probing`?u`
+    `}function Ps(){let e=i(`probing`),t=i(!1),n=i(!1);return r(()=>{let n=!1,r=r=>{n||(e.value=r,r===`key`&&(t.value=!0))};return us().then(e=>r(As(e)?`name`:`key`)).catch(e=>{console.warn(`[onboarding] GET /auth/keys failed:`,e),r(`key`)}),()=>{n=!0}},[]),e.value===`probing`?u`
             <div id="onboarding">
                 <div class="onboard-card">
                     <h2>Welcome to ALMS</h2>
@@ -2251,16 +2252,16 @@ Context: `+t.context_id+_}
             </div>
         `:u`
         <div id="onboarding">
-            ${e.value===`key`?u`<${As}
+            ${e.value===`key`?u`<${Ms}
                     onSaved=${()=>{n.value=!0,e.value=`name`}}
-                    onSkip=${()=>{e.value=`name`}} />`:u`<${js}
+                    onSkip=${()=>{e.value=`name`}} />`:u`<${Ns}
                     stepLabel=${t.value?`Step 2 of 2`:null}
                     keySaved=${n.value} />`}
         </div>
-    `}function Ns(e){if(!e)return``;if(e.status===`done`)return`Done`;if(e.status===`fail`)return`Failed`;if(e.status===`cancelled`)return`Cancelled`;let t=e.activity;if(!t||!t.kind)return`Starting…`;switch(t.kind){case`reasoning`:return`Reasoning…`;case`writing`:return`Writing…`;case`tool_start`:return t.tool?`Using ${t.tool}`:`Using tool`;case`tool_end`:return`Running…`;default:return`Running…`}}function Ps(){let e=Object.entries(me.value);return e.length===0?null:u`
+    `}function Fs(e){if(!e)return``;if(e.status===`done`)return`Done`;if(e.status===`fail`)return`Failed`;if(e.status===`cancelled`)return`Cancelled`;let t=e.activity;if(!t||!t.kind)return`Starting…`;switch(t.kind){case`reasoning`:return`Reasoning…`;case`writing`:return`Writing…`;case`tool_start`:return t.tool?`Using ${t.tool}`:`Using tool`;case`tool_end`:return`Running…`;default:return`Running…`}}function Is(){let e=Object.entries(me.value);return e.length===0?null:u`
         <div class="sa-bar" role="group" aria-label="Subagents">
             <span class="sa-bar-label">Subagents</span>
-            ${e.map(([e,t])=>{let n=t.status===`running`,r=t.displayName||e,i=Ns(t),a=()=>{t.sessionId&&ge(t.sessionId)},o=e=>{ya(e)&&a()},s=e=>{va(e)&&(e.preventDefault(),a())},c=t.task?`${r}: ${t.task} — open subagent session`:`${r} — open subagent session`,l=Ae(t.sessionId),d=e=>t=>{if(t.stopPropagation(),t.key===`Escape`){t.preventDefault(),fe();return}(t.key===`Enter`||t.key===` `)&&(t.preventDefault(),e(t))},f=e=>{e.stopPropagation(),ye(t.sessionId)},p=e=>{e.stopPropagation(),je(t.sessionId)},m=e=>{e.stopPropagation(),fe()};return u`
+            ${e.map(([e,t])=>{let n=t.status===`running`,r=t.displayName||e,i=Fs(t),a=()=>{t.sessionId&&ge(t.sessionId)},o=e=>{ya(e)&&a()},s=e=>{va(e)&&(e.preventDefault(),a())},c=t.task?`${r}: ${t.task} — open subagent session`:`${r} — open subagent session`,l=Ae(t.sessionId),d=e=>t=>{if(t.stopPropagation(),t.key===`Escape`){t.preventDefault(),fe();return}(t.key===`Enter`||t.key===` `)&&(t.preventDefault(),e(t))},f=e=>{e.stopPropagation(),ye(t.sessionId)},p=e=>{e.stopPropagation(),je(t.sessionId)},m=e=>{e.stopPropagation(),fe()};return u`
                     <div class="sa-chip ${n?`running`:t.status}"
                          role="button"
                          tabindex="0"
@@ -2296,7 +2297,7 @@ Context: `+t.context_id+_}
                     </div>
                 `})}
         </div>
-    `}var Fs=[{id:`workspace`,label:`Workspace`,title:`Workspace files for this agent`,Icon:Qt},{id:`timeline`,label:`Timeline`,title:`Everything this agent has done, across sessions`,Icon:un},{id:`runs`,label:`Runs`,title:`Runs by this agent`,Icon:ln},{id:`audit`,label:`Audit`,title:`Tool decisions recorded for this session`,Icon:dn}];function Is(e,t,n,r){if(r>0)return{lamp:`hold`,text:r===1?`Waiting for your decision`:`Waiting for ${r} decisions`};let i=Be(e,t);return i?{lamp:`busy`,text:i}:n?{lamp:`busy`,text:`Running…`}:{lamp:`idle`,text:`Idle`}}function Ls(){let e=We.value,{phase:t,detail:n}=ke.value,r=!!F.value,a=k.value.filter(e=>e.type===`approval`).length,o=i(!1);if(!e)return null;let s=Is(t,n,r,a),c=K.value,l=E.value,d=l&&l.agent_id===e.id&&(l.session_type===`chat`||l.session_type===`telegram`);return u`
+    `}var Ls=[{id:`workspace`,label:`Workspace`,title:`Workspace files for this agent`,Icon:Qt},{id:`timeline`,label:`Timeline`,title:`Everything this agent has done, across sessions`,Icon:un},{id:`runs`,label:`Runs`,title:`Runs by this agent`,Icon:ln},{id:`audit`,label:`Audit`,title:`Tool decisions recorded for this session`,Icon:dn}];function Rs(e,t,n,r){if(r>0)return{lamp:`hold`,text:r===1?`Waiting for your decision`:`Waiting for ${r} decisions`};let i=Be(e,t);return i?{lamp:`busy`,text:i}:n?{lamp:`busy`,text:`Running…`}:{lamp:`idle`,text:`Idle`}}function zs(){let e=We.value,{phase:t,detail:n}=ke.value,r=!!F.value,a=k.value.filter(e=>e.type===`approval`).length,o=i(!1);if(!e)return null;let s=Rs(t,n,r,a),c=K.value,l=E.value,d=l&&l.agent_id===e.id&&(l.session_type===`chat`||l.session_type===`telegram`);return u`
         <div class="session-head">
             <div class="session-head-id">
                 <span class="lamp lamp--${s.lamp}" aria-hidden="true"></span>
@@ -2307,7 +2308,7 @@ Context: `+t.context_id+_}
                 <span class="agent-status-label session-head-status session-head-status--${s.lamp}">${s.text}</span>
             </div>
             <div class="view-switch" role="group" aria-label="Inspect">
-                ${Fs.map(({id:e,label:t,title:n,Icon:r})=>u`
+                ${Ls.map(({id:e,label:t,title:n,Icon:r})=>u`
                     <button class="view-btn ${c===e?`active`:``}" type="button" key=${e}
                             title=${n}
                             aria-label=${t}
@@ -2328,12 +2329,12 @@ Context: `+t.context_id+_}
             </div>
 
             ${o.value&&u`
-                <${to}
+                <${no}
                     agent=${e}
                     onClose=${()=>{o.value=!1}} />
             `}
         </div>
-    `}function Rs(e){let t=document.getElementById(Pi(e));if(!t)return;let n=typeof window.matchMedia==`function`&&window.matchMedia(`(prefers-reduced-motion: reduce)`).matches;t.scrollIntoView({block:`center`,behavior:n?`auto`:`smooth`}),t.focus({preventScroll:!0})}function zs(){let e=k.value.filter(e=>e.type===`approval`);if(e.length===0)return null;let t=e[0],n=[...new Set(e.map(e=>e.tool).filter(Boolean))];return u`
+    `}function Bs(e){let t=document.getElementById(Pi(e));if(!t)return;let n=typeof window.matchMedia==`function`&&window.matchMedia(`(prefers-reduced-motion: reduce)`).matches;t.scrollIntoView({block:`center`,behavior:n?`auto`:`smooth`}),t.focus({preventScroll:!0})}function Vs(){let e=k.value.filter(e=>e.type===`approval`);if(e.length===0)return null;let t=e[0],n=[...new Set(e.map(e=>e.tool).filter(Boolean))];return u`
         <div class="decision-strip" role="status">
             <span class="lamp lamp--hold" aria-hidden="true"></span>
             <span class="decision-strip-text">
@@ -2341,11 +2342,11 @@ Context: `+t.context_id+_}
                 ${n.map((e,t)=>u`${t>0?`, `:``}<code>${e}</code>`)}
             </span>
             <button class="btn btn-quiet decision-strip-btn" type="button"
-                    onClick=${()=>Rs(t.approvalId)}>
+                    onClick=${()=>Bs(t.approvalId)}>
                 Review
             </button>
         </div>
-    `}var Bs=a(!1),Vs=new Set;function Hs(e,t,n){return e.fromAgent?e.fromAgent===t[0]?`left`:`right`:e.type===`agent`||e.role===`assistant`?n?n===t[0]?`left`:`right`:`left`:e.type===`user`||e.role===`user`?n?n===t[0]?`right`:`left`:`right`:`center`}function Us({msg:e,participants:t,perspectiveAgent:n}){let i=Hs(e,t,n),a=e.fromAgent||(i===`left`?t[0]:t[1])||`?`,o=l(e.text||``),c=e.type===`agent`||e.role===`assistant`,d=s(null);return r(()=>{c&&jr(d.current)},[o,c]),u`
+    `}var Hs=a(!1),Us=new Set;function Ws(e,t,n){return e.fromAgent?e.fromAgent===t[0]?`left`:`right`:e.type===`agent`||e.role===`assistant`?n?n===t[0]?`left`:`right`:`left`:e.type===`user`||e.role===`user`?n?n===t[0]?`right`:`left`:`right`:`center`}function Gs({msg:e,participants:t,perspectiveAgent:n}){let i=Ws(e,t,n),a=e.fromAgent||(i===`left`?t[0]:t[1])||`?`,o=l(e.text||``),c=e.type===`agent`||e.role===`assistant`,d=s(null);return r(()=>{c&&jr(d.current)},[o,c]),u`
         <div class="dm-msg dm-msg-${i}">
             <div class="dm-msg-name-row dm-msg-name-row-${i}">
                 <div class="dm-msg-name">${a}</div>
@@ -2354,11 +2355,11 @@ Context: `+t.context_id+_}
             <div class="dm-msg-bubble markdown-body" ref=${d}
                  dangerouslySetInnerHTML=${{__html:o}} />
         </div>
-    `}function Ws({text:e}){return u`
+    `}function Ks({text:e}){return u`
         <div class="dm-ended-banner">
             <span class="dm-ended-label">${e}</span>
         </div>
-    `}function Gs(e,t){if(!e)return!1;let n=e.trim();if(!n)return!1;for(let e of t||[]){if(e.tool!==`send_message`)continue;let t=e.params&&typeof e.params.message==`string`?e.params.message.trim():``;if(t&&t===n)return!0}return!1}function Ks({runId:e,agentName:n,thinkingText:r,tools:i,status:a,isLive:o}){let[s,c]=t(!1),l=o&&Ne.value.get(e)||``,d=r||l,f=Gs(d,i)?``:d,p=(i||[]).filter(e=>!(e.tool===`send_message`&&e.status===`done`)),m=p.length,h=(i||[]).length>0;return!o&&!h&&(!f||!f.trim())?null:u`
+    `}function qs(e,t){if(!e)return!1;let n=e.trim();if(!n)return!1;for(let e of t||[]){if(e.tool!==`send_message`)continue;let t=e.params&&typeof e.params.message==`string`?e.params.message.trim():``;if(t&&t===n)return!0}return!1}function Js({runId:e,agentName:n,thinkingText:r,tools:i,status:a,isLive:o}){let[s,c]=t(!1),l=o&&Ne.value.get(e)||``,d=r||l,f=qs(d,i)?``:d,p=(i||[]).filter(e=>!(e.tool===`send_message`&&e.status===`done`)),m=p.length,h=(i||[]).length>0;return!o&&!h&&(!f||!f.trim())?null:u`
         <div class=${`dm-reasoning-block`+(a===`failed`?` dm-reasoning-block--failed`:``)+(o?` dm-reasoning-block--live`:``)}>
             <button class="dm-reasoning-header" type="button" aria-expanded=${s}
                     onClick=${()=>c(!s)}>
@@ -2377,7 +2378,7 @@ Context: `+t.context_id+_}
                 </div>
             `}
         </div>
-    `}async function qs(){let e=x.value;if(!(!e||Bs.value)){Bs.value=!0;try{await xe(e)}catch(e){console.error(`[cancel-dm] failed:`,e)}finally{Bs.value=!1}}}function Js(){let e=s(null),t=C.value;r(()=>{let t=0,r=n(()=>{k.value,cancelAnimationFrame(t),t=requestAnimationFrame(()=>{gr(e.current)})});return()=>{cancelAnimationFrame(t),r()}},[]);let i=k.value,a=We.value?We.value.name:null,o=t.length>=2?`${t[0]} and ${t[1]}`:`DM conversation`,c=!!F.value,l=!!Te.value,d=c||l,f=Bs.value;return u`
+    `}async function Ys(){let e=x.value;if(!(!e||Hs.value)){Hs.value=!0;try{await xe(e)}catch(e){console.error(`[cancel-dm] failed:`,e)}finally{Hs.value=!1}}}function Xs(){let e=s(null),t=C.value;r(()=>{let t=0,r=n(()=>{k.value,cancelAnimationFrame(t),t=requestAnimationFrame(()=>{gr(e.current)})});return()=>{cancelAnimationFrame(t),r()}},[]);let i=k.value,a=We.value?We.value.name:null,o=t.length>=2?`${t[0]} and ${t[1]}`:`DM conversation`,c=!!F.value,l=!!Te.value,d=c||l,f=Hs.value;return u`
         <div class="context-bar dm-view-header">
             <span class="dm-view-header-icon"><${hn} /></span>
             <span class="dm-view-header-label">${o}</span>
@@ -2387,12 +2388,12 @@ Context: `+t.context_id+_}
             ${i.length===0&&u`
                 <div class="empty-state">No messages in this conversation yet.</div>
             `}
-            ${i.map(e=>{if(e.type===`dm_ended`){let t=`Conversation ended: ${e.reason||`ended`}`;return u`<${Ws} key=${e.id} text=${t} />`}if(e.type===`system`)return u`<${Ws} key=${e.id} text=${e.text} />`;if(e.type===`notification`){let t=e.metadata||{};if(t.type===`dm_ended_notification`){let n=Fe[t.reason]||t.reason||`ended`,r=t.detail?`DM with ${t.peer||`unknown`} ended: ${n} (${t.detail})`:`DM with ${t.peer||`unknown`} ended: ${n}`;return u`<${Ws} key=${e.id} text=${r} />`}return u`<${Ws} key=${e.id} text=${e.text} />`}if(e.type===`error`)return u`<div key=${e.id} class="dm-msg dm-msg-center"><div class="dm-msg-error">${e.text}</div></div>`;if(e.type===`tokens`)return null;if(e.type===`thinking`){let t=`Thinking…`;if(e.pending)t=`Sending…`;else if(e.queuedBehind>0)t=`Queued, position ${e.queuedBehind}\u2026`;else if(e.source){let n=e.source.startsWith(`peer:`)?e.source.slice(5):e.source;n&&(t=`${n} is thinking\u2026`)}return u`<div key=${e.id} class="dm-msg dm-msg-center"><div class="dm-msg-thinking">${t}</div></div>`}if(e.type===`warning`)return u`<${Ws} key=${e.id} text=${e.text||`Warning`} />`;if(e.type===`run_boundary`){if(!e.status||e.status===`completed`)return null;let t=e.status===`failed`?`run failed`:e.status===`cancelled`?`run cancelled`:`run ${e.status}`;return u`<${Ws} key=${e.id} text=${t} />`}if(e.type===`subagent_completed`){let t=`Subagent '${e.name||`subagent`}' ${e.status===`fail`?`failed`:`completed`}`;return u`<${Ws} key=${e.id} text=${t} />`}if(e.type===`job_completed`)return u`<${Ws} key=${e.id} text=${`Job '${e.jobName||`job`}' ${e.status||`completed`}`} />`;if(e.type===`context_debug`)return u`<${Mi} key=${e.id} ...${e} />`;if(e.type===`dm_reasoning`)return u`<${Ks} key=${e.id} ...${e} />`;if(e.type===`tool`){if(e.tool===`send_message`&&e.status===`done`&&!e.error)return null;Vs.has(e.id)||(Vs.add(e.id),console.warn(`[DmConversationView] ungrouped DM tool rendered as a standalone sibling row — this fallback is meant to be dead post-#1076/#1154. Tool:`,e.tool,`id:`,e.id,`runId:`,e.runId));let n=Hs({type:`agent`,role:`assistant`},t,a),r=n===`left`?t[0]:t[1];return u`
+            ${i.map(e=>{if(e.type===`dm_ended`){let t=`Conversation ended: ${e.reason||`ended`}`;return u`<${Ks} key=${e.id} text=${t} />`}if(e.type===`system`)return u`<${Ks} key=${e.id} text=${e.text} />`;if(e.type===`notification`){let t=e.metadata||{};if(t.type===`dm_ended_notification`){let n=Fe[t.reason]||t.reason||`ended`,r=t.detail?`DM with ${t.peer||`unknown`} ended: ${n} (${t.detail})`:`DM with ${t.peer||`unknown`} ended: ${n}`;return u`<${Ks} key=${e.id} text=${r} />`}return u`<${Ks} key=${e.id} text=${e.text} />`}if(e.type===`error`)return u`<div key=${e.id} class="dm-msg dm-msg-center"><div class="dm-msg-error">${e.text}</div></div>`;if(e.type===`tokens`)return null;if(e.type===`thinking`){let t=`Thinking…`;if(e.pending)t=`Sending…`;else if(e.queuedBehind>0)t=`Queued, position ${e.queuedBehind}\u2026`;else if(e.source){let n=e.source.startsWith(`peer:`)?e.source.slice(5):e.source;n&&(t=`${n} is thinking\u2026`)}return u`<div key=${e.id} class="dm-msg dm-msg-center"><div class="dm-msg-thinking">${t}</div></div>`}if(e.type===`warning`)return u`<${Ks} key=${e.id} text=${e.text||`Warning`} />`;if(e.type===`run_boundary`){if(!e.status||e.status===`completed`)return null;let t=e.status===`failed`?`run failed`:e.status===`cancelled`?`run cancelled`:`run ${e.status}`;return u`<${Ks} key=${e.id} text=${t} />`}if(e.type===`subagent_completed`){let t=`Subagent '${e.name||`subagent`}' ${e.status===`fail`?`failed`:`completed`}`;return u`<${Ks} key=${e.id} text=${t} />`}if(e.type===`job_completed`)return u`<${Ks} key=${e.id} text=${`Job '${e.jobName||`job`}' ${e.status||`completed`}`} />`;if(e.type===`context_debug`)return u`<${Mi} key=${e.id} ...${e} />`;if(e.type===`dm_reasoning`)return u`<${Js} key=${e.id} ...${e} />`;if(e.type===`tool`){if(e.tool===`send_message`&&e.status===`done`&&!e.error)return null;Us.has(e.id)||(Us.add(e.id),console.warn(`[DmConversationView] ungrouped DM tool rendered as a standalone sibling row — this fallback is meant to be dead post-#1076/#1154. Tool:`,e.tool,`id:`,e.id,`runId:`,e.runId));let n=Ws({type:`agent`,role:`assistant`},t,a),r=n===`left`?t[0]:t[1];return u`
                         <div key=${e.id} class="dm-msg dm-msg-${n} dm-msg-tool-row">
                             <div class="dm-msg-name">${r||`?`}</div>
                             <${Ei} ...${e} />
                         </div>
-                    `}if(e.type===`image`){let n=Hs(e,t,a),r=e.fromAgent||(n===`left`?t[0]:t[1])||`?`;return u`
+                    `}if(e.type===`image`){let n=Ws(e,t,a),r=e.fromAgent||(n===`left`?t[0]:t[1])||`?`;return u`
                         <div key=${e.id} class="dm-msg dm-msg-${n}">
                             <div class="dm-msg-name-row dm-msg-name-row-${n}">
                                 <div class="dm-msg-name">${r}</div>
@@ -2402,7 +2403,7 @@ Context: `+t.context_id+_}
                                 ${e.url?u`<img src=${e.url} alt=${e.alt||``} class="dm-msg-image" />`:`[Image${e.alt?`: `+e.alt:``}]`}
                             </div>
                         </div>
-                    `}return e.type===`user`||e.type===`agent`?u`<${Us} key=${e.id} msg=${e} participants=${t} perspectiveAgent=${a} />`:null})}
+                    `}return e.type===`user`||e.type===`agent`?u`<${Gs} key=${e.id} msg=${e} participants=${t} perspectiveAgent=${a} />`:null})}
         </div>
         <div class="dm-view-footer">
             ${d?u`
@@ -2410,7 +2411,7 @@ Context: `+t.context_id+_}
                             disabled=${f}
                             title="Stop this DM conversation"
                             aria-label="Stop conversation"
-                            onClick=${qs}>
+                            onClick=${Ys}>
                         <${nn} />
                         ${f?`Stopping…`:`Stop conversation`}
                     </button>
@@ -2418,7 +2419,7 @@ Context: `+t.context_id+_}
                     <span class="dm-view-footer-text">Two agents are talking to each other here. You can read it, not reply in it.</span>
                 `}
         </div>
-    `}function Ys(e){let t=new Set(e.filter(e=>e.type===`approval`).map(e=>e.runId));return t.size===0?e:e.filter(e=>!(e.type===`thinking`&&!e.pending&&!(e.queuedBehind>0)&&(!e.runId||t.has(e.runId))))}function Xs(){if(!j.value)return null;let e=Oe.value;return u`
+    `}function Zs(e){let t=new Set(e.filter(e=>e.type===`approval`).map(e=>e.runId));return t.size===0?e:e.filter(e=>!(e.type===`thinking`&&!e.pending&&!(e.queuedBehind>0)&&(!e.runId||t.has(e.runId))))}function Qs(){if(!j.value)return null;let e=Oe.value;return u`
         <div class="stream-dead-banner">
             <span class="lamp lamp--hold stream-dead-banner-icon" aria-hidden="true"></span>
             <div class="stream-dead-banner-text" role="alert" aria-live="polite">
@@ -2431,7 +2432,7 @@ Context: `+t.context_id+_}
                 title=${e?`Reconnect live updates`:`Try to reconnect now`}
             >${e?`Reconnect`:`Retry now`}</button>
         </div>
-    `}n(()=>{let e=We.value;document.title=e?`ALMS - ${e.name}`:`ALMS`});function Zs(e){let t=[],n=0;for(;n<e.length;)if(e[n].type===`tool`){let r=[];for(;n<e.length&&e[n].type===`tool`;)r.push(e[n]),n++;r.length>1?t.push({_isToolGroup:!0,key:`tg-`+r[0].id,tools:r}):t.push(r[0])}else t.push(e[n]),n++;return t}function Qs(e,t,n){return t?{Icon:mn,label:e?.agent_name?e.agent_name+` notifications`:`Notification session`}:e?.session_type===`job`?{Icon:$t,label:n?n+` job session`:`Job session`}:e?.session_type===`subagent`?{Icon:gn,label:`Subagent session`}:{Icon:rn,label:`Internal session`}}function $s({messagesRef:e,internalActive:t}){let n=Zs(Ys(k.value));return u`
+    `}n(()=>{let e=We.value;document.title=e?`ALMS - ${e.name}`:`ALMS`});function $s(e){let t=[],n=0;for(;n<e.length;)if(e[n].type===`tool`){let r=[];for(;n<e.length&&e[n].type===`tool`;)r.push(e[n]),n++;r.length>1?t.push({_isToolGroup:!0,key:`tg-`+r[0].id,tools:r}):t.push(r[0])}else t.push(e[n]),n++;return t}function ec(e,t,n){return t?{Icon:mn,label:e?.agent_name?e.agent_name+` notifications`:`Notification session`}:e?.session_type===`job`?{Icon:$t,label:n?n+` job session`:`Job session`}:e?.session_type===`subagent`?{Icon:gn,label:`Subagent session`}:{Icon:rn,label:`Internal session`}}function tc({messagesRef:e,internalActive:t}){let n=$s(Zs(k.value));return u`
         <div id="messages" class="transcript" role="log" aria-live="polite" ref=${e}>
             ${k.value.length===0&&u`
                 <div class="empty-state">
@@ -2450,7 +2451,7 @@ Context: `+t.context_id+_}
                         url=${t.url} alt=${t.alt} />`;if(t.type===`error`)return u`<${Br} key=${t.id} text=${t.text} code=${t.code} />`;if(t.type===`warning`)return u`<${Vr} key=${t.id} id=${t.id} text=${t.text} code=${t.code} />`;if(t.type===`run_boundary`)return u`<${Ur} key=${t.id} status=${t.status} error=${t.error} />`;if(t.type===`system`)return u`<${Hr} key=${t.id} text=${t.text} />`;if(t.type===`dm_ended`)return u`<${Wr} key=${t.id} peer=${t.peer} reason=${t.reason} detail=${t.detail} />`;if(t.type===`notification`){let e=t.metadata||{};return e.type===`dm_ended_notification`?u`<${Wr} key=${t.id} peer=${e.peer||`unknown`} reason=${Fe[e.reason]||e.reason||`conversation ended`} detail=${e.detail} />`:u`<${Hr} key=${t.id} text=${t.text} />`}return t.type===`tokens`?u`<${zr} key=${t.id} usage=${t.usage} />`:t.type===`thinking`?u`<${Rr} key=${t.id}
                         pending=${t.pending} queuedBehind=${t.queuedBehind} source=${t.source} />`:null})}
         </div>
-    `}function ec(){let e=x.value;return u`
+    `}function nc(){let e=x.value;return u`
         <div class="context-bar sa-breadcrumb">
             <button class="btn btn-quiet sa-breadcrumb-btn" type="button" onClick=${()=>we()}>
                 <${pn} />
@@ -2476,10 +2477,10 @@ Context: `+t.context_id+_}
                     </button>
                 `)}
         </div>
-    `}function tc(){let e=s(null);r(()=>{let t=0,r=n(()=>{k.value,cancelAnimationFrame(t),t=requestAnimationFrame(()=>{gr(e.current)})});return()=>{cancelAnimationFrame(t),r()}},[]);let t=$e.value||nt.value,i=y.value,a=f.value,o=le.value,c=E.value,l=Qs(c,o,ce.value),d=c?.session_type?`internal-session-`+c.session_type:``;return u`
+    `}function rc(){let e=s(null);r(()=>{let t=0,r=n(()=>{k.value,cancelAnimationFrame(t),t=requestAnimationFrame(()=>{gr(e.current)})});return()=>{cancelAnimationFrame(t),r()}},[]);let t=$e.value||nt.value,i=y.value,a=f.value,o=le.value,c=E.value,l=ec(c,o,ce.value),d=c?.session_type?`internal-session-`+c.session_type:``;return u`
         <main id="chat">
-            <${Ls} />
-            <${Es} sessionId=${x.value} onOpenSettings=${()=>Jt(`summaries`)} />
+            <${zs} />
+            <${Os} sessionId=${x.value} onOpenSettings=${()=>Jt(`summaries`)} />
             ${t&&u`
                 <div id="messages" class="transcript" role="log" aria-live="polite">
                     <div class="loading-state">
@@ -2487,7 +2488,7 @@ Context: `+t.context_id+_}
                     </div>
                 </div>
             `}
-            ${!t&&i&&u`<${Js} />`}
+            ${!t&&i&&u`<${Xs} />`}
             ${!t&&!i&&u`
                 ${a&&u`
                     <div class="context-bar internal-session-header ${d}">
@@ -2496,11 +2497,11 @@ Context: `+t.context_id+_}
                         <span class="tag internal-session-header-badge">Read-only</span>
                     </div>
                 `}
-                ${he.value&&u`<${ec} />`}
-                <${$s} messagesRef=${e} internalActive=${a} />
+                ${he.value&&u`<${nc} />`}
+                <${tc} messagesRef=${e} internalActive=${a} />
                 <${Yi} />
-                <${Ps} />
-                <${zs} />
+                <${Is} />
+                <${Vs} />
                 ${a?u`
                         <div class="internal-session-footer">
                             <span class="internal-session-footer-text">
@@ -2510,7 +2511,7 @@ Context: `+t.context_id+_}
                     `:u`<${ta} />`}
             `}
         </main>
-    `}function nc(){return u`
+    `}function ic(){return u`
         <header class="setup-bar">
             <h1 class="wordmark">ALMS</h1>
             <span class="lamp lamp--${sr(U.value,j.value)}" aria-hidden="true"></span>
@@ -2532,16 +2533,16 @@ Context: `+t.context_id+_}
                 Settings
             </button>
         </header>
-    `}function rc(){return u`
-        <${Xs} />
+    `}function ac(){return u`
+        <${Qs} />
         ${P.value.length>0?u`
                 <${fr} />
                 <div id="main">
                     <${dr} />
-                    <${tc} />
-                    <${cs} />
+                    <${rc} />
+                    <${ls} />
                 </div>`:u`
-                <${nc} />
-                <${Ms} />`}
-        <${Ts} open=${Kt.value} section=${qt.value} onClose=${Yt} />
-    `}c(u`<${rc} />`,document.getElementById(`app`));function ic(){et.value=!1,U.value=`connecting...`,zt().then(()=>{U.value=`connected`}).catch(()=>{U.value=`offline`,et.value=!0})}rt(ic),Pe(),ic();export{Bt as a,zt as i,Zi as n,It as o,Xi as r,Ht as s,ta as t};
+                <${ic} />
+                <${Ps} />`}
+        <${Ds} open=${Kt.value} section=${qt.value} onClose=${Yt} />
+    `}c(u`<${ac} />`,document.getElementById(`app`));function oc(){et.value=!1,U.value=`connecting...`,zt().then(()=>{U.value=`connected`}).catch(()=>{U.value=`offline`,et.value=!0})}rt(oc),Pe(),oc();export{Bt as a,zt as i,Zi as n,It as o,Xi as r,Ht as s,ta as t};

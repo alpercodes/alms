@@ -796,7 +796,7 @@ Session stream only. The current state of the session's conversation summaries, 
     "code": "MISSING_KEY",
     "provider": "openrouter",
     "model": "google/gemma-4-31b-it",
-    "message": "Conversation summaries failed: no API key is set for OpenRouter (summary model: google/gemma-4-31b-it). To fix this, switch summaries to a provider that has a key or needs none, in Settings (...), or add an OpenRouter key in Settings (API Keys)."
+    "message": "Conversation summaries failed: no API key is set for OpenRouter (summary model: google/gemma-4-31b-it). To fix this, switch summaries to a provider that has a key or needs none, in Settings (...), or add an OpenRouter key in Settings (API keys)."
   }
 }
 ```
@@ -1874,7 +1874,7 @@ Named agents are persistent entities stored in SQLite. Each agent has a unique s
 
 `debug_mode` (#1003) is a per-agent toggle that enables a `context_debug` SSE event on each turn so the web UI can render the full assembled LLM context window in a dedicated panel. Mutable via `PUT /agents/{id_or_name}`; not a config override of any kind — it never affects what the LLM receives, only what is mirrored to the UI for triage.
 
-> **CLI note.** `alms agent create` does not expose a `--debug-mode` flag — agents are always created with `debug_mode = false`. Operators flip the flag after creation via `PUT /agents/{id_or_name}` (or the per-agent edit modal / Settings modal in the web UI), the same way every other per-agent knob is toggled. Debug mode is a triage tool, not a creation-time decision.
+> **CLI note.** `alms agent create` does not expose a `--debug-mode` flag — agents are always created with `debug_mode = false`. Operators flip the flag after creation via `PUT /agents/{id_or_name}` (or Agent settings (Debug) / Settings (Diagnostics) in the web UI), the same way every other per-agent knob is toggled. Debug mode is a triage tool, not a creation-time decision.
 
 ### 9.2 Create agent
 `POST /agents`
