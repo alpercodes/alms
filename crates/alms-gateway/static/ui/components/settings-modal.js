@@ -426,7 +426,14 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
         // again since then started clean and says nothing about a save it
         // did not make; its form was brought up to date above.
         if (reopened()) {
-            if (debug?.ok && debugMode.value === !debugDelta.debug_mode) {
+            // Debug mode is one agent's. `activeAgent` is the agent this
+            // save was sent for; the switch on screen now belongs to
+            // whichever agent is selected. If the operator switched agent
+            // before reopening, the stored value is not that agent's, and
+            // carrying it over would flip the switch for the wrong one.
+            if (debug?.ok
+                && activeAgentId.value === activeAgent.id
+                && debugMode.value === !debugDelta.debug_mode) {
                 debugMode.value = !!debugDelta.debug_mode;
             }
             return;
