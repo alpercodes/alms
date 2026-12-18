@@ -354,6 +354,100 @@ test("Settings: Debug mode is saved to the selected agent, not to the server", a
   await expect(agent.getByRole("switch", { name: "Context-window inspection" })).toBeChecked();
 });
 
+test("Settings: Debug mode that was stored is Saved, even if the agent list cannot be re-read", async ({
+  page,
+}) => {
+  // The PUT is what stores it. The list refresh after it only serves other
+  // views, and its failure must not be reported as a failed save.
+  const readFault = { refused: false };
+  const updates: unknown[] = [];
+  await open(page, { readFault, onAgentUpdate: (id, body) => void updates.push({ id, body }) });
+  const dialog = await openSettings(page);
+
+  await section(dialog, "Diagnostics").click();
+  const debug = dialog.getByRole("switch", { name: "Debug mode for atlas" });
+  await debug.check();
+  readFault.refused = true;
+  await save(dialog).click();
+
+  await expect(status(dialog)).toHaveText("Saved. Applies from the next run.");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  expect(updates).toEqual([{ id: ATLAS, body: { debug_mode: true } }]);
+  // The stored value is what the form now compares with: nothing is left
+  // unsaved, and the switch shows it.
+  await expect(debug).toBeChecked();
+  await expect(save(dialog)).toBeDisabled();
+  await expect(section(dialog, "Diagnostics")).toHaveAccessibleName("Diagnostics");
+
+  // Agent settings reads the same value, from the list patched in place.
+  readFault.refused = false;
+  await page.keyboard.press("Escape");
+  const agent = await openAgentSettings(page);
+  await section(agent, "Debug").click();
+  await expect(agent.getByRole("switch", { name: "Context-window inspection" })).toBeChecked();
+});
+
+test("Settings: what is typed while a save is in flight is kept, and counts as unsaved", async ({
+  page,
+}) => {
+  const patches: unknown[] = [];
+  await open(page, { onSettingsPatch: (body) => void patches.push(body) });
+  // Hold the PATCH until the test lets it through.
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let hold = true;
+  await page.route("**/settings", async (route) => {
+    if (route.request().method() === "PATCH" && hold) await held;
+    await route.fallback();
+  });
+  const dialog = await openSettings(page);
+
+  await section(dialog, "Summaries").click();
+  await dialog.getByLabel("Provider", { exact: true }).selectOption("openrouter");
+  const model = dialog.getByLabel("Model", { exact: true });
+  await model.fill("z-ai/glm-5.2  ");
+  await section(dialog, "Tools").click();
+  const root = dialog.getByLabel("Sandbox root");
+  await root.fill("./work");
+  await save(dialog).click();
+  await expect(status(dialog)).toHaveText("Saving\u2026");
+
+  // While the request is out: a field that was not sent is edited, and one
+  // that was sent is edited further.
+  await dialog.getByLabel("Tool timeout").fill("45");
+  await root.fill("./work/second");
+  hold = false;
+  release();
+
+  await expect(status(dialog)).toHaveText("2 unsaved changes");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  // Focus is not pulled away from the field being typed in: the move to
+  // Close is only for a save that left Save disabled.
+  await expect(root).toBeFocused();
+  expect(patches).toEqual([
+    {
+      context: { summary_model: "z-ai/glm-5.2  ", summary_provider: "openrouter" },
+      tools: { sandbox_root: "./work" },
+    },
+  ]);
+  // Both edits made in flight survived.
+  await expect(dialog.getByLabel("Tool timeout")).toHaveValue("45");
+  await expect(root).toHaveValue("./work/second");
+  // The field that was sent and left alone took the stored, trimmed form.
+  await section(dialog, "Summaries").click();
+  await expect(model).toHaveValue("z-ai/glm-5.2");
+  await expect(section(dialog, "Summaries")).toHaveAccessibleName("Summaries");
+  await expect(section(dialog, "Tools")).toHaveAccessibleName("Tools, unsaved changes");
+  // Save still has something to send.
+  await expect(save(dialog)).toBeEnabled();
+
+  await save(dialog).click();
+  await expect(status(dialog)).toHaveText("Saved. Applies from the next run.");
+  expect(patches[1]).toEqual({ tools: { sandbox_root: "./work/second", timeout_secs: 45 } });
+});
+
 test("Settings: a stored value the dialog has no option for is shown as itself", async ({
   page,
 }) => {

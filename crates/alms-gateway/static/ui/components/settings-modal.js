@@ -336,6 +336,8 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
     const onSave = async () => {
         saving.value = true;
         saved.value = '';
+        // The form as it is being sent. `patch` was built from it.
+        const sent = f;
 
         // The two halves are stored separately, so either can fail alone.
         // `null` means that half had nothing to send.
@@ -361,7 +363,19 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
                 // sandbox root. Show what it stored. Left as typed, such a
                 // field would differ from the stored value for ever and
                 // count as unsaved after every save.
-                if (readBack) form.value = settingsFormFrom(serverDefaults.value);
+                //
+                // Only the fields that were sent are taken from the server,
+                // and only where they still hold what was sent. The request
+                // takes time, and anything typed while it was in flight is
+                // an edit of its own: it stays, and counts as unsaved.
+                if (readBack) {
+                    const stored = settingsFormFrom(serverDefaults.value);
+                    const next = { ...form.value };
+                    for (const key of patch.changed) {
+                        if (next[key] === sent[key]) next[key] = stored[key];
+                    }
+                    form.value = next;
+                }
             }
         }
 
@@ -386,7 +400,6 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
                         a.id === activeAgent.id ? { ...a, ...debugDelta } : a
                     )));
                 }
-                debugMode.value = !!debugDelta.debug_mode;
             }
         }
 
@@ -395,7 +408,11 @@ export function SettingsModal({ open, section: opensOn = 'keys', onClose }) {
         error.value = problem;
         if (problem) return;
         saved.value = 'Saved. Applies from the next run.';
-        focusAfterSave('settings');
+        // Save is about to be disabled, unless something was typed while
+        // the request ran: then it stays enabled and keeps its focus.
+        const left = buildSettingsPatch(form.value, serverDefaults.value).changed.length;
+        const debugLeft = Object.keys(debugModePatchDelta(storedDebugMode(), debugMode.value)).length;
+        if (left + debugLeft === 0) focusAfterSave('settings');
     };
 
     // A provider chosen here with no key stored is a run that will fail.
