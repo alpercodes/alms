@@ -199,16 +199,24 @@ fn agent_name_js_behaviour() {
     run_node_test("agent-name.test.mjs");
 }
 
-/// Pinned regression for issue #907: SSE retry-budget exhaustion used to
-/// leave the user with a dead stream and only a `console.error`. The fix
-/// introduces a global `streamDead` signal in
-/// `static/ui/state/stream-health.js`, a click-to-reconnect path
-/// (`reconnectAllStreams`), and a `window.addEventListener('online', ...)`
-/// re-arm. The JS-side test pins:
-///   - `streamDead` transitions on mark / clear (idempotent, only flips on
-///     real empty <-> non-empty boundary)
-///   - "any stream dead -> banner up" semantic: two distinct sources keep
-///     the banner up until both clear
+/// Pinned regression for issue #907: an SSE stream that could not connect
+/// used to leave the user with stale data and only a `console.error`.
+/// `static/ui/state/stream-health.js` is where the two SSE hooks report a
+/// stream that is down, and where the banner's button and the browser
+/// `online` event are fanned back out to them. A stream is down in one of
+/// two ways: "retrying" (`markStreamReconnecting`, after
+/// `STREAM_BANNER_AFTER_FAILURES` failed attempts; the hook keeps
+/// reconnecting and the banner clears by itself) or "stopped"
+/// (`markStreamDead`; the hook closed the stream and only a click brings
+/// it back). The JS-side test pins:
+///   - `streamDead` ("the banner is up") transitions on mark / clear
+///     (idempotent, only flips on a real empty <-> non-empty boundary)
+///   - "any stream down -> banner up": two distinct sources keep the
+///     banner up until both clear
+///   - the threshold is four failures
+///   - `streamStopped` is true while any down stream is stopped, the
+///     latest report for a source wins, and a reconnect turns stopped
+///     into retrying without taking the banner down
 ///   - `reconnectAllStreams` fan-out (both callbacks fire exactly once)
 ///   - last-write-wins on `register*` so HMR / test re-imports don't stack
 ///     handlers
@@ -286,24 +294,37 @@ fn sidebar_grouping_js_behaviour() {
     run_node_test("sidebar-grouping.test.mjs");
 }
 
-/// Pinned regression for the timer-cancel-on-manual-reconnect contract
-/// in `static/ui/hooks/use-agent-events.js` (#907 follow-up — Tim's
-/// Suggestion 1 on PR #1001). When a manual reconnect path (banner
-/// click, `online` event, or fresh `openAgentEventsStream` call) fires
-/// while a backoff `setTimeout` is still pending from a previous
-/// `onerror`, the pending timer must be cancelled so it doesn't
-/// double-open the freshly-healthy stream a few seconds later. The
-/// JS-side test stubs `EventSource` + `localStorage` and uses
-/// `node:test` `mock.timers` to pin:
+/// The reconnect loop of `static/ui/hooks/use-agent-events.js`, driven
+/// against the real hook with a stubbed `EventSource` + `localStorage`
+/// and `node:test` `mock.timers`.
+///
+/// Timer cancel (#907 follow-up — Tim's Suggestion 1 on PR #1001): when a
+/// manual reconnect (banner click, `online` event, or a fresh
+/// `openAgentEventsStream` call) fires while a backoff `setTimeout` is
+/// still pending from a previous `onerror`, the pending timer must be
+/// cancelled so it doesn't double-open the freshly-healthy stream:
 ///   - manual reconnect mid-backoff cancels the pending reopen
 ///   - explicit close mid-backoff also cancels
 ///   - the timer *does* normally fire and reopen when nothing cancels
 ///     it (negative control)
 ///
-/// The same fix shape is applied to `use-session-stream.js` but that
-/// hook has a 50+ collaborator import surface that is not worth
-/// standing up a parallel harness for — the cancel/clear/schedule
-/// edits are byte-for-byte identical between the two hooks.
+/// Failure count, banner and endless retry (PRs #225 and #227), for both
+/// the CLOSED and CONNECTING failure shapes:
+///   - reopen delays of 2, 4, 8, 16 s, then 30 s for ever
+///   - the banner goes up at the 4th consecutive failure, not before, and
+///     a reopen never takes it down
+///   - an `open` on a background retry clears it with no click
+///   - "retry now" reopens at once, restarts the backoff, keeps the banner
+///     up until `open`, and leaves a connected stream alone
+///   - an `open` between failures and a fresh open restart the count
+///   - a healthy stream that drops is left to the browser's own reconnect
+///   - an explicit close clears the banner and ends the loop
+///   - the contract path (malformed frame, failed reconciliation) reports
+///     "stopped", not "retrying", and nothing reopens the stream
+///
+/// The session hook (`use-session-stream.js`) has twins of the second
+/// group in `dm-stream-rendering.test.mjs`, whose harness can load that
+/// hook under Node.
 #[test]
 fn agent_events_timer_js_behaviour() {
     run_node_test("agent-events-timer.test.mjs");

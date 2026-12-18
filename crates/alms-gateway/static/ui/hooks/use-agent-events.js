@@ -51,15 +51,21 @@ import {
     abortActivityReconciliation,
 } from '../state/queue.js';
 import {
+    STREAM_BANNER_AFTER_FAILURES,
     markStreamDead,
+    markStreamReconnecting,
     clearStreamDead,
     registerAgentEventsReconnect,
 } from '../state/stream-health.js';
 
 let activeAgentEs = null;
 let activeAgentId = null;
+/**
+ * Consecutive failed connection attempts. Sets the backoff delay, and at
+ * `STREAM_BANNER_AFTER_FAILURES` raises the banner. There is no upper
+ * limit: the stream keeps reopening every 30 s until one attempt opens.
+ */
 let retryCount = 0;
-const MAX_RETRIES = 10;
 let lastSeenEventId = null;
 let lastSeenStreamEpoch = null;
 /**
@@ -77,16 +83,24 @@ let backoffTimer = null;
  * first so only one is active at a time.
  *
  * @param {string} agentId
- * @param {{ lastEventId?: number|string, streamEpoch?: string, reconcileOnOpen?: boolean, retry?: boolean }} [opts]
+ * @param {{ lastEventId?: number|string, streamEpoch?: string, reconcileOnOpen?: boolean, retry?: boolean, manual?: boolean }} [opts]
  *   Replay and reconciliation options. `retry` marks a reopen scheduled by
- *   the backoff timer: it keeps the retry count, where every other open
- *   (navigation, manual reconnect) starts a fresh budget.
+ *   the backoff timer: it keeps the failure count, where every other open
+ *   (navigation, manual reconnect) starts from zero. `manual` marks the
+ *   banner's "retry now". Both are another attempt at a connection that
+ *   is still down, so both leave the banner as it is; only the `'open'`
+ *   event takes it down. Any other open replaces the stream and starts
+ *   with no banner.
  */
 export function openAgentEventsStream(agentId, opts) {
     const requestedEpoch = (opts && opts.streamEpoch != null)
         ? String(opts.streamEpoch)
         : null;
-    closeAgentEventsStream();
+    teardownAgentEventsStream();
+    // A backoff reopen or a manual retry must not touch the banner: with
+    // the stream retrying for ever, clearing it here would take it down on
+    // every attempt and put it back on the next failure.
+    if (!(opts && (opts.retry || opts.manual))) clearStreamDead('agent-events');
     if (!agentId) return;
 
     // Cancel any pending backoff reopen scheduled by a previous
@@ -118,11 +132,11 @@ export function openAgentEventsStream(agentId, opts) {
     const es = new EventSource(url);
     activeAgentEs = es;
     activeAgentId = agentId;
-    // The retry budget counts CONSECUTIVE failed attempts, so a backoff
-    // reopen must not reset it: resetting here on every open kept the
-    // count at 1 forever, and the dead state was never reached. The
-    // budget restarts on a fresh open and when a connection actually
-    // opens (see the `'open'` listener).
+    // The count is of CONSECUTIVE failed attempts, so a backoff reopen
+    // must not reset it: resetting here on every open kept the count at 1
+    // forever, and the banner was never raised. The count restarts on a
+    // fresh open and when a connection actually opens (see the `'open'`
+    // listener).
     if (!(opts && opts.retry)) retryCount = 0;
     lastSeenEventId = (opts && opts.lastEventId != null) ? opts.lastEventId : null;
     lastSeenStreamEpoch = requestedEpoch;
@@ -221,9 +235,10 @@ export function openAgentEventsStream(agentId, opts) {
     // opens — see the `'open'` listener below. Constructing the
     // EventSource is optimistic; clearing here would briefly hide
     // the banner during the construction window even when the
-    // server is still unreachable, then the next exhaustion would
+    // server is still unreachable, then the next failures would
     // bring it back, which reads as a flicker to the operator
-    // (#907 review, Suggestion 2).
+    // (#907 review, Suggestion 2). This is also what takes the
+    // banner down by itself when a background retry gets through.
     es.addEventListener('open', () => {
         if (es !== activeAgentEs) return;
         const shouldReconcile = hasOpened || Boolean(opts && opts.reconcileOnOpen);
@@ -332,19 +347,22 @@ export function openAgentEventsStream(agentId, opts) {
         // A refused connection reports CONNECTING, not CLOSED, and the
         // browser would retry it by itself every few seconds for ever
         // without this code hearing of it as a failure. Close the source
-        // to stop that, and take the one backoff path, which gives up at
-        // MAX_RETRIES.
+        // to stop that, and take the one backoff path.
         es.close();
         retryCount++;
-        if (retryCount >= MAX_RETRIES) {
-            console.error('[agent-events] Max retries reached for agent', agentId);
-            // Surface the dead state to the user (#907). The banner
-            // exposes a click-to-reconnect path that calls back
-            // into `reconnectAgentEventsStream` below; the browser
-            // `online` event runs the same path automatically.
-            markStreamDead('agent-events');
-            return;
+        if (retryCount >= STREAM_BANNER_AFTER_FAILURES) {
+            if (retryCount === STREAM_BANNER_AFTER_FAILURES) {
+                console.warn('[agent-events] still unreachable after', retryCount,
+                    'attempts for agent', agentId, '— retrying in the background');
+            }
+            // Tell the operator (#907). This is not giving up: the
+            // reopen below is still scheduled, and the `'open'`
+            // listener clears the banner when one gets through. The
+            // banner's button and the browser `online` event call
+            // `reconnectAgentEventsStream` below to retry at once.
+            markStreamReconnecting('agent-events');
         }
+        // 2, 4, 8, 16, then 30 s for as long as it takes.
         const delay = Math.min(2000 * Math.pow(2, retryCount - 1), 30000);
         const reopenAgentId = agentId;
         const reopenLastId = lastSeenEventId;
@@ -368,13 +386,19 @@ export function openAgentEventsStream(agentId, opts) {
 }
 
 /**
- * Reset the agent-events retry budget and reopen against the
- * currently-active agent. Registered with the global stream-health
- * pub/sub so the banner click and the browser `online` event can
- * both re-arm the stream without a full page reload (#907).
+ * Retry now: reset the agent-events failure count (and so the backoff)
+ * and reopen against the currently-active agent. Registered with the
+ * global stream-health pub/sub so the banner click and the browser
+ * `online` event can both cut the backoff short (#907). The banner is
+ * not cleared here; the `'open'` listener does that.
  */
 function reconnectAgentEventsStream() {
     retryCount = 0;
+    // The button retries whatever is down. A stream that is connected is
+    // not, and reopening it would only cost a reconciliation. readyState
+    // rather than a flag of our own: a stream this hook closed after a
+    // contract violation reads CLOSED and is reopened, as it must be.
+    if (activeAgentEs && activeAgentEs.readyState === EventSource.OPEN) return;
     const aid = activeAgentId;
     const replayId = lastSeenEventId;
     const replayEpoch = lastSeenStreamEpoch;
@@ -383,6 +407,7 @@ function reconnectAgentEventsStream() {
             lastEventId: replayId,
             streamEpoch: replayEpoch,
             reconcileOnOpen: true,
+            manual: true,
         });
     } else {
         // No active agent — nothing to reconnect to. Clear the dead
@@ -400,6 +425,19 @@ registerAgentEventsReconnect(reconnectAgentEventsStream);
  * Close the active agent-scoped SSE stream (if any).
  */
 export function closeAgentEventsStream() {
+    teardownAgentEventsStream();
+    // Closing means we're no longer attempting to maintain the stream,
+    // so the dead flag should be cleared. Otherwise switching agents
+    // away from a dead stream would leave the banner up forever. (#907)
+    clearStreamDead('agent-events');
+}
+
+/**
+ * Close the source and cancel its timers, without touching the banner.
+ * `openAgentEventsStream` starts with this and decides about the banner
+ * itself.
+ */
+function teardownAgentEventsStream() {
     if (activeAgentEs) {
         if (activeAgentEs._reconciliationRetryTimer != null) {
             clearTimeout(activeAgentEs._reconciliationRetryTimer);
@@ -411,7 +449,7 @@ export function closeAgentEventsStream() {
     activeAgentId = null;
     lastSeenEventId = null;
     lastSeenStreamEpoch = null;
-    // The retry count is deliberately NOT reset here. `openAgentEventsStream`
+    // The failure count is deliberately NOT reset here. `openAgentEventsStream`
     // calls this first on every open, backoff reopens included, and a reset
     // here would wipe the count those reopens have to keep. A fresh open
     // resets it itself.
@@ -423,10 +461,6 @@ export function closeAgentEventsStream() {
         clearTimeout(backoffTimer);
         backoffTimer = null;
     }
-    // Closing means we're no longer attempting to maintain the stream,
-    // so the dead flag should be cleared. Otherwise switching agents
-    // away from a dead stream would leave the banner up forever. (#907)
-    clearStreamDead('agent-events');
 }
 
 /**

@@ -193,7 +193,9 @@ function confirmOptimisticMessage() {}
 function rollbackOptimisticMessage() {}
 function saveQueue() {}
 const DM_END_REASON_LABELS = { ignored: 'no further replies', depth_exceeded: 'message limit reached', user_cancelled: 'cancelled by user', errored: 'run failed' };
+const STREAM_BANNER_AFTER_FAILURES = 4;
 function markStreamDead() {}
+function markStreamReconnecting() {}
 function clearStreamDead() {}
 function registerSessionReconnect() {}
 const __sealedSets = new Map();

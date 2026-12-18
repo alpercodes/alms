@@ -5,7 +5,7 @@ import { activePanel, togglePanel } from '../../state/panel.js';
 import { serverDefaults } from '../../state/settings.js';
 import { theme, toggleTheme } from '../../state/theme.js';
 import { bootRetryAvailable, runBoot } from '../../state/loading.js';
-import { streamDead } from '../../state/stream-health.js';
+import { streamDead, streamStopped } from '../../state/stream-health.js';
 import { IconGear, IconSun, IconMoon, IconUsers, IconCalendar, IconX } from '../../utils/icons.js';
 
 /**
@@ -26,8 +26,11 @@ const POSTURE_HINTS = {
  *
  * `value` is the boot status, which stays "connected" once the first load
  * succeeds. `streamsDown` is the live-update state: when the event streams
- * have given up, what is on screen may be stale, and "Connected" next to
- * the banner that says so would contradict it.
+ * have been failing to connect for a while, what is on screen may be stale,
+ * and "Connected" next to the banner that says so would contradict it.
+ * The console keeps reconnecting in the background, and the line says that;
+ * `streamsStopped` is the rarer case where a stream has stopped for good
+ * and only the banner's Reconnect brings it back.
  */
 export function statusLamp(value, streamsDown = false) {
     if (value === 'connected' && streamsDown) return 'hold';
@@ -37,8 +40,10 @@ export function statusLamp(value, streamsDown = false) {
     return 'idle';
 }
 
-export function statusText(value, streamsDown = false) {
-    if (value === 'connected' && streamsDown) return 'Live updates stopped';
+export function statusText(value, streamsDown = false, streamsStopped = false) {
+    if (value === 'connected' && streamsDown) {
+        return streamsStopped ? 'Live updates stopped' : 'Reconnecting…';
+    }
     if (value === 'connected') return 'Connected';
     if (value === 'offline') return 'Gateway unreachable';
     if (value === 'connecting...') return 'Connecting';
@@ -113,7 +118,7 @@ export function Sidebar() {
                      role="status" for that time, so a screen reader hears
                      the event once, not twice. SetupBar in app.js does the
                      same. -->
-                <span id="status" role=${streamDead.value ? undefined : 'status'}>${statusText(status.value, streamDead.value)}</span>
+                <span id="status" role=${streamDead.value ? undefined : 'status'}>${statusText(status.value, streamDead.value, streamStopped.value)}</span>
                 ${bootRetryAvailable.value && html`
                     <button class="retry-btn" type="button" onClick=${runBoot}>Retry</button>
                 `}

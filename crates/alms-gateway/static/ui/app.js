@@ -32,7 +32,7 @@ import { scrollToBottom } from './utils/format.js';
 import { visibleTranscriptRows } from './utils/transcript-rows.js';
 import { sessionSwitchLoading, agentSwitchLoading, bootRetryAvailable, setRunBoot, runBoot } from './state/loading.js';
 import { StreamDeadBanner } from './components/stream-banner.js';
-import { installOnlineReconnectListener, streamDead } from './state/stream-health.js';
+import { installOnlineReconnectListener, streamDead, streamStopped } from './state/stream-health.js';
 
 // ── Dynamic page title ──
 effect(() => {
@@ -319,7 +319,7 @@ function SetupBar() {
             <span class="lamp lamp--${statusLamp(status.value, streamDead.value)}" aria-hidden="true"></span>
             <!-- Not a live region while the stream-dead banner is up: the
                  banner announces it, once. See Sidebar. -->
-            <span id="status" role=${streamDead.value ? undefined : 'status'}>${statusText(status.value, streamDead.value)}</span>
+            <span id="status" role=${streamDead.value ? undefined : 'status'}>${statusText(status.value, streamDead.value, streamStopped.value)}</span>
             ${bootRetryAvailable.value && html`
                 <button class="retry-btn" type="button" onClick=${runBoot}>Retry</button>
             `}

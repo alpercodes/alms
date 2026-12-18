@@ -727,13 +727,19 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   and the agent's name instead of `>` and `name $`. With no stored preference the theme now
   follows the system setting instead of defaulting to dark. Fonts are B612 and B612 Mono,
   bundled with the gateway; the console still makes no request to any other origin.
-- **The "live updates stopped" banner now appears when the gateway is unreachable.** It could
-  not before: the console's retry count was reset on every reconnect attempt, and a refused
-  connection was left to the browser's own retry, so the console retried for ever without
-  telling you that what was on screen might be stale. Both event streams now give up after ten
-  consecutive failed attempts (about three minutes, backing off 2, 4, 8, 16, then 30 s), show
-  the banner, and reconnect when you click it or the browser comes back online. A stream that
-  connects again restarts the count.
+- **The console now tells you when the gateway is unreachable.** It could not before: the
+  console's retry count was reset on every reconnect attempt, and a refused connection was left
+  to the browser's own retry, so the console retried for ever without telling you that what was
+  on screen might be stale. Now, once an event stream has failed to connect four times in a row
+  (about 15 seconds), an amber banner says "Live updates lost. Reconnecting…" and the status
+  line changes from "Connected" to "Reconnecting…". The console never gives up: it keeps
+  retrying in the background (after 2, 4, 8 and 16 s, then every 30 s), and the banner and the
+  amber status clear by themselves once every stream that was down has reconnected, for example
+  after a gateway restart. Switching agent during the outage does not stop the retrying. The
+  banner's **Retry now** button, and the browser coming back online, retry
+  immediately instead of waiting out the backoff. The older "Live updates stopped" banner with
+  its **Reconnect** button remains for the one case where the console is not retrying: a stream
+  that delivered an event it could not recover from.
 
 ### Internal
 

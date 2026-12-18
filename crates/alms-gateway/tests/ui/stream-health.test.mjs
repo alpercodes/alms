@@ -2,7 +2,7 @@
 //
 // Pinned regression target:
 //   - issue #907 — when both SSE streams (use-session-stream and
-//     use-agent-events) exhaust their retry budgets, the only output
+//     use-agent-events) could not connect, the only output
 //     was a console.error. The fix introduces a global `streamDead`
 //     signal, a click-to-reconnect plumbing path, and a
 //     `window.addEventListener('online', ...)` re-arm. The pure-
@@ -382,4 +382,83 @@ test('full reconnect cycle: mark dead, register reconnect, click clears banner',
     active.mod.reconnectAllStreams();
     assert.equal(active.mod.streamDead.value, false);
     assert.deepEqual(active.mod._deadSourcesSnapshot(), []);
+});
+
+// ---------------------------------------------------------------------
+// Retrying vs stopped — the banner's two wordings
+// ---------------------------------------------------------------------
+//
+// A stream that cannot connect keeps retrying behind the banner and
+// reports itself with `markStreamReconnecting`. A stream that hit
+// something it could not recover from has closed and reports itself
+// with `markStreamDead`. `streamDead` is "the banner is up" for both;
+// `streamStopped` tells the banner which sentence to show.
+
+test('the banner threshold is four failures, about 15 seconds', async () => {
+    active = await loadStreamHealth();
+    assert.equal(active.mod.STREAM_BANNER_AFTER_FAILURES, 4);
+});
+
+test('markStreamReconnecting raises the banner without calling it stopped', async () => {
+    active = await loadStreamHealth();
+    active.mod.markStreamReconnecting('session');
+    assert.equal(active.mod.streamDead.value, true);
+    assert.equal(active.mod.streamStopped.value, false);
+    assert.deepEqual(active.mod._deadSourcesSnapshot(), ['session']);
+
+    // The hooks call it on every failure past the threshold.
+    const writes = active.stub.writes.length;
+    active.mod.markStreamReconnecting('session');
+    assert.equal(active.stub.writes.length, writes,
+        'repeating the report must not write a signal');
+
+    active.mod.clearStreamDead('session');
+    assert.equal(active.mod.streamDead.value, false);
+});
+
+test('markStreamDead reports stopped, and one stopped stream is enough', async () => {
+    active = await loadStreamHealth();
+    active.mod.markStreamReconnecting('agent-events');
+    active.mod.markStreamDead('session');
+    assert.equal(active.mod.streamDead.value, true);
+    assert.equal(active.mod.streamStopped.value, true,
+        'nothing will bring the session stream back by itself, so the '
+        + 'banner must not promise that it is reconnecting');
+
+    // The stopped one recovers; the other is still retrying.
+    active.mod.clearStreamDead('session');
+    assert.equal(active.mod.streamDead.value, true);
+    assert.equal(active.mod.streamStopped.value, false);
+
+    active.mod.clearStreamDead('agent-events');
+    assert.equal(active.mod.streamDead.value, false);
+});
+
+test('the latest report for a source wins', async () => {
+    active = await loadStreamHealth();
+    active.mod.markStreamReconnecting('session');
+    active.mod.markStreamDead('session');
+    assert.equal(active.mod.streamStopped.value, true);
+    active.mod.markStreamReconnecting('session');
+    assert.equal(active.mod.streamStopped.value, false);
+    assert.deepEqual(active.mod._deadSourcesSnapshot(), ['session']);
+});
+
+test('Reconnect turns a stopped stream into a retrying one and leaves the banner up', async () => {
+    // The click reopens the stream; if that fails the hook is in its
+    // backoff loop from then on. Either way "stopped" is no longer true,
+    // and only an actual open may take the banner down.
+    active = await loadStreamHealth();
+    let calls = 0;
+    active.mod.registerSessionReconnect(() => { calls++; });
+    active.mod.markStreamDead('session');
+
+    active.mod.reconnectAllStreams();
+    assert.equal(calls, 1);
+    assert.equal(active.mod.streamDead.value, true,
+        'the click alone must not hide the banner');
+    assert.equal(active.mod.streamStopped.value, false);
+
+    active.mod.clearStreamDead('session');
+    assert.equal(active.mod.streamDead.value, false);
 });
