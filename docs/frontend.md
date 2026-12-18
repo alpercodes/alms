@@ -493,7 +493,8 @@ from another origin.
 Only the latin subset is bundled (U+0000-00FF and a few punctuation marks). Other
 characters, such as ş, ğ, İ, ł, arrows and box-drawing, fall back glyph by glyph to
 the next font in the stack. In B612 Mono that can put `tree` output or a table out
-of alignment. Add the `latin-ext` files to `tokens.css` if that starts to matter.
+of alignment. Both packages ship the latin subset and nothing else, so covering more
+would mean a different source for the fonts, not another file from these packages.
 
 The OFL asks that the licence travel with the fonts. Each package's `LICENSE` is
 copied to `static/ui/public/licenses/`, which Vite publishes beside the assets, so
