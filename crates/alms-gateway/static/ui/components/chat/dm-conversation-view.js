@@ -22,6 +22,7 @@ import { MessageTimestamp } from './message.js';
 import { dmThinkingBuffers } from '../../hooks/use-session-stream.js';
 import { cancelDm } from '../../api/sessions.js';
 import { DM_END_REASON_LABELS } from '../../utils/constants.js';
+import { IconSwap, IconStop } from '../../utils/icons.js';
 
 /** Tracks whether a cancel-DM request is currently in flight.
  *  Module-level: shared across session views. If the user switches
@@ -191,18 +192,18 @@ function DmReasoningBlock({ runId, agentName, thinkingText, tools, status, isLiv
     const blockClass = 'dm-reasoning-block'
         + (status === 'failed' ? ' dm-reasoning-block--failed' : '')
         + (isLive ? ' dm-reasoning-block--live' : '');
-    const toggle = expanded ? '\u25BC' : '\u25B6';
     const label = agentName
-        ? `${agentName} reasoning -- ${toolCount} tool call${toolCount !== 1 ? 's' : ''}`
-        : `Agent reasoning -- ${toolCount} tool call${toolCount !== 1 ? 's' : ''}`;
+        ? `${agentName} worked: ${toolCount} tool call${toolCount !== 1 ? 's' : ''}`
+        : `Agent worked: ${toolCount} tool call${toolCount !== 1 ? 's' : ''}`;
 
     return html`
         <div class=${blockClass}>
-            <div class="dm-reasoning-header" onClick=${() => setExpanded(!expanded)}>
-                <span class="dm-reasoning-toggle">${toggle}</span>
+            <button class="dm-reasoning-header" type="button" aria-expanded=${expanded}
+                    onClick=${() => setExpanded(!expanded)}>
+                <span class="chev dm-reasoning-toggle" aria-hidden="true"></span>
                 <span class="dm-reasoning-summary">${label}</span>
                 ${isLive && html`<span class="dm-reasoning-spinner" />`}
-            </div>
+            </button>
             ${expanded && html`
                 <div class="dm-reasoning-body">
                     ${displayThinking && displayThinking.trim() && html`
@@ -259,7 +260,7 @@ export function DmConversationView() {
     const msgs = chatMessages.value;
     const perspectiveAgent = activeAgent.value ? activeAgent.value.name : null;
     const label = participants.length >= 2
-        ? `${participants[0]} <-> ${participants[1]}`
+        ? `${participants[0]} and ${participants[1]}`
         : 'DM conversation';
 
     // Show the cancel button when the DM has an active run or dmPeer is set
@@ -270,10 +271,10 @@ export function DmConversationView() {
     const isCancelling = cancellingDm.value;
 
     return html`
-        <div class="dm-view-header">
-            <span class="dm-view-header-icon" aria-hidden="true">\u2194</span>
+        <div class="context-bar dm-view-header">
+            <span class="dm-view-header-icon"><${IconSwap} /></span>
             <span class="dm-view-header-label">${label}</span>
-            <span class="dm-view-header-badge">read-only</span>
+            <span class="tag dm-view-header-badge">Read-only</span>
         </div>
         <div class="dm-thread" ref=${messagesRef}>
             ${msgs.length === 0 && html`
@@ -281,7 +282,7 @@ export function DmConversationView() {
             `}
             ${msgs.map(m => {
                 if (m.type === 'dm_ended') {
-                    const text = `Conversation ended -- ${m.reason || 'ended'}`;
+                    const text = `Conversation ended: ${m.reason || 'ended'}`;
                     return html`<${DmDivider} key=${m.id} text=${text} />`;
                 }
                 if (m.type === 'system') {
@@ -294,8 +295,8 @@ export function DmConversationView() {
                         // #1258: an errored end carries its failure text here
                         // because no notification run explains it any more.
                         const text = md.detail
-                            ? `DM with ${md.peer || 'unknown'} ended -- ${reason}: ${md.detail}`
-                            : `DM with ${md.peer || 'unknown'} ended -- ${reason}`;
+                            ? `DM with ${md.peer || 'unknown'} ended: ${reason} (${md.detail})`
+                            : `DM with ${md.peer || 'unknown'} ended: ${reason}`;
                         return html`<${DmDivider} key=${m.id} text=${text} />`;
                     }
                     return html`<${DmDivider} key=${m.id} text=${m.text} />`;
@@ -316,7 +317,7 @@ export function DmConversationView() {
                         // 1-indexed: queuedBehind === 1 means "next up".
                         // Source: run_created.queued_behind (initial) and
                         // run_queue_position SSE decrements (#831).
-                        thinkLabel = `Queued \u2014 position ${m.queuedBehind}\u2026`;
+                        thinkLabel = `Queued, position ${m.queuedBehind}\u2026`;
                     } else if (m.source) {
                         // Show which agent is thinking when source info is available.
                         // DM thinking messages carry source like "peer:AgentName".
@@ -450,17 +451,17 @@ export function DmConversationView() {
         <div class="dm-view-footer">
             ${showCancel
                 ? html`
-                    <button class="dm-cancel-btn"
+                    <button class="btn btn-quiet btn-danger dm-cancel-btn" type="button"
                             disabled=${isCancelling}
                             title="Stop this DM conversation"
                             aria-label="Stop conversation"
                             onClick=${handleCancelDm}>
-                        <span class="dm-cancel-btn-icon" aria-hidden="true">\u25A0</span>
+                        <${IconStop} />
                         ${isCancelling ? 'Stopping\u2026' : 'Stop conversation'}
                     </button>
                 `
                 : html`
-                    <span class="dm-view-footer-text">This is a read-only view of an agent-to-agent conversation.</span>
+                    <span class="dm-view-footer-text">Two agents are talking to each other here. You can read it, not reply in it.</span>
                 `
             }
         </div>

@@ -95,45 +95,6 @@ function resultByteSize(result) {
     return new Blob([text]).size;
 }
 
-/** Determine the tool icon based on tool name. */
-function toolIcon(tool) {
-    switch (tool) {
-        case 'shell':
-        case 'shell_exec':
-            return '$';
-        case 'fs_read':
-            return 'R';
-        case 'fs_write':
-            return 'W';
-        case 'fs_list':
-            return 'L';
-        case 'workspace_write':
-            return 'W';
-        case 'http_get':
-            return 'H';
-        case 'send_message':
-            return 'DM';
-        case 'invoke_agent':
-            return 'IA';
-        case 'read_session':
-        case 'read_subagent_session':
-            return 'RS';
-        case 'list_agents':
-            return 'LA';
-        case 'list_my_sessions':
-            return 'LS';
-        case 'read_messages':
-            return 'RM';
-        case 'ignore_message':
-            return 'IG';
-        case 'math':
-            return '#';
-        case 'echo':
-            return 'E';
-        default:
-            return 'T';
-    }
-}
 
 /**
  * Render the structured parameters section for a specific tool type.
@@ -760,8 +721,6 @@ export function ToolRow({ tool, params, status, result, id, sourceAgent, duratio
     const statusCls = isFail ? 'tc-fail' : isDone ? 'tc-done'
         : isCancelled ? 'tc-cancelled' : 'tc-running';
 
-    const chevron = expanded.value ? '\u25BC' : '\u25B6';
-    const icon = toolIcon(tool);
     const duration = fmtDuration(durationMs);
 
     // Result size indicator (only shown when result exists and is not trivially small)
@@ -769,22 +728,20 @@ export function ToolRow({ tool, params, status, result, id, sourceAgent, duratio
     const sizeLabel = size >= 100 ? fmtSize(size) : '';
 
     return html`
-        <div class="tc-row ${statusCls} ${isDm ? 'tc-dm' : ''}" role="button" tabindex="0"
-             onClick=${toggle} onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(e); } }}>
+        <div class="tc-row ${statusCls} ${isDm ? 'tc-dm' : ''} ${expanded.value ? 'tc-open' : ''}" role="button" tabindex="0"
+             aria-expanded=${expanded.value}
+             onClick=${toggle} onKeyDown=${(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(e); } }}>
             <div class="tc-header">
-                <span class="tc-chevron">${chevron}</span>
-                ${isRunning
-                    ? html`<span class="tc-spinner"></span>`
-                    : html`<span class="tc-icon">${icon}</span>`
-                }
+                <span class="chev tc-chevron" aria-hidden="true"></span>
                 <span class="tc-name">${tool}</span>
                 ${truncSummary && html`<span class="tc-summary">${truncSummary}</span>`}
                 <span class="tc-spacer"></span>
                 ${sizeLabel && html`<span class="tc-result-size">${sizeLabel}</span>`}
                 ${duration && html`<span class="tc-duration">${duration}</span>`}
+                ${isRunning && html`<span class="tc-status-badge tc-badge-running"><span class="tc-spinner" aria-hidden="true"></span>running</span>`}
                 ${isFail && html`<span class="tc-status-badge tc-badge-fail">failed</span>`}
                 ${isCancelled && html`<span class="tc-status-badge tc-badge-cancelled">cancelled</span>`}
-                ${isDone && html`<span class="tc-status-icon">\u2713</span>`}
+                ${isDone && html`<span class="tc-status-badge tc-badge-done">done</span>`}
             </div>
             ${expanded.value && html`
                 <div class="tc-detail" ref=${detailRef}
@@ -810,7 +767,7 @@ export function ToolGroup({ children, count }) {
     if (count <= 1) return children;
     return html`
         <div class="tc-group">
-            <div class="tc-group-label">${count} tools in parallel</div>
+            <div class="tc-group-label">${count} tool calls</div>
             ${children}
         </div>
     `;

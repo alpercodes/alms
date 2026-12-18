@@ -1,0 +1,188 @@
+/* ══════════════════════════════════════════════════════════════════════
+   Session column: agents and their sessions, then the cross-agent groups
+   ══════════════════════════════════════════════════════════════════════ */
+
+.sidebar-section {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#session-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s-2);
+}
+
+#new-session-btn {
+  margin: var(--s-2);
+  justify-content: flex-start;
+}
+
+/* ── Agent group ── */
+.agent-group + .agent-group { margin-top: 2px; }
+
+.agent-group-header,
+.session-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-height: 32px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-2);
+  cursor: pointer;
+  user-select: none;
+}
+.agent-group-header:hover,
+.session-section-toggle:hover { background: var(--hover); }
+
+.agent-group-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 700;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-group-header.active .agent-group-name { color: var(--ink); }
+
+.agent-group-count {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  min-width: 1.5em;
+  text-align: right;
+}
+
+.agent-group-header.expanded .agent-group-chevron,
+.session-section-toggle.expanded .agent-group-chevron {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+/* The body collapses with a grid row so it needs no measured height. */
+.agent-group-body {
+  display: grid;
+  grid-template-rows: 0fr;
+}
+.agent-group-body[data-expanded='true'] { grid-template-rows: 1fr; }
+.agent-group-sessions { overflow: hidden; min-height: 0; }
+.agent-group-body:not([data-expanded='true']) .agent-group-sessions { visibility: hidden; }
+.agent-group-empty { padding: var(--s-1) var(--s-2) var(--s-2) 26px; }
+
+/* ── Session row ── */
+.session-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 30px;
+  padding: 0 var(--s-1) 0 var(--s-2);
+  border-radius: var(--r-2);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.agent-group-sessions .session-item { margin-left: 14px; }
+.session-item:hover { background: var(--hover); color: var(--ink); }
+.session-item.active {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+.session-item:focus-visible { outline-offset: -2px; }
+
+.session-type-icon { display: inline-flex; color: var(--ink-3); }
+.session-item.active .session-type-icon { color: var(--ink); }
+/* Sessions agents run among themselves carry the "acting on its own" hue. */
+.session-type-icon-dm,
+.session-type-icon-job,
+.session-type-icon-subagent,
+.session-type-icon-notification { color: var(--auto); }
+
+.session-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-agent-attribution {
+  flex-shrink: 0;
+  max-width: 8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.session-item-active-agent .session-agent-attribution { color: var(--ink-2); }
+
+.session-run-lamp { margin-right: 2px; }
+.session-item.has-run { color: var(--ink); }
+
+.session-delete-btn {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--r-1);
+  background: var(--hover);
+  color: var(--ink-2);
+  opacity: 0;
+}
+.session-item.active .session-delete-btn { background: var(--panel); }
+/* While the delete control shows, it replaces whatever sat at the row's end. */
+.session-item:hover .session-agent-attribution,
+.session-item:hover .session-run-lamp { visibility: hidden; }
+@media (pointer: coarse) {
+  .session-item { padding-right: 30px; }
+  .session-item .session-agent-attribution,
+  .session-item .session-run-lamp { visibility: visible; }
+}
+.session-item:hover .session-delete-btn,
+.session-item:focus-within .session-delete-btn,
+.session-delete-btn:focus-visible { opacity: 1; }
+.session-delete-btn:hover { color: var(--fail); background: color-mix(in srgb, var(--fail) 14%, transparent); }
+@media (pointer: coarse) { .session-delete-btn { opacity: 1; } }
+
+.session-delete-confirm-group { display: inline-flex; gap: 2px; flex-shrink: 0; }
+.session-confirm-btn,
+.sa-confirm-btn {
+  min-height: 22px;
+  padding: 0 var(--s-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-xs);
+}
+.session-confirm-yes,
+.sa-confirm-yes { border-color: var(--fail); background: var(--fail); color: var(--on-fail); font-weight: 700; }
+.session-confirm-no:hover,
+.sa-confirm-no:hover { background: var(--hover); }
+
+/* ── Cross-agent groups: direct messages, notifications, jobs ── */
+.session-section-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-height: 32px;
+  margin-top: var(--s-3);
+  padding: 0 var(--s-2);
+  border-top: 1px solid var(--line);
+}
+.session-section-divider-label {
+  flex: 1;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.session-section-toggle { border-radius: 0 0 var(--r-2) var(--r-2); }

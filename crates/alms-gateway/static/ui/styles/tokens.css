@@ -1,0 +1,375 @@
+/* ══════════════════════════════════════════════════════════════════════
+   ALMS console: tokens, type, and the primitives every view shares
+   ══════════════════════════════════════════════════════════════════════
+
+   Colour is reserved for state. The scheme is the one glass-cockpit
+   displays use, applied to agents instead of aircraft systems:
+
+     cyan     something the operator can act on (links, focus, primary)
+     magenta  agents acting on their own (DMs, subagents, scheduled jobs)
+     green    normal, finished well
+     amber    waiting for the operator, or a caution
+     red      failed, or a destructive control
+     white    in progress
+
+   Chrome is neutral. A hue on screen therefore always means one of the
+   six things above, and never "this is the brand".
+   ══════════════════════════════════════════════════════════════════════ */
+
+/* B612 was commissioned by Airbus for flight-deck displays: open
+   counters and unambiguous 0/O and 1/l/I, drawn to stay legible on a
+   screen that is read for hours. Self-hosted from @fontsource (OFL-1.1);
+   the console makes no font request to any other origin. */
+@font-face {
+  font-family: 'B612';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/b612/files/b612-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'B612';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/b612/files/b612-latin-400-italic.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'B612';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('@fontsource/b612/files/b612-latin-700-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'B612 Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/b612-mono/files/b612-mono-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'B612 Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('@fontsource/b612-mono/files/b612-mono-latin-700-normal.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: dark;
+
+  /* ── Surfaces (night) ── */
+  --panel: #1b2530;        /* the work area */
+  --well: #151e28;         /* recessed: session column, code, inputs */
+  --raised: #233040;       /* lifted: dialogs, the decision card */
+  --hover: #2b3a4c;
+  --line: #303f51;
+  --line-strong: #6c8098;  /* control borders: 3:1 against --panel */
+
+  /* ── Ink ── */
+  --ink: #e9eef2;
+  --ink-2: #b6c2cd;
+  --ink-3: #98a7b5;
+
+  /* ── State ── */
+  --act: #5fd3e6;
+  --auto: #e79be0;
+  --ok: #6bd08f;
+  --hold: #f4b740;
+  --fail: #ff7a70;
+  --busy: #ffffff;
+
+  /* Ink that sits on a filled state colour. */
+  --on-act: #06262d;
+  --on-ok: #062a14;
+  --on-hold: #2e1f00;
+  --on-fail: #3a0703;
+
+  --shadow-pop: 0 18px 48px rgba(4, 10, 16, 0.55);
+  --scrim: rgba(8, 13, 19, 0.62);
+
+  /* ── Type ── */
+  --font-ui: 'B612', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'B612 Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+
+  --fs-xs: 0.72rem;     /* 11.5px: counts, timestamps */
+  --fs-sm: 0.8rem;      /* 12.8px: secondary text, controls */
+  --fs-base: 0.875rem;  /* 14px:   body */
+  --fs-md: 1rem;        /* 16px:   view titles */
+  --fs-lg: 1.1875rem;   /* 19px:   dialog titles */
+  --fs-xl: 1.5rem;      /* 24px:   first-run heading */
+  --lh: 1.55;
+
+  /* ── Space (4px grid) ── */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+
+  /* ── Radius, by what the thing is ── */
+  --r-1: 3px;   /* tags, inline code */
+  --r-2: 6px;   /* controls, rows */
+  --r-3: 10px;  /* dialogs, the decision card, the composer */
+
+  /* ── Layout ── */
+  --side-w: 264px;
+  --inspector-w: 420px;
+  --gutter: 44px;   /* left margin of the transcript; the rail runs in it */
+  --rail-x: 21px;   /* centre line of the rail */
+  --measure: 76ch;  /* prose line length */
+
+  --fast: 120ms;
+}
+
+html[data-theme='light'] {
+  color-scheme: light;
+
+  /* ── Surfaces (day) ── */
+  --panel: #f3f6f8;
+  --well: #e6ecf1;
+  --raised: #ffffff;
+  --hover: #d9e2ea;
+  --line: #cfd8e1;
+  --line-strong: #6f7f90;
+
+  --ink: #14202b;
+  --ink-2: #3c4a57;
+  --ink-3: #56636f;
+
+  --act: #006b7d;
+  --auto: #96278a;
+  --ok: #17703f;
+  --hold: #8a5600;
+  --fail: #bd3124;
+  --busy: #14202b;
+
+  --on-act: #ffffff;
+  --on-ok: #ffffff;
+  --on-hold: #ffffff;
+  --on-fail: #ffffff;
+
+  --shadow-pop: 0 18px 48px rgba(20, 32, 43, 0.22);
+  --scrim: rgba(20, 32, 43, 0.38);
+}
+
+/* ── Reset ── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { font-size: 100%; }
+
+body {
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  line-height: var(--lh);
+  color: var(--ink);
+  background: var(--panel);
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-variant-numeric: tabular-nums;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+
+code, pre, kbd, samp { font-family: var(--font-mono); font-size: 0.93em; }
+
+a { color: var(--act); text-underline-offset: 2px; }
+
+h1, h2, h3, h4 { font-weight: 700; line-height: 1.25; }
+
+/* ── Scrollbars ── */
+* { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+
+/* ── Focus: one ring, everywhere, in the "you can act" colour ── */
+:focus-visible {
+  outline: 2px solid var(--act);
+  outline-offset: 2px;
+  border-radius: var(--r-1);
+}
+:focus:not(:focus-visible) { outline: none; }
+
+/* ══════════════════════════════════════════════════════════════════════
+   Primitives
+   ══════════════════════════════════════════════════════════════════════ */
+
+.icon { flex-shrink: 0; display: block; }
+
+/* ── Lamp: a state light. Always sits beside the words that say the same
+   thing, so the colour is never the only signal. ── */
+.lamp {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink-3);
+  background: transparent;
+}
+.lamp--ok { background: var(--ok); border-color: var(--ok); }
+.lamp--hold { background: var(--hold); border-color: var(--hold); }
+.lamp--fail { background: var(--fail); border-color: var(--fail); }
+.lamp--busy {
+  background: var(--busy);
+  border-color: var(--busy);
+  animation: lamp-pulse 1.6s ease-in-out infinite;
+}
+.lamp--idle, .lamp--off { background: transparent; border-color: var(--ink-3); }
+
+@keyframes lamp-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--busy) 55%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--busy) 0%, transparent); }
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes cursor-blink { 50% { opacity: 0; } }
+
+/* ── Chevron: points right when closed, down when open. Opens when it
+   carries .chev--open / .open, or sits inside an expanded control. ── */
+.chev {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 0 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--fast);
+  color: var(--ink-3);
+}
+.chev--open,
+.chev.open,
+[aria-expanded='true'] > .chev,
+[aria-expanded='true'] > * > .chev {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+/* ── Tag: a short fact about the thing it sits next to ── */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 6px;
+  min-height: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-1);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+/* ── Buttons ── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 var(--s-3);
+  border: 1px solid transparent;
+  border-radius: var(--r-2);
+  background: transparent;
+  font-size: var(--fs-sm);
+  line-height: 1;
+  white-space: nowrap;
+  transition: background var(--fast), border-color var(--fast), color var(--fast);
+}
+.btn:disabled { opacity: 0.5; }
+
+.btn-primary { background: var(--act); color: var(--on-act); font-weight: 700; }
+.btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--act) 86%, var(--ink)); }
+
+.btn-quiet { border-color: var(--line-strong); color: var(--ink); }
+.btn-quiet:hover:not(:disabled) { background: var(--hover); }
+
+.btn-danger { border-color: var(--fail); color: var(--fail); }
+.btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--fail) 14%, transparent); }
+
+.btn-stop { border-color: var(--fail); color: var(--fail); }
+.btn-stop:hover:not(:disabled) { background: var(--fail); color: var(--on-fail); }
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--ink-2);
+  transition: background var(--fast), color var(--fast);
+}
+.icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.icon-btn:disabled { opacity: 0.5; }
+
+/* A button that reads as a link: for "show more" style disclosures. */
+.link-btn {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: var(--act);
+  font-size: var(--fs-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.link-btn:hover { text-decoration-thickness: 2px; }
+
+.retry-btn {
+  min-height: 24px;
+  padding: 0 var(--s-2);
+  border: 1px solid var(--fail);
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--fail);
+  font-size: var(--fs-xs);
+}
+.retry-btn:hover { background: var(--fail); color: var(--on-fail); }
+
+/* ── Empty, loading, inline error ── */
+.empty-state,
+.loading-state {
+  padding: var(--s-6) var(--s-4);
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+.inline-error {
+  color: var(--fail);
+  font-size: var(--fs-sm);
+  padding: var(--s-1) 0;
+}
+
+/* ── Reduced motion: state stays readable, nothing moves ── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Larger targets where the pointer is a finger. */
+@media (pointer: coarse) {
+  .btn { min-height: 40px; }
+  .icon-btn { width: 40px; height: 40px; }
+}

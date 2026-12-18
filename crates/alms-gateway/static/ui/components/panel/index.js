@@ -1,11 +1,25 @@
 import { html } from '../../deps.js';
-import { activePanel, activePanelTab } from '../../state/panel.js';
+import { activePanel, activePanelTab, togglePanel } from '../../state/panel.js';
 import { AgentsTab } from './agents-tab.js';
 import { WorkspaceTab } from './workspace-tab.js';
 import { JobsTab } from './jobs-tab.js';
 import { AuditTab } from './audit-tab.js';
 import { RunsTab } from './runs-tab.js';
 import { TimelineTab } from './timeline-tab.js';
+import { IconX } from '../../utils/icons.js';
+
+/**
+ * Every view the inspector can show, in the order of the tab strip:
+ * the agent on screen first, then the session, then the whole system.
+ */
+const TABS = [
+    { id: 'workspace', label: 'Workspace' },
+    { id: 'timeline', label: 'Timeline' },
+    { id: 'runs', label: 'Runs' },
+    { id: 'audit', label: 'Audit' },
+    { id: 'agents', label: 'Agents' },
+    { id: 'jobs', label: 'Jobs' },
+];
 
 function TabBody({ tab }) {
     if (tab === 'agents') return html`<${AgentsTab} />`;
@@ -21,19 +35,64 @@ function closePanel() {
     activePanel.value = null;
 }
 
+function selectTab(id) {
+    // togglePanel closes the panel when asked for the tab already showing.
+    // A tab strip must not do that: choosing the current tab is a no-op.
+    if (activePanel.value !== id) togglePanel(id);
+}
+
+/** Arrow keys move between tabs, as a tablist is expected to behave. */
+function onTabKeyDown(e) {
+    // Move from the tab that has focus; fall back to the selected one.
+    const focused = TABS.findIndex(t => 'panel-tab-' + t.id === e.target.id);
+    const idx = focused >= 0 ? focused : TABS.findIndex(t => t.id === activePanelTab.value);
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % TABS.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + TABS.length) % TABS.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = TABS.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    selectTab(TABS[next].id);
+    // Focus by id rather than by the selected state: the DOM update that
+    // flips aria-selected lands a frame later, the button is already there.
+    const btn = document.getElementById('panel-tab-' + TABS[next].id);
+    if (btn) btn.focus();
+}
+
+/**
+ * The inspector: one side panel for every secondary view. Its tab strip
+ * lists all six, so moving from Runs to Audit is one click instead of
+ * closing the panel and finding the other entry point.
+ */
 export function PanelContainer() {
     if (!activePanel.value) return null;
+    const current = activePanelTab.value;
 
     return html`
-        <div id="panel" class="open">
+        <aside id="panel" class="open" aria-label="Inspector">
             <div class="panel-header">
-                <span class="panel-header-title">${activePanelTab.value.charAt(0).toUpperCase() + activePanelTab.value.slice(1)}</span>
-                <button class="panel-close-btn" title="Close panel" aria-label="Close panel"
-                        onClick=${closePanel}>\u00D7</button>
+                <div class="panel-tabs" role="tablist" aria-label="Inspector views"
+                     onKeyDown=${onTabKeyDown}>
+                    ${TABS.map(t => html`
+                        <button class="panel-tab ${current === t.id ? 'active' : ''}" type="button"
+                                key=${t.id}
+                                role="tab"
+                                id=${'panel-tab-' + t.id}
+                                aria-selected=${current === t.id}
+                                aria-controls="panel-body"
+                                tabindex=${current === t.id ? 0 : -1}
+                                onClick=${() => selectTab(t.id)}>${t.label}</button>
+                    `)}
+                </div>
+                <button class="icon-btn panel-close-btn" type="button"
+                        title="Close inspector" aria-label="Close inspector"
+                        onClick=${closePanel}><${IconX} /></button>
             </div>
-            <div class="panel-body">
-                <${TabBody} tab=${activePanelTab.value} />
+            <div class="panel-body" id="panel-body" role="tabpanel"
+                 aria-labelledby=${'panel-tab-' + current}>
+                <${TabBody} tab=${current} />
             </div>
-        </div>
+        </aside>
     `;
 }

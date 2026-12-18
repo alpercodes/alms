@@ -130,7 +130,7 @@ function FileEditor({ agentId, filename, content }) {
                       rows="6"
                       value=${draft.value}
                       onInput=${e => { draft.value = e.target.value; }}></textarea>
-            <div style="display:flex; align-items:center; gap:var(--space-2);">
+            <div class="ws-file-actions">
                 <button class="ws-save" onClick=${onSave} disabled=${saving.value}>
                     ${saving.value ? 'Saving...' : 'Save'}
                 </button>
@@ -162,7 +162,7 @@ export function WorkspaceTab() {
         return html`<div class="ws-notice">Workspace not configured for this agent</div>`;
     }
     if (wsFiles.value === 'error') {
-        return html`<div class="ws-notice" style="color:var(--error);">Failed to load workspace</div>`;
+        return html`<div class="ws-notice ws-notice--error">The workspace could not be loaded. Close this view and open it again to retry.</div>`;
     }
 
     return html`

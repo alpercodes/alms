@@ -1,83 +1,42 @@
-import { html, computed, signal } from '../deps.js';
-import { activePanel, togglePanel } from '../state/panel.js';
-import { serverDefaults } from '../state/settings.js';
-import { theme, toggleTheme } from '../state/theme.js';
-import { IconGear, IconSun, IconMoon, IconMenu, IconX } from '../utils/icons.js';
-import { bootRetryAvailable, runBoot } from '../state/loading.js';
-
-/** Sidebar open/close state — shared so Sidebar and backdrop can react */
-export const sidebarOpen = signal(false);
-
-export function toggleSidebar() {
-    sidebarOpen.value = !sidebarOpen.value;
-}
-
-export function closeSidebar() {
-    sidebarOpen.value = false;
-}
-
-// Timeline/Runs live in the per-agent header bar since they're agent-scoped.
-// Workspace also lives in the agent header bar.
-// Audit remains here — it's session-scoped, not agent-scoped.
-const TABS = ['agents', 'jobs', 'audit'];
+import { html } from '../deps.js';
+import { activeAgent } from '../state/agents.js';
+import { sidebarOpen, toggleSidebar, status } from '../state/layout.js';
+import { IconMenu, IconX } from '../utils/icons.js';
+import { statusLamp, statusText } from './sidebar/index.js';
+import { activeSession } from '../state/sessions.js';
+import { sessionLabel } from './sidebar/session-list.js';
 
 /**
- * Posture badge in the header reflects the **server default** (the
- * single layer that's globally visible from the header). Per-agent
- * posture is shown on the agent's record in the Agents panel; per-run
- * overrides were removed in the #941 pivot.
+ * Top bar for narrow viewports.
+ *
+ * At desktop widths the session column carries the wordmark, the
+ * connection state and every system control, so there is no global header
+ * to spend a row on. Below the narrow breakpoint that column becomes a
+ * drawer, and this bar is what opens it. CSS hides the bar on wide
+ * viewports.
  */
-const effectivePosture = computed(() => {
-    return serverDefaults.value.posture || 'guarded';
-});
-
-export function Header({ onOpenSettings, status }) {
-    const posture = effectivePosture.value;
-    const statusClass = status.value === 'connected' ? 'ok'
-        : status.value === 'running' ? 'running'
-        : status.value === 'error' || status.value === 'offline' ? 'error' : '';
-
+export function TopBar() {
+    const agent = activeAgent.value;
+    const open = sidebarOpen.value;
+    const session = activeSession.value;
+    const ownSession = session && agent
+        && session.agent_id === agent.id
+        && (session.session_type === 'chat' || session.session_type === 'telegram');
     return html`
-        <header>
-            <button class="sidebar-toggle-btn" title="Toggle sessions" aria-label="Toggle sessions"
+        <header class="topbar">
+            <button class="icon-btn" type="button"
+                    aria-label=${open ? 'Close sessions' : 'Open sessions'}
+                    aria-expanded=${open}
+                    aria-controls="sidebar"
                     onClick=${toggleSidebar}>
-                ${sidebarOpen.value ? html`<${IconX} />` : html`<${IconMenu} />`}
+                ${open ? html`<${IconX} />` : html`<${IconMenu} />`}
             </button>
-            <h1>ALMS</h1>
-
-            ${posture === 'guarded' && html`
-                <span id="posture-badge" class="guarded">guarded</span>
-            `}
-            ${posture === 'autonomous' && html`
-                <span id="posture-badge" class="autonomous">autonomous</span>
-            `}
-
-            <div class="header-spacer"></div>
-
-            <span class="status-dot ${statusClass}" aria-hidden="true"></span>
-            <span id="status">${status.value}</span>
-            ${bootRetryAvailable.value && html`
-                <button class="retry-btn" onClick=${runBoot}>Retry</button>
-            `}
-
-            <div class="header-btns">
-                ${TABS.map(tab => html`
-                    <button class="hbtn ${activePanel.value === tab ? 'active' : ''}"
-                            onClick=${() => togglePanel(tab)}>
-                        ${tab.charAt(0).toUpperCase() + tab.slice(1)}
-                    </button>
-                `)}
-            </div>
-
-            <button class="header-icon-btn" title="Toggle theme" aria-label="Toggle theme"
-                    onClick=${toggleTheme}>
-                ${theme.value === 'dark' ? html`<${IconSun} />` : html`<${IconMoon} />`}
-            </button>
-
-            <button class="header-icon-btn settings-btn" title="Settings" aria-label="Settings"
-                    onClick=${onOpenSettings}>
-                <${IconGear} />
-            </button>
+            <span class="topbar-title">
+                ${agent ? agent.name : 'ALMS'}
+                ${ownSession && html`<span class="topbar-session">${sessionLabel(session)}</span>`}
+            </span>
+            <span class="lamp lamp--${statusLamp(status.value)}" aria-hidden="true"></span>
+            <span class="topbar-status">${statusText(status.value)}</span>
         </header>
     `;
 }

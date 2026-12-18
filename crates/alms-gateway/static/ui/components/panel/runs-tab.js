@@ -1,4 +1,5 @@
 import { html, useEffect, useSignal } from '../../deps.js';
+import { IconRefresh } from '../../utils/icons.js';
 import { activeAgentId } from '../../state/agents.js';
 import { activeSessionId } from '../../state/sessions.js';
 import { activeRunId, selectedRunId, runs, runListGeneration } from '../../state/runs.js';
@@ -8,11 +9,12 @@ import { listAgentRuns } from '../../api/runs.js';
 
 const PAGE_SIZE = 50;
 
-const STATUS_ICONS = {
-    completed: '\u2713',  // checkmark
-    failed:    '\u2717',  // X
-    cancelled: '\u2298',  // circled slash
-    running:   '\u22EF',  // midline dots
+const STATUS_LAMPS = {
+    completed: 'ok',
+    failed:    'fail',
+    cancelled: 'off',
+    running:   'busy',
+    queued:    'idle',
 };
 
 const TRIGGER_LABELS = {
@@ -107,7 +109,7 @@ export function RunsTab() {
         return html`
             <div>
                 <div class="runs-tab-error">${error.value}</div>
-                <button class="runs-tab-retry" onClick=${fetchRuns}>Retry</button>
+                <button class="btn btn-quiet runs-tab-retry" type="button" onClick=${fetchRuns}>Retry</button>
             </div>
         `;
     }
@@ -120,19 +122,22 @@ export function RunsTab() {
         <div class="runs-tab">
             <div class="runs-tab-header">
                 <span class="runs-tab-count">${agentRuns.value.length} run${agentRuns.value.length !== 1 ? 's' : ''}</span>
-                <button class="runs-tab-refresh" onClick=${fetchRuns}
-                        disabled=${loading.value} title="Refresh">
-                    ${loading.value ? '...' : '\u21BB'}
+                <button class="icon-btn runs-tab-refresh" type="button" onClick=${fetchRuns}
+                        disabled=${loading.value} title="Refresh" aria-label="Refresh runs">
+                    <${IconRefresh} />
                 </button>
             </div>
             <div class="runs-tab-list">
                 ${agentRuns.value.map(run => html`
                     <div class="runs-tab-row runs-tab-row--${run.status || 'unknown'}"
                          key=${run.run_id}
+                         role="button" tabindex="0"
                          onClick=${() => run.session_id && navigateToSession(run.session_id)}
+                         onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (run.session_id) navigateToSession(run.session_id); } }}
                          title=${'Run ' + run.run_id.slice(0, 8) + ' | Session ' + (run.session_id || '').slice(0, 8)}>
                         <div class="runs-tab-row-top">
-                            <span class="runs-tab-status">${STATUS_ICONS[run.status] || '\u00B7'}</span>
+                            <span class="lamp lamp--${STATUS_LAMPS[run.status] || 'idle'}" aria-hidden="true"></span>
+                            <span class="runs-tab-status">${run.status || 'unknown'}</span>
                             <span class="runs-tab-trigger runs-tab-trigger--${run.trigger || 'user'}">
                                 ${TRIGGER_LABELS[run.trigger] || run.trigger || 'user'}
                             </span>

@@ -204,7 +204,10 @@ export function InputArea() {
     const hasActiveAgent = !!activeAgentId.value;
     const canSend = hasAgent && hasActiveAgent && hasSession;
     const isRunning = !!activeRunId.value;
-    const placeholder = hasActiveAgent ? 'Send a message...' : 'Select an agent to send a message';
+    const agentName = agents.value.find(a => a.id === activeAgentId.value)?.name;
+    const placeholder = hasActiveAgent
+        ? (agentName ? `Message ${agentName}` : 'Send a message')
+        : 'Select an agent to send a message';
     const sessionId = activeSessionId.value;
 
     // Restore the persisted draft + queue whenever the active session
@@ -292,22 +295,31 @@ export function InputArea() {
         }
     };
 
+    const hint = !canSend ? ''
+        : isRunning ? 'Enter queues this message for after the current run'
+        : 'Enter to send, Shift+Enter for a new line';
+
     return html`
         <div id="input-area">
             <div class="input-container">
                 <textarea id="prompt" ref=${promptRef} rows="1"
                           placeholder=${placeholder}
                           aria-label="Message input"
+                          aria-describedby="prompt-hint"
                           disabled=${!canSend}
                           onKeyDown=${onKeyDown}
                           onInput=${onInput}></textarea>
-                ${isRunning
-                    ? html`<button id="cancel-run" title="Stop run" aria-label="Stop run"
-                                   onClick=${cancelCurrentRun}><${IconStop} /></button>`
-                    : html`<button id="send" disabled=${!canSend}
-                                   title="Send (Enter)" aria-label="Send message"
-                                   onClick=${() => sendMessage(promptRef)}><${IconSend} /></button>`
-                }
+                <div class="composer-actions">
+                    <span class="composer-hint" id="prompt-hint">${hint}</span>
+                    ${isRunning
+                        ? html`<button id="cancel-run" class="btn btn-stop" type="button"
+                                       title="Stop the current run" aria-label="Stop run"
+                                       onClick=${cancelCurrentRun}><${IconStop} />Stop run</button>`
+                        : html`<button id="send" class="btn btn-primary" type="button" disabled=${!canSend}
+                                       title="Send (Enter)" aria-label="Send message"
+                                       onClick=${() => sendMessage(promptRef)}><${IconSend} />Send</button>`
+                    }
+                </div>
             </div>
         </div>
     `;

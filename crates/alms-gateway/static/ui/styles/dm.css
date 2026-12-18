@@ -1,0 +1,99 @@
+/* ══════════════════════════════════════════════════════════════════════
+   DM view: two agents talking to each other. Read-only for the operator,
+   so it is drawn as a conversation rather than as a transcript on a rail,
+   and tinted with the "acting on its own" hue.
+   ══════════════════════════════════════════════════════════════════════ */
+
+.dm-thread {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+.dm-thread > * { flex-shrink: 0; }
+.dm-thread > .empty-state { padding: 0; }
+
+.dm-msg {
+  display: flex;
+  flex-direction: column;
+  max-width: min(80%, var(--measure));
+}
+.dm-msg-left { align-self: flex-start; }
+.dm-msg-right { align-self: flex-end; }
+.dm-msg-center { align-self: center; max-width: 100%; }
+
+.dm-msg-name-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  padding-bottom: 2px;
+}
+.dm-msg-name-row-right { flex-direction: row-reverse; }
+.dm-msg-name { font-size: var(--fs-sm); font-weight: 700; }
+.dm-msg-left .dm-msg-name { color: var(--auto); }
+
+.dm-msg-bubble {
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-3);
+  overflow-wrap: anywhere;
+}
+.dm-msg-left .dm-msg-bubble {
+  border-top-left-radius: var(--r-1);
+  background: color-mix(in srgb, var(--auto) 9%, transparent);
+  border-color: color-mix(in srgb, var(--auto) 35%, var(--line));
+}
+.dm-msg-right .dm-msg-bubble {
+  border-top-right-radius: var(--r-1);
+  background: var(--raised);
+}
+.dm-msg-bubble.markdown-body > .code-block-wrapper:first-child > pre { margin-top: 0; }
+.dm-msg-image { display: block; max-width: 100%; border-radius: var(--r-2); }
+.dm-msg-error { font-size: var(--fs-sm); color: var(--fail); }
+.dm-msg-thinking { font-size: var(--fs-sm); font-style: italic; color: var(--ink-3); }
+
+.dm-thread > .dm-ended-banner {
+  align-self: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.dm-msg-tool-row { max-width: 90%; width: 100%; }
+
+/* What an agent did between two messages: reasoning and tool calls. */
+.dm-reasoning-block {
+  align-self: center;
+  width: 100%;
+  max-width: min(90%, calc(var(--measure) + var(--s-8)));
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-2);
+}
+.dm-reasoning-block--failed { border-color: var(--fail); }
+.dm-reasoning-block--live { border-style: solid; border-color: var(--busy); }
+.dm-reasoning-header {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--s-3);
+  border: none;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+.dm-reasoning-header:hover { background: var(--hover); color: var(--ink); }
+.dm-reasoning-summary { flex: 1; }
+.dm-reasoning-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: var(--s-2) var(--s-3) var(--s-3);
+  border-top: 1px dashed var(--line-strong);
+}
+.dm-reasoning-thinking { margin-bottom: var(--s-2); }
