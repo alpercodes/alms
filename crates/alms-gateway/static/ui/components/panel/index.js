@@ -43,6 +43,20 @@ function closePanel() {
     if (opener) opener.focus({ preventScroll: true });
 }
 
+/**
+ * Escape closes the inspector, but never from inside a field. The
+ * Workspace editor, the Jobs prompt and the new-agent name hold their
+ * drafts in component state, so closing the inspector throws them away,
+ * and an Escape there usually means "cancel this edit" or ends an IME
+ * composition, not "close the panel".
+ */
+function onPanelKeyDown(e) {
+    if (e.key !== 'Escape' || e.isComposing) return;
+    if (e.target.closest('textarea, input, select, [contenteditable="true"]')) return;
+    e.stopPropagation();
+    closePanel();
+}
+
 function selectTab(id) {
     // togglePanel closes the panel when asked for the tab already showing.
     // A tab strip must not do that: choosing the current tab is a no-op.
@@ -79,7 +93,7 @@ export function PanelContainer() {
 
     return html`
         <aside id="panel" class="open" aria-label="Inspector"
-               onKeyDown=${(e) => { if (e.key === 'Escape') { e.stopPropagation(); closePanel(); } }}>
+               onKeyDown=${onPanelKeyDown}>
             <div class="panel-header">
                 <div class="panel-tabs" role="tablist" aria-label="Inspector views"
                      onKeyDown=${onTabKeyDown}>

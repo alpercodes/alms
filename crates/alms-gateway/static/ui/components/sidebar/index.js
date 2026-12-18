@@ -37,12 +37,28 @@ export function statusLamp(value, streamsDown = false) {
     return 'idle';
 }
 
+//
+// While the streams are down the stream-dead banner (role="alert") is what
+// announces it. The status line shows the same words for sighted readers
+// but drops its role="status" for that time, so a screen reader hears the
+// event once, not twice.
 export function statusText(value, streamsDown = false) {
     if (value === 'connected' && streamsDown) return 'Live updates stopped';
     if (value === 'connected') return 'Connected';
     if (value === 'offline') return 'Gateway unreachable';
     if (value === 'connecting...') return 'Connecting';
     return value;
+}
+
+/**
+ * Open a system-wide view from the session column. On narrow viewports
+ * this column is a drawer that sits above the inspector, so it has to
+ * get out of the way or the view opens underneath it, dimmed and out of
+ * reach. `closeSidebar` is a no-op at desktop widths.
+ */
+function openView(id) {
+    togglePanel(id);
+    closeSidebar();
 }
 
 /** Escape closes the drawer and returns focus to the button that opened it. */
@@ -85,7 +101,7 @@ export function Sidebar() {
             </div>
             <div class="side-status">
                 <span class="lamp lamp--${statusLamp(status.value, streamDead.value)}" aria-hidden="true"></span>
-                <span id="status" role="status">${statusText(status.value, streamDead.value)}</span>
+                <span id="status" role=${streamDead.value ? undefined : 'status'}>${statusText(status.value, streamDead.value)}</span>
                 ${bootRetryAvailable.value && html`
                     <button class="retry-btn" type="button" onClick=${runBoot}>Retry</button>
                 `}
@@ -97,13 +113,13 @@ export function Sidebar() {
                 <button class="side-nav-btn ${panel === 'agents' ? 'active' : ''}" type="button"
                         aria-pressed=${panel === 'agents'}
                         data-opens-view="agents"
-                        onClick=${() => togglePanel('agents')}>
+                        onClick=${() => openView('agents')}>
                     <${IconUsers} /><span>Agents</span>
                 </button>
                 <button class="side-nav-btn ${panel === 'jobs' ? 'active' : ''}" type="button"
                         aria-pressed=${panel === 'jobs'}
                         data-opens-view="jobs"
-                        onClick=${() => togglePanel('jobs')}>
+                        onClick=${() => openView('jobs')}>
                     <${IconCalendar} /><span>Jobs</span>
                 </button>
                 <button class="side-nav-btn settings-btn" type="button"

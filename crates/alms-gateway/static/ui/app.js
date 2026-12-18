@@ -317,7 +317,7 @@ function SetupBar() {
         <header class="setup-bar">
             <h1 class="wordmark">ALMS</h1>
             <span class="lamp lamp--${statusLamp(status.value, streamDead.value)}" aria-hidden="true"></span>
-            <span id="status" role="status">${statusText(status.value, streamDead.value)}</span>
+            <span id="status" role=${streamDead.value ? undefined : 'status'}>${statusText(status.value, streamDead.value)}</span>
             ${bootRetryAvailable.value && html`
                 <button class="retry-btn" type="button" onClick=${runBoot}>Retry</button>
             `}

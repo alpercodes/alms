@@ -524,6 +524,11 @@ function AgentCard({ agent, isActive, onEdit }) {
         switchAgent(agent.id);
     };
     const onCardKeyDown = (e) => {
+        // Only when the card itself has focus. Enter or Space on a button
+        // inside the card (Edit, Make default, Delete) bubbles up here, and
+        // the preventDefault below would cancel that button's click: Enter
+        // on Edit used to select the agent instead of opening the editor.
+        if (e.target !== e.currentTarget) return;
         if (!shouldActivateFromKey(e)) return;
         e.preventDefault();
         switchAgent(agent.id);
