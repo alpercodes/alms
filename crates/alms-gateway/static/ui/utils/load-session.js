@@ -472,7 +472,7 @@ export async function loadSession(sessionId, opts) {
             // it — and it means the live block is labelled CORRECTLY rather
             // than merely not-wrongly. When the agent roster has not resolved
             // (or the owner is not in it) this stays null and
-            // `dmReasoningAgentName` renders the neutral "Agent reasoning".
+            // `dmReasoningAgentName` renders the neutral "Agent worked".
             const runAgentId = activeRun?.agent_id || null;
             const runAgentName = runAgentId
                 ? (agents.value.find(a => a.id === runAgentId)?.name || null)

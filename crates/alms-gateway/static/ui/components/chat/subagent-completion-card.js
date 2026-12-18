@@ -27,7 +27,7 @@ function statusLabel(status) {
  * Persistent subagent completion card rendered in the chat after a subagent
  * finishes. Replaces the plain "Subagent 'X' completed." system message
  * with a rich summary including name, task, status, tool count, duration,
- * result preview, and a "View session" button for drill-down navigation.
+ * result preview, and a "Open subagent session" button for drill-down navigation.
  *
  * Props:
  *   name        - string, subagent display name

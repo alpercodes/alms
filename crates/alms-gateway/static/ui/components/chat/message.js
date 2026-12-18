@@ -210,10 +210,10 @@ export function ImageMessage({ role, fromAgent, ts, url, alt }) {
  * exactly that case), and on it this indicator named the PARENT.
  *
  * `'Agent'` is kept as the neutral placeholder rather than degrading to a
- * bare `$` the way the authored-content labels do. This row is transient
+ * blank label the way the authored-content labels do. This row is transient
  * run status, not something an agent said, and the codebase already
  * prefers a neutral literal over a blank for the same "cannot name the
- * reasoner" case (`Agent reasoning` in `dm-conversation-view.js`, #1162).
+ * reasoner" case (`Agent worked` in `dm-conversation-view.js`, #1162).
  * It is unambiguous for the same reason `(subagent)` is: `validate_agent_name`
  * rejects uppercase, so `Agent` can never be a registered agent's name.
  */

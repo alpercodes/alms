@@ -705,11 +705,12 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   the session column on the left now carries the wordmark, the connection state, the server
   posture, the theme switch, and the Agents, Jobs and Settings entry points. Workspace,
   Timeline, Runs, Audit and Agent settings open from the header of the work area. All six
-  side views share one inspector with a tab strip, so switching between them no longer
-  means closing the panel first. The transcript draws every event on a rail whose markers
+  side views now sit in one inspector with a tab strip, where before they opened from two
+  different bars. The transcript draws every event on a rail whose markers
   show what happened and how it went. A pending approval is also stated in a strip above
-  the composer that stays put while you scroll, and its request is shown as the command or
-  path rather than raw JSON (the JSON is one disclosure away). Message labels read `You`
+  the composer that stays put while you scroll, and its card leads with the command or
+  path as a summary. The exact request is still on the card in full beneath it, never
+  truncated and never behind a click, because the summary can leave parts out. Message labels read `You`
   and the agent's name instead of `>` and `name $`. With no stored preference the theme now
   follows the system setting instead of defaulting to dark. Fonts are B612 and B612 Mono,
   bundled with the gateway; the console still makes no request to any other origin.

@@ -5,7 +5,7 @@ import { fetchSettings } from '../api/settings.js';
 //
 // Per-run config overrides were removed in the #941 pivot, so the only
 // surface this state module manages now is the cached server defaults
-// (consumed by the header bar's posture badge, the settings modal, and
+// (consumed by the session column's posture badge, the settings modal, and
 // the agents tab's "inherit (server default)" hints). Per-tenant
 // overrides live on the agent record (Agents panel).
 export const serverDefaults = signal({});

@@ -977,7 +977,7 @@ export function rehydrateSubagentsFromHistory(messages) {
     // mid-run leaves its parent's invoke_agent tool row with `status:
     // 'running'` and NO result yet (the parent is blocked), so the result's
     // `session_id` is unavailable — the chip would otherwise rehydrate with
-    // `sessionId: null` and a dead "View session" button. We recover the
+    // `sessionId: null` and a dead "Open subagent session" button. We recover the
     // session id from this marker, keyed by the same `tool_invocation_id` the
     // live `subagent_started` SSE path uses, and attach it to the pending
     // foreground chip below.
@@ -1195,7 +1195,7 @@ export function rehydrateSubagentsFromHistory(messages) {
         // subagent still mid-run the parent's row has no result yet, so fall
         // back to the durable `subagent_started` marker harvested above,
         // resolved by tool_invocation_id (A1-1 / #1125). This is what makes
-        // the "View session" button live again on reload while a foreground
+        // the "Open subagent session" button live again on reload while a foreground
         // subagent is in flight.
         const subagentSessionId = (result?.session_id)
             || (invocationId ? (startedSessionByInvocation.get(invocationId) || null) : null);
@@ -1214,7 +1214,7 @@ export function rehydrateSubagentsFromHistory(messages) {
         // no sessionId yet (the live `tool_start` fired without an inline
         // `subagent_session_id`, which is the common case for foreground),
         // and we recovered one from the `subagent_started` marker, attach
-        // it idempotently so the "View session" button goes live. Resolve
+        // it idempotently so the "Open subagent session" button goes live. Resolve
         // by tool_invocation_id to avoid the literal-"subagent" first-match
         // fallback when concurrent unnamed subagents are in flight.
         if (activeSubagents.value[key]) {

@@ -49,7 +49,7 @@ export const dmPeer = signal(null);
  * Returns null when idle (phase is null/undefined).
  *
  * Extracted as a pure function so callers that read agentPhase.value
- * directly (e.g. AgentHeaderBar) can derive the label without going
+ * directly (e.g. SessionHeader) can derive the label without going
  * through the computed signal -- this avoids a subtle @preact/signals
  * reactivity edge-case where computed signals accessed via .value in
  * function component render bodies occasionally fail to trigger

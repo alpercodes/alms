@@ -42,7 +42,7 @@ import { extractCopyText, hasAsyncClipboard } from './code-copy.js';
 const DECORATED_FLAG = 'cb-copy-decorated';
 
 // CSS class names — kept in one place so the matching styles in
-// `styles/chat.css` can be grep'd from one search term.
+// `styles/transcript.css` can be grep'd from one search term.
 const WRAPPER_CLS = 'code-block-wrapper';
 const BUTTON_CLS = 'code-block-copy';
 const BUTTON_COPIED_CLS = 'code-block-copy--copied';

@@ -137,7 +137,7 @@ async function newSession() {
 
 /**
  * Format a DM session label from its participants array.
- * e.g. ["alice", "bob"] -> "alice <-> bob"
+ * e.g. ["alice", "bob"] -> "alice and bob"
  */
 function dmLabel(session) {
     const parts = session.participants;
@@ -422,9 +422,8 @@ function SectionDivider({ label, cls, id }) {
  * Interaction contract mirrors `AgentGroupHeader`: `role="button"`,
  * Enter/Space activation, `aria-expanded`, chevron rotated via the
  * `.session-section-toggle.expanded .agent-group-chevron` rule in
- * styles/session-types.css (the agent accordion's rotation selector is
- * scoped to `.agent-group-header` and doesn't match this divider
- * variant). The body downstream reuses the `.agent-group-body` grid
+ * styles/sessions.css, which lists it beside the agent accordion's
+ * `.agent-group-header.expanded` selector. The body downstream reuses the `.agent-group-body` grid
  * transition so the two accordions animate identically.
  */
 function JobsSectionHeader({ expanded, count, headerId }) {

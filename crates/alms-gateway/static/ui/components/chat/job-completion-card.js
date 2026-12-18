@@ -27,7 +27,7 @@ import { navigateToSession } from '../../utils/navigate-session.js';
  *               output is fetchable via GET /runs/{runId} (optional)
  *   jobSessionUuid - string, the job session's REAL `SessionId` (UUID),
  *               optional; carried by the SSE payload / marker metadata since
- *               #1217. When present, renders a "Go to job session" button that
+ *               #1217. When present, renders an "Open job session" button that
  *               jumps to the job session via the shared `navigateToSession`
  *               path. This is the value `GET /session/{id}` resolves — the
  *               button navigates by it, NOT by the `job_{jobId}` context handle

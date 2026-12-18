@@ -432,7 +432,8 @@ displays use, applied to agents:
 
 Surfaces are `--panel` (work area), `--well` (recessed: session column, inspector,
 code, inputs) and `--raised` (dialogs, the approval card). Text is `--ink`,
-`--ink-2`, `--ink-3`. Every text pairing in use meets WCAG AA (4.5:1), and
+`--ink-2`, `--ink-3`. Every text pairing in use meets WCAG AA (4.5:1), hover
+states included, and
 `--line-strong`, the control border, is at least 3:1 against the surface it sits
 on. Re-check both themes when changing any of these.
 
@@ -471,6 +472,13 @@ the tool call happened, and as a strip above the composer
 (`components/chat/decision-strip.js`) that cannot scroll out of view. The header
 status says the same. Keep all three in step.
 
+**The approval card always shows the exact request**: the full JSON the gateway
+holds, every key, untruncated, not behind a disclosure and not in a scroll box.
+The structured summary above it (`renderParams`, shared with tool rows) is a
+reading aid and leaves things out: a shell call's `env`, an `http_get`'s headers,
+any text past 200 characters. Never let the summary stand in for the request.
+`console.spec.ts` pins this.
+
 **Motion** is limited to state: the pulse on an in-progress lamp, the spinner, the
 streaming cursor. `prefers-reduced-motion` turns all of it off.
 
@@ -481,6 +489,11 @@ devDependencies. `tokens.css` references five latin `woff2` files from them by
 path, and Vite copies those into `static/ui-dist/assets/` with hashed names, about
 87 kB in total. No JavaScript from either package ships. The console loads nothing
 from another origin.
+
+Only the latin subset is bundled (U+0000-00FF and a few punctuation marks). Other
+characters, such as ş, ğ, İ, ł, arrows and box-drawing, fall back glyph by glyph to
+the next font in the stack. In B612 Mono that can put `tree` output or a table out
+of alignment. Add the `latin-ext` files to `tokens.css` if that starts to matter.
 
 The OFL asks that the licence travel with the fonts. Each package's `LICENSE` is
 copied to `static/ui/public/licenses/`, which Vite publishes beside the assets, so

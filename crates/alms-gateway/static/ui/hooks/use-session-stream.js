@@ -161,7 +161,7 @@ const peerRunSources = new Map();
  * which — combined with the old habit of streaming the reply into the
  * collapsible — is exactly the "reply shows first as an Alice message" report.
  * So for `peer:` sources we return `null` (the block renders the neutral
- * "Agent reasoning" label) rather than risk a wrong name.
+ * "Agent worked" label) rather than risk a wrong name.
  *
  * ## Why there is no `activeAgent` fallback at all (#1166)
  *
@@ -1870,7 +1870,7 @@ export function openSessionStream(sessionId, opts) {
             runId: data.run_id || null,
             truncated: data.truncated,
             // Deep-link handles (#1213/#1217): the job's hidden session.
-            // `jobSessionUuid` is the REAL SessionId the "Go to job session"
+            // `jobSessionUuid` is the REAL SessionId the "Open job session"
             // button navigates by (what GET /session/{id} resolves);
             // `jobSessionId` is the `job_{job_id}` context handle, kept for
             // identity only and NOT used as a navigation target.
