@@ -727,6 +727,13 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   and the agent's name instead of `>` and `name $`. With no stored preference the theme now
   follows the system setting instead of defaulting to dark. Fonts are B612 and B612 Mono,
   bundled with the gateway; the console still makes no request to any other origin.
+- **The "live updates stopped" banner now appears when the gateway is unreachable.** It could
+  not before: the console's retry count was reset on every reconnect attempt, and a refused
+  connection was left to the browser's own retry, so the console retried for ever without
+  telling you that what was on screen might be stale. Both event streams now give up after ten
+  consecutive failed attempts (about three minutes, backing off 2, 4, 8, 16, then 30 s), show
+  the banner, and reconnect when you click it or the browser comes back online. A stream that
+  connects again restarts the count.
 
 ### Internal
 
