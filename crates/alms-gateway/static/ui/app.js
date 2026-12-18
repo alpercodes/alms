@@ -25,7 +25,7 @@ import { isCancelPending, requestSubagentCancel, dismissSubagentCancel, confirmS
 import { DM_END_REASON_LABELS } from './utils/constants.js';
 import { SessionHeader } from './components/chat/session-header.js';
 import { DecisionStrip } from './components/chat/decision-strip.js';
-import { status, settingsOpen, openSettings, closeSettings } from './state/layout.js';
+import { status, settingsOpen, settingsSection, openSettings, closeSettings } from './state/layout.js';
 import { IconArrowLeft, IconBell, IconCalendar, IconBranch, IconGear, IconSun, IconMoon } from './utils/icons.js';
 import { DmConversationView } from './components/chat/dm-conversation-view.js';
 import { scrollToBottom } from './utils/format.js';
@@ -268,7 +268,7 @@ function WorkArea() {
     return html`
         <main id="chat">
             <${SessionHeader} />
-            <${SummaryFailureBanner} sessionId=${activeSessionId.value} onOpenSettings=${openSettings} />
+            <${SummaryFailureBanner} sessionId=${activeSessionId.value} onOpenSettings=${() => openSettings('summaries')} />
             ${loading && html`
                 <div id="messages" class="transcript" role="log" aria-live="polite">
                     <div class="loading-state">
@@ -354,7 +354,7 @@ function App() {
                 <${SetupBar} />
                 <${OnboardingView} />`
         }
-        <${SettingsModal} open=${settingsOpen.value} onClose=${closeSettings} />
+        <${SettingsModal} open=${settingsOpen.value} section=${settingsSection.value} onClose=${closeSettings} />
     `;
 }
 

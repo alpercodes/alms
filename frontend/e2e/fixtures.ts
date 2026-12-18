@@ -53,7 +53,7 @@ export function settingsFixture(agentId: string, options: SettingsFixtureOptions
       shell_policy: "guarded",
       timeout_secs: 30,
       max_output_bytes: 30_000,
-      enabled: [],
+      enabled: [] as string[],
     },
     logging: {
       file_enabled: false,

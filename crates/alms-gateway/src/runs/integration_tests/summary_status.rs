@@ -285,7 +285,10 @@ async fn a_missing_key_shows_once_and_clears_when_a_key_is_added() {
     assert_eq!(failure["provider"], "openrouter");
     assert_eq!(failure["model"], "google/gemma-4-31b-it");
     let message = failure["message"].as_str().unwrap();
-    assert!(message.contains("Settings (Summary section"), "{message}");
+    assert!(
+        message.contains("Settings (Summaries, or the agent's own Agent settings"),
+        "{message}"
+    );
     assert!(message.contains("add an OpenRouter key"), "{message}");
 
     // Still failing: another run, another skipped summary, nothing new on

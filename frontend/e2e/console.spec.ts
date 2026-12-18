@@ -140,10 +140,17 @@ test("dialogs keep Tab inside and give focus back when they close", async ({ pag
 
   // Shift+Tab from the dialog wraps to its last control; Tab from there
   // wraps to its first. Focus never reaches the page behind.
+  // Save is disabled while nothing is unsaved, so the last control is Close.
   await page.keyboard.press("Shift+Tab");
-  await expect(dialog.getByRole("button", { name: "Apply" })).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeFocused();
   await page.keyboard.press("Tab");
-  expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await expect(dialog.getByRole("button", { name: "Close Settings" })).toBeFocused();
+  // With a change waiting, Save is the last control instead.
+  await dialog.getByRole("tab", { name: "Tools" }).click();
+  await dialog.getByLabel("Sandbox root").fill("./work");
+  await dialog.getByRole("button", { name: "Close Settings" }).focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(dialog.getByRole("button", { name: "Save changes" })).toBeFocused();
   for (let i = 0; i < 40; i += 1) {
     await page.keyboard.press("Tab");
     expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
@@ -468,7 +475,8 @@ test("Settings and Agent settings open as dialogs and close on Escape", async ({
   await page.locator(".side-nav").getByRole("button", { name: "Settings" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await expect(settings).toBeVisible();
-  await expect(settings).toContainText("API Keys");
+  await expect(settings).toContainText("One key per provider.");
+  await expect(settings.getByRole("button", { name: "Replace OpenRouter key" })).toBeVisible();
   await shot(page, "desktop-dark-settings");
   await page.keyboard.press("Escape");
   await expect(settings).toHaveCount(0);
@@ -476,7 +484,9 @@ test("Settings and Agent settings open as dialogs and close on Escape", async ({
   await page.getByRole("button", { name: "Agent settings" }).click();
   const agent = page.getByRole("dialog", { name: "atlas settings" });
   await expect(agent).toBeVisible();
-  await expect(agent).toContainText("Context-window inspection");
+  await expect(agent.getByLabel("Description")).toBeVisible();
+  await agent.getByRole("tab", { name: "Debug" }).click();
+  await expect(agent.getByRole("switch", { name: "Context-window inspection" })).toBeVisible();
   await shot(page, "desktop-dark-agent-settings");
   await page.keyboard.press("Escape");
   await expect(agent).toHaveCount(0);

@@ -7,8 +7,9 @@ const sessionId = "22222222-2222-4222-8222-222222222222";
 const message =
   "Conversation summaries failed: no API key is set for OpenRouter (summary model: " +
   "google/gemma-4-31b-it). To fix this, switch summaries to a provider that has a key or needs " +
-  "none, in Settings (Summary section, or the Agents panel if this agent overrides it; unset both " +
-  "fields to use the agent's own model), or add an OpenRouter key in Settings (API Keys).";
+  "none, in Settings (Summaries, or the agent's own Agent settings if it overrides them; unset " +
+  "the summary provider and model to use the agent's own model), or add an OpenRouter key in " +
+  "Settings (API keys).";
 
 test("a summary_status on the session stream shows a banner that leads to Settings", async ({
   page,
@@ -75,7 +76,16 @@ test("a summary_status on the session stream shows a banner that leads to Settin
   await expect(banner).toContainText(message);
   await expect(page.locator("[data-alms-contract-boundary]")).toHaveCount(0);
 
-  await expect(page.getByText("Summary provider")).toHaveCount(0);
+  // The banner opens Settings on the section its message names, not on the
+  // first one.
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings).toHaveCount(0);
   await banner.getByRole("button", { name: "Open Settings" }).click();
-  await expect(page.getByText("Summary provider")).toHaveCount(1);
+  await expect(settings.getByRole("tab", { name: "Summaries" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const section = settings.getByRole("tabpanel", { name: "Summaries" });
+  await expect(section.getByLabel("Provider")).toBeVisible();
+  await expect(section.getByLabel("Model")).toBeVisible();
 });

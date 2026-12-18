@@ -8,11 +8,20 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--s-5);
+  padding: var(--s-6) var(--s-5) var(--s-8);
   display: flex;
   flex-direction: column;
-  gap: var(--s-4);
 }
+/* The same scale as the transcript. Flex items do not collapse margins,
+   so here each gap is set from above. A message is set aside from the
+   one before it; a second message from the same agent, and the work an
+   agent did before it spoke, sit close to what they belong to. */
+.dm-thread > * + * { margin-top: var(--gap-aside); }
+.dm-thread > .dm-msg-left + .dm-msg-left,
+.dm-thread > .dm-msg-right + .dm-msg-right,
+.dm-thread > .dm-msg-tool-row + .dm-msg-tool-row,
+.dm-thread > .dm-reasoning-block + .dm-msg,
+.dm-thread > .dm-msg-tool-row + .dm-msg:not(.dm-msg-tool-row) { margin-top: var(--gap-rel); }
 .dm-thread > * { flex-shrink: 0; }
 .dm-thread > .empty-state { padding: 0; }
 
@@ -29,14 +38,14 @@
   display: flex;
   align-items: baseline;
   gap: var(--s-2);
-  padding-bottom: 2px;
+  padding-bottom: var(--s-1);
 }
 .dm-msg-name-row-right { flex-direction: row-reverse; }
 .dm-msg-name { font-size: var(--fs-sm); font-weight: 700; }
 .dm-msg-left .dm-msg-name { color: var(--auto); }
 
 .dm-msg-bubble {
-  padding: var(--s-2) var(--s-3);
+  padding: 10px var(--s-4);
   border: 1px solid var(--line);
   border-radius: var(--r-3);
   overflow-wrap: anywhere;

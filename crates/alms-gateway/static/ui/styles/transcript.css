@@ -20,7 +20,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--s-5) var(--s-5) var(--s-6) 0;
+  padding: var(--s-6) var(--s-5) var(--s-8) 0;
   /* `local` makes the rail scroll with the content and run its full height. */
   background:
     linear-gradient(var(--line), var(--line))
@@ -33,8 +33,37 @@
 
 .transcript > * {
   position: relative;
-  margin-left: var(--gutter);
+  margin: var(--gap-block) 0 var(--gap-block) var(--gutter);
 }
+
+/* ── Rhythm ──
+   The whole vertical scale of the transcript is this one table. Rows are
+   blocks, so the margins of two neighbours collapse to the larger one:
+   a row only states how much air it needs above and below.
+
+     tool call        none: a run of calls reads as one block
+     agent message    a block above; below, close to the calls it announces
+     your message     a turn above, a block below
+     cards, errors,   set aside from the flow on both sides
+     the end of a run                                                    */
+.transcript > .msg.agent { margin-top: var(--gap-block); margin-bottom: var(--gap-rel); }
+.transcript > .msg.user { margin-top: var(--gap-turn); margin-bottom: var(--gap-block); }
+.transcript > .tc-row { margin-top: 0; margin-bottom: 0; }
+.transcript > .tc-group { margin-top: var(--gap-rel); margin-bottom: var(--gap-rel); }
+.transcript > .msg-tokens { margin-top: var(--s-1); margin-bottom: 0; }
+.transcript > .approval-card,
+.transcript > .sa-card,
+.transcript > .job-card,
+.transcript > .msg-error,
+.transcript > .msg-warning,
+.transcript > .cd-row,
+.transcript > .run-boundary { margin-top: var(--gap-aside); margin-bottom: var(--gap-aside); }
+/* The ends of the transcript take their space from its padding. Written
+   with :is() so these outrank every row rule above. */
+.transcript > :is(*, .msg.user, .msg.agent):first-child { margin-top: 0; }
+.transcript > :is(*, .msg.user, .msg.agent):last-child { margin-bottom: 0; }
+/* What went wrong belongs to the boundary above it: pull it back up. */
+.transcript > .run-boundary-error { margin-top: calc(var(--gap-rel) - var(--gap-aside)); margin-bottom: var(--gap-aside); }
 
 /* Marker geometry: every marker is centred on the rail. */
 .transcript > .msg::before,
@@ -59,11 +88,7 @@
 .transcript > .loading-state { padding: var(--s-2) 0; }
 
 /* ── Messages ── */
-.msg {
-  padding: var(--s-2) 0 var(--s-3);
-  max-width: calc(var(--measure) + var(--s-6));
-}
-.msg + .msg { margin-top: var(--s-1); }
+.msg { max-width: calc(var(--measure) + var(--s-6)); }
 
 .msg-label-row {
   display: flex;
@@ -75,25 +100,23 @@
 .msg-timestamp { font-size: var(--fs-xs); color: var(--ink-3); }
 
 .msg-body {
-  margin-top: 2px;
+  margin-top: var(--s-1);
   overflow-wrap: anywhere;
 }
 
 /* You: a cyan ring on the rail, and a band behind the text, so your own
    instructions are the easiest thing to find when scrolling back. */
 .msg.user {
-  padding: var(--s-2) var(--s-3);
-  margin-top: var(--s-3);
-  margin-bottom: var(--s-2);
+  padding: var(--s-3) var(--s-4);
   border-radius: var(--r-2);
   background: color-mix(in srgb, var(--act) 9%, transparent);
 }
-.transcript > .msg.user::before { --mark: 11px; top: 11px; border-color: var(--act); }
+.transcript > .msg.user::before { --mark: 11px; top: 16px; border-color: var(--act); }
 .msg.user .msg-label { color: var(--act); }
 .msg.user .msg-body { white-space: pre-wrap; }
 
 /* The agent: a solid dot. */
-.transcript > .msg.agent::before { background: var(--ink); border-color: var(--ink); top: 14px; }
+.transcript > .msg.agent::before { background: var(--ink); border-color: var(--ink); top: 5px; }
 
 /* Transient status rows: thinking, sending, queued. */
 .transcript > .msg--status::before {
@@ -122,22 +145,44 @@
 .msg-image-caption { margin-top: var(--s-1); font-size: var(--fs-sm); color: var(--ink-2); }
 
 /* ── Markdown (agent prose, job summaries, DM bubbles) ── */
+/* Spacing is set from above only (margin-top on what follows), so no two
+   rules ever fight over one gap. In order of distance:
+
+     6px   list items
+     8px   a heading and what it heads; a sentence and the list it introduces
+     12px  paragraphs
+     16px  code, tables and quotes: blocks that are not prose
+     24px  a sub-heading, a rule
+     32px  a section heading                                              */
 .markdown-body > * + * { margin-top: var(--s-3); }
 .markdown-body h1,
-.markdown-body h2,
+.markdown-body h2 { margin-top: var(--s-8); }
 .markdown-body h3,
-.markdown-body h4 { margin-top: var(--s-5); }
+.markdown-body h4,
+.markdown-body hr { margin-top: var(--s-6); }
 .markdown-body h1 { font-size: var(--fs-lg); }
 .markdown-body h2 { font-size: var(--fs-md); }
 .markdown-body h3,
 .markdown-body h4 { font-size: var(--fs-base); }
+/* :where(), not :is() or a bare class: both of those would give these
+   rules the weight of `.code-block-wrapper` and let "after a code block"
+   outrank the heading and rule distances above, and "is a code block"
+   outrank "follows a heading" below. With no weight of their own they
+   lose to every rule that names an element, which is the order wanted:
+   a heading after code keeps its 32px, code after a heading sits at 8px. */
+.markdown-body > :where(pre, .code-block-wrapper, table, blockquote),
+.markdown-body > :where(pre, .code-block-wrapper, table, blockquote) + * { margin-top: var(--s-4); }
+.markdown-body > p + :is(ul, ol),
+.markdown-body > :is(h1, h2, h3, h4) + * { margin-top: var(--s-2); }
+.markdown-body > hr + * { margin-top: var(--s-6); }
 .markdown-body > :first-child { margin-top: 0; }
 /* The reset above removes list padding; put it back so markers sit inside. */
 .markdown-body ul,
 .markdown-body ol { padding-left: 1.5em; }
-.markdown-body li + li { margin-top: var(--s-1); }
+.markdown-body li + li,
 .markdown-body li > ul,
-.markdown-body li > ol { margin-top: var(--s-1); }
+.markdown-body li > ol,
+.markdown-body li > p + p { margin-top: 6px; }
 .markdown-body blockquote {
   padding-left: var(--s-3);
   border-left: 2px solid var(--line-strong);
@@ -154,7 +199,7 @@
   overflow-wrap: anywhere;
 }
 .markdown-body pre {
-  padding: var(--s-3);
+  padding: var(--s-3) var(--s-4);
   border-radius: var(--r-2);
   background: var(--well);
   border: 1px solid var(--line);
@@ -170,7 +215,12 @@
   font-size: var(--fs-sm);
 }
 .markdown-body th,
-.markdown-body td { padding: var(--s-1) var(--s-3); border: 1px solid var(--line); text-align: left; }
+.markdown-body td { padding: 6px var(--s-3); border: 1px solid var(--line); text-align: left; }
+/* `anywhere` on the message lets a column shrink to one letter and break
+   "Kernel" as "Kerne / l". Cells break between words; a table too wide
+   for the message scrolls sideways inside itself. */
+.markdown-body th,
+.markdown-body td { overflow-wrap: break-word; }
 .markdown-body th { background: var(--well); }
 .markdown-body input[type='checkbox'] { margin-right: var(--s-1); accent-color: var(--act); }
 
@@ -198,7 +248,7 @@
 @media (pointer: coarse) { .code-block-copy { opacity: 1; } }
 
 /* ── Reasoning ── */
-.reasoning-panel { margin: var(--s-1) 0; }
+.reasoning-panel { margin: var(--s-1) 0 var(--s-2); }
 .reasoning-panel-toggle {
   display: inline-flex;
   align-items: center;
@@ -234,7 +284,6 @@
 
 /* ── Token count: the cost of the turn above it ── */
 .msg-tokens {
-  padding-bottom: var(--s-2);
   font-size: var(--fs-xs);
   color: var(--ink-3);
 }
@@ -242,7 +291,6 @@
 /* ── System notes ── */
 .msg-system,
 .dm-ended-banner {
-  padding: var(--s-2) 0;
   font-size: var(--fs-sm);
   color: var(--ink-3);
 }
@@ -255,14 +303,12 @@
 .msg-error,
 .msg-warning {
   max-width: calc(var(--measure) + var(--s-6));
-  margin-top: var(--s-2);
-  margin-bottom: var(--s-2);
-  padding: var(--s-2) var(--s-3);
+  padding: var(--s-3) var(--s-4);
   border-radius: var(--r-2);
   border: 1px solid var(--fail);
   background: color-mix(in srgb, var(--fail) 10%, transparent);
 }
-.transcript > .msg-error::before { border-radius: 2px; background: var(--fail); border-color: var(--fail); top: 12px; }
+.transcript > .msg-error::before { border-radius: 2px; background: var(--fail); border-color: var(--fail); top: 17px; }
 .msg-error-title { font-weight: 700; font-size: var(--fs-sm); color: var(--fail); }
 .msg-error-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -270,7 +316,7 @@
   border-color: var(--hold);
   background: color-mix(in srgb, var(--hold) 10%, transparent);
 }
-.transcript > .msg-warning::before { border-radius: 2px; background: var(--hold); border-color: var(--hold); top: 12px; }
+.transcript > .msg-warning::before { border-radius: 2px; background: var(--hold); border-color: var(--hold); top: 17px; }
 .msg-warning-header { display: flex; align-items: center; gap: var(--s-2); cursor: pointer; }
 .msg-warning-title { font-weight: 700; font-size: var(--fs-sm); color: var(--hold); }
 .msg-warning-code { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--ink-2); flex: 1; }
@@ -298,12 +344,10 @@
   align-items: center;
   gap: var(--s-3);
   min-height: var(--s-4);
-  margin-top: var(--s-2);
-  margin-bottom: var(--s-2);
   font-size: var(--fs-xs);
 }
 /* A run that ended normally needs no words: a faint rule closes it. */
-.run-boundary--completed { border-top: 1px dashed var(--line); min-height: 0; margin: var(--s-3) 0 var(--s-3) var(--gutter); }
+.run-boundary--completed { border-top: 1px dashed var(--line); min-height: 0; }
 .transcript > .run-boundary--completed::before { display: none; }
 .transcript > .run-boundary::before {
   --mark: 14px;
@@ -323,7 +367,6 @@
 .run-boundary--cancelled .run-boundary-label { color: var(--hold); }
 .transcript > .run-boundary--cancelled::before { background: var(--hold); }
 .run-boundary-error {
-  margin-bottom: var(--s-3);
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
   color: var(--fail);
@@ -334,9 +377,7 @@
 /* ── Decision: the run is stopped until the operator answers ── */
 .approval-card {
   max-width: calc(var(--measure) + var(--s-6));
-  margin-top: var(--s-3);
-  margin-bottom: var(--s-3);
-  padding: var(--s-4);
+  padding: var(--s-4) var(--s-5) var(--s-5);
   border: 2px solid var(--hold);
   border-radius: var(--r-3);
   background: var(--raised);
@@ -359,9 +400,9 @@
 }
 .approval-card-kicker { color: var(--hold); }
 .approval-card-tool { font-size: var(--fs-base); font-weight: 700; }
-.approval-card-note { margin-top: 2px; font-size: var(--fs-sm); color: var(--ink-2); }
-.approval-card-summary { margin-top: var(--s-3); display: flex; flex-direction: column; gap: var(--s-2); }
-.approval-card-exact { margin-top: var(--s-3); }
+.approval-card-note { margin-top: var(--s-1); font-size: var(--fs-sm); color: var(--ink-2); }
+.approval-card-summary { margin-top: var(--s-4); display: flex; flex-direction: column; gap: var(--s-2); }
+.approval-card-exact { margin-top: var(--s-4); }
 .approval-card-exact-label { margin-bottom: var(--s-1); font-size: var(--fs-xs); color: var(--ink-2); }
 .approval-card pre {
   padding: var(--s-3);
@@ -391,7 +432,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--s-2);
-  margin-top: var(--s-4);
+  margin-top: var(--s-5);
 }
 .approval-btns .btn { min-height: 36px; min-width: 104px; font-size: var(--fs-base); font-weight: 700; }
 .btn-approve { background: var(--ok); color: var(--on-ok); }
@@ -418,13 +459,11 @@
 .sa-card,
 .job-card {
   max-width: calc(var(--measure) + var(--s-6));
-  margin-top: var(--s-2);
-  margin-bottom: var(--s-2);
-  padding: var(--s-1) var(--s-3);
+  padding: var(--s-1) var(--s-4);
   border-left: 2px solid var(--auto);
 }
 .transcript > .sa-card::before,
-.transcript > .job-card::before { --mark: 11px; top: 11px; border-color: var(--auto); }
+.transcript > .job-card::before { --mark: 11px; top: 9px; border-color: var(--auto); }
 .sa-card-header,
 .job-card-header {
   display: flex;
