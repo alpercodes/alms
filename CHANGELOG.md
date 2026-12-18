@@ -258,6 +258,19 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   no override, so `alms agent create --provider ""` no longer stores a provider named `''`.
   **After upgrading**, change or clear such an agent's provider with
   `PUT /agents/{id_or_name}` or `alms agent config <name> --provider ""`.
+- **A page an agent fetches can no longer crash the gateway.** `serde_json` 1.0.149 ->
+  1.0.157, clearing RUSTSEC-2026-0650 (denial of service), RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0659. 0650 is reached. With serde_json's `raw_value` feature, which `axum`
+  turns on for the whole build, a JSON object keyed `$serde_json::private::RawValue` has
+  its string value parsed again under a fresh nesting limit, so stacking such objects gets
+  past the 128-level cap and overflows the stack. That aborts the gateway process, not just
+  the run. `http_get`, on by default, parses every response body as JSON, so a fetched
+  page could stop the gateway: under 70 KB was enough on a 2 MiB thread, far below the
+  tool's 5 MiB cap. 1.0.157 rejects the nesting with a parse error, and `http_get` returns
+  such a body as text. 0649 (a `RawValue` deserialized from a `Map` skips validation) and
+  0659 (a `bool` map key can produce a non-UTF-8 error message) are not reached: no ALMS
+  crate uses `RawValue` or a `bool`-keyed map. v0.2.3 carries 1.0.149, in range for all
+  three and exposed to 0650 the same way. No operator action. Lockfile-only.
 
 ### Multi-agent and DM
 
