@@ -20,6 +20,14 @@
 //         resolution timing: a tool whose run already owns a `dm_reasoning`
 //         block must group into it even when activeSession hasn't resolved.
 //   B10 — duplicate `dm_conversation_ended` events must render ONE banner.
+//
+// This file has since become the home of every test that needs the real
+// `use-session-stream.js` loaded under Node, because the harness below is the
+// only one that can do it. Besides the DM-rendering cases it also holds the
+// `summary_status` cases, the contract-reconciliation cases, the #1166
+// reasoning-label cases, and the session stream's retry-budget cases. The
+// last are at the end of the file, under "Retry budget of the session
+// stream"; their agent-events twins are in `agent-events-timer.test.mjs`.
 
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
@@ -1592,6 +1600,14 @@ function openForRetryTest(t, sessionId) {
         T.activeSessionId.value = null;
         reset();
     });
+    // Start every case from a zero retry count, whatever ran before it. The
+    // count is module state, and `reset()` does not touch it. The manual
+    // reconnect path zeroes it unconditionally; with no active session it
+    // does nothing else. Doing it here, rather than relying on the fresh
+    // open below to reset it, keeps each case independent of test order and
+    // leaves "a fresh open resets the count" to the one case that pins it.
+    T.activeSessionId.value = null;
+    T.streamHealth.reconnect();
     // The backoff reopen is guarded by `activeSessionId.value === sessionId`.
     T.activeSessionId.value = sessionId;
     T.streamHealth.dead = false;
@@ -1710,4 +1726,29 @@ test('session stream: a manual reconnect after it died starts a fresh budget', (
 
     FakeEventSource.last.open();
     assert.equal(T.streamHealth.dead, false);
+});
+
+test('session stream: a fresh open after it died starts a fresh budget', (t) => {
+    // Navigation, not a backoff reopen: the operator switches session while
+    // the banner is up. Every other case reaches a zero count through an
+    // `open` event or the manual reconnect; this is the only one that
+    // depends on `openSessionStream` resetting it for a non-retry open.
+    openForRetryTest(t, 'sess-a');
+
+    failSessionRepeatedly(MAX_SESSION_RETRIES, 2);
+    assert.equal(T.streamHealth.dead, true);
+
+    T.activeSessionId.value = 'sess-b';
+    const es = openStream('sess-b');
+    es.readyState = 0;
+    T.streamHealth.dead = false;
+
+    es.fail(2);
+    assert.equal(T.streamHealth.dead, false,
+        'one failure on a freshly opened stream must not mark it dead — if '
+        + 'it does, the count from the previous session was carried over');
+    const before = FakeEventSource.count;
+    mock.timers.tick(2000);
+    assert.equal(FakeEventSource.count, before + 1,
+        'and its first retry comes at the first backoff delay');
 });

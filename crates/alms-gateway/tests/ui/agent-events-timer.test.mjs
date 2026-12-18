@@ -474,3 +474,28 @@ test('a manual reconnect after the stream died starts a fresh budget', async () 
     active.created[active.created.length - 1]._fireOpen();
     assert.equal(active.health.streamDead.value, false);
 });
+
+test('a fresh open after the stream died starts a fresh budget', async () => {
+    // Navigation, not a backoff reopen: the operator switches agent while
+    // the banner is up. The new stream gets the whole budget. Every other
+    // case here reaches a zero count through an `open` event or the manual
+    // reconnect, both of which reset it themselves; this is the only one
+    // that depends on `openAgentEventsStream` resetting it for a non-retry
+    // open.
+    mock.timers.enable({ apis: ['setTimeout'] });
+    active = await loadHook();
+    active.mod.openAgentEventsStream('agent-1');
+
+    failRepeatedly(active, MAX_RETRIES, 2);
+    assert.equal(active.health.streamDead.value, true);
+
+    active.mod.openAgentEventsStream('agent-2');
+    active.created[active.created.length - 1]._fireError(2);
+    assert.equal(active.health.streamDead.value, false,
+        'one failure on a freshly opened stream must not mark it dead — if '
+        + 'it does, the count from the previous stream was carried over');
+    const before = active.created.length;
+    mock.timers.tick(2000);
+    assert.equal(active.created.length, before + 1,
+        'and its first retry comes at the first backoff delay');
+});
