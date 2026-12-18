@@ -38,8 +38,12 @@ function TabBody({ tab }) {
 function closePanel() {
     const view = activePanel.value;
     activePanel.value = null;
-    const opener = Array.from(document.querySelectorAll(`[data-opens-view="${view}"]`))
-        .find(el => el.getClientRects().length > 0);
+    const visible = (el) => el && el.getClientRects().length > 0;
+    // At narrow widths the Agents and Jobs buttons live in the closed
+    // drawer, so there is no visible opener to return to. The menu button
+    // that opens the drawer is the nearest thing to one.
+    const opener = Array.from(document.querySelectorAll(`[data-opens-view="${view}"]`)).find(visible)
+        || [document.querySelector('.topbar [aria-controls="sidebar"]')].find(visible);
     if (opener) opener.focus({ preventScroll: true });
 }
 

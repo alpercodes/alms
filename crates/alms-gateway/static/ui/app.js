@@ -317,6 +317,8 @@ function SetupBar() {
         <header class="setup-bar">
             <h1 class="wordmark">ALMS</h1>
             <span class="lamp lamp--${statusLamp(status.value, streamDead.value)}" aria-hidden="true"></span>
+            <!-- Not a live region while the stream-dead banner is up: the
+                 banner announces it, once. See Sidebar. -->
             <span id="status" role=${streamDead.value ? undefined : 'status'}>${statusText(status.value, streamDead.value)}</span>
             ${bootRetryAvailable.value && html`
                 <button class="retry-btn" type="button" onClick=${runBoot}>Retry</button>

@@ -37,11 +37,6 @@ export function statusLamp(value, streamsDown = false) {
     return 'idle';
 }
 
-//
-// While the streams are down the stream-dead banner (role="alert") is what
-// announces it. The status line shows the same words for sighted readers
-// but drops its role="status" for that time, so a screen reader hears the
-// event once, not twice.
 export function statusText(value, streamsDown = false) {
     if (value === 'connected' && streamsDown) return 'Live updates stopped';
     if (value === 'connected') return 'Connected';
@@ -57,8 +52,19 @@ export function statusText(value, streamsDown = false) {
  * reach. `closeSidebar` is a no-op at desktop widths.
  */
 function openView(id) {
+    const fromDrawer = sidebarOpen.value;
     togglePanel(id);
     closeSidebar();
+    if (!fromDrawer) return;
+    // The button that had focus is hidden with the drawer, which would
+    // leave a keyboard user on <body>. Put focus on the tab of the view
+    // that just opened, or on the menu button if this closed the view.
+    // Wait for the frame in which the inspector renders.
+    requestAnimationFrame(() => {
+        const target = document.getElementById('panel-tab-' + id)
+            || document.querySelector('.topbar [aria-controls="sidebar"]');
+        if (target) target.focus({ preventScroll: true });
+    });
 }
 
 /** Escape closes the drawer and returns focus to the button that opened it. */
@@ -101,6 +107,12 @@ export function Sidebar() {
             </div>
             <div class="side-status">
                 <span class="lamp lamp--${statusLamp(status.value, streamDead.value)}" aria-hidden="true"></span>
+                <!-- While the streams are down the stream-dead banner
+                     (role="alert") is what announces it. This line shows the
+                     same words for sighted readers but drops its
+                     role="status" for that time, so a screen reader hears
+                     the event once, not twice. SetupBar in app.js does the
+                     same. -->
                 <span id="status" role=${streamDead.value ? undefined : 'status'}>${statusText(status.value, streamDead.value)}</span>
                 ${bootRetryAvailable.value && html`
                     <button class="retry-btn" type="button" onClick=${runBoot}>Retry</button>
