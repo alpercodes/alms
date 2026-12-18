@@ -575,7 +575,16 @@ export function openSessionStream(sessionId, opts) {
     const es = new EventSource(url);
     activeSessionEs = es;
     activeStreamSessionId = sessionId;
-    sessionRetryCount = 0;
+    // The retry budget counts CONSECUTIVE failed attempts, so a backoff
+    // reopen (`opts.retry`) must not reset it: resetting on every open kept
+    // the count at 1 forever, and the dead state was never reached. The
+    // budget restarts on a fresh open (navigation, manual reconnect) and
+    // when a connection actually opens (see the `'open'` listener).
+    if (!(opts && opts.retry)) sessionRetryCount = 0;
+    // Whether THIS connection is currently established. Distinguishes a
+    // healthy stream that dropped (the browser reconnects it natively, with
+    // Last-Event-ID) from an attempt that never connected.
+    let connected = false;
     lastSeenEventId = (opts && opts.lastEventId != null) ? opts.lastEventId : null;
 
     lastSeenStreamEpoch = requestedStreamEpoch;
@@ -629,6 +638,9 @@ export function openSessionStream(sessionId, opts) {
     // the operator (#907 review, Suggestion 2).
     es.addEventListener('open', () => {
         if (es !== activeSessionEs) return;
+        connected = true;
+        // A real connection: the failures before it no longer count.
+        sessionRetryCount = 0;
         clearStreamDead('session');
         // The server sends a `summary_status` straight after opening if the
         // session has a problem, and nothing if it has none. So a stream that
@@ -2310,29 +2322,48 @@ export function openSessionStream(sessionId, opts) {
     on('run_cancelled', handleRunEnd('cancelled'));
 
     es.onerror = () => {
-        if (es.readyState === EventSource.CLOSED) {
-            sessionRetryCount++;
-            if (sessionRetryCount >= MAX_SESSION_RETRIES) {
-                console.error('[session-stream] Max retries reached');
-                // Surface the dead state to the user (#907). The banner
-                // is rendered globally and offers click-to-reconnect;
-                // the browser-level `online` event also calls back into
-                // `reconnectAllStreams` to re-arm both hooks.
-                markStreamDead('session');
-                return;
-            }
-            const delay = Math.min(2000 * Math.pow(2, sessionRetryCount - 1), 30000);
-            // Track the timer id so the manual-reconnect path can
-            // cancel it (see the clearTimeout at the top of
-            // openSessionStream / closeSessionStream). Null the slot
-            // on fire so the cancel guard short-circuits cleanly.
-            backoffTimer = setTimeout(() => {
-                backoffTimer = null;
-                if (activeSessionId.value === sessionId) {
-                    openSessionStream(sessionId, { lastEventId: lastSeenEventId, streamEpoch: lastSeenStreamEpoch });
-                }
-            }, delay);
+        if (es !== activeSessionEs) return;
+        const wasConnected = connected;
+        connected = false;
+        // A healthy stream that dropped while the browser is already
+        // reconnecting it: leave that to the browser, which replays via
+        // Last-Event-ID and keeps this stream's in-flight state. If that
+        // reconnect fails, the error arrives here again with `connected`
+        // false and is counted below.
+        if (wasConnected && es.readyState !== EventSource.CLOSED) return;
+
+        // Every other error is a failed attempt, whatever the readyState.
+        // A refused connection reports CONNECTING, not CLOSED, and the
+        // browser would retry it by itself every few seconds for ever
+        // without this code hearing of it as a failure. Close the source
+        // to stop that, and take the one backoff path, which gives up at
+        // MAX_SESSION_RETRIES.
+        es.close();
+        sessionRetryCount++;
+        if (sessionRetryCount >= MAX_SESSION_RETRIES) {
+            console.error('[session-stream] Max retries reached');
+            // Surface the dead state to the user (#907). The banner
+            // is rendered globally and offers click-to-reconnect;
+            // the browser-level `online` event also calls back into
+            // `reconnectAllStreams` to re-arm both hooks.
+            markStreamDead('session');
+            return;
         }
+        const delay = Math.min(2000 * Math.pow(2, sessionRetryCount - 1), 30000);
+        // Track the timer id so the manual-reconnect path can
+        // cancel it (see the clearTimeout at the top of
+        // openSessionStream / closeSessionStream). Null the slot
+        // on fire so the cancel guard short-circuits cleanly.
+        backoffTimer = setTimeout(() => {
+            backoffTimer = null;
+            if (activeSessionId.value === sessionId) {
+                openSessionStream(sessionId, {
+                    lastEventId: lastSeenEventId,
+                    streamEpoch: lastSeenStreamEpoch,
+                    retry: true,
+                });
+            }
+        }, delay);
     };
 }
 
