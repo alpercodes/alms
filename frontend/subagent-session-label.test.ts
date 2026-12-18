@@ -118,7 +118,7 @@ describe("assistant bubble author label", () => {
       ),
     );
 
-    expect(label).toBe("reviewer $");
+    expect(label).toBe("reviewer");
     expect(label).not.toContain("atlas");
   });
 
@@ -132,7 +132,7 @@ describe("assistant bubble author label", () => {
       ),
     );
 
-    expect(label).toBe(`${EPHEMERAL_LABEL} $`);
+    expect(label).toBe(EPHEMERAL_LABEL);
     expect(label).not.toContain("atlas");
   });
 
@@ -144,7 +144,7 @@ describe("assistant bubble author label", () => {
       subagentSession(UNKNOWN_OWNER_SESSION, DERIVED_NAMED_ID, "subagent_malformed"),
     );
 
-    expect(label).toBe("$");
+    expect(label).toBe("");
     expect(label).not.toContain("atlas");
   });
 
@@ -157,7 +157,7 @@ describe("assistant bubble author label", () => {
       has_active_run: false,
     });
 
-    expect(label).toBe("atlas $");
+    expect(label).toBe("atlas");
   });
 
   it("renders no name when a session is selected but its envelope never loaded", () => {
@@ -172,7 +172,7 @@ describe("assistant bubble author label", () => {
     activeSessionId.value = UNFETCHED_SUBAGENT_SESSION;
 
     const label = renderLabel();
-    expect(label).toBe("$");
+    expect(label).toBe("");
     expect(label).not.toContain("atlas");
   });
 
@@ -183,7 +183,7 @@ describe("assistant bubble author label", () => {
     // keeps the tightening above from collapsing into "never fall back".
     activeSessionId.value = null;
 
-    expect(renderLabel()).toBe("atlas $");
+    expect(renderLabel()).toBe("atlas");
   });
 
   it("names the subagent when BOTH resolution arms answer (#1278)", () => {
@@ -207,7 +207,7 @@ describe("assistant bubble author label", () => {
       ),
     );
 
-    expect(label).toBe("reviewer $");
+    expect(label).toBe("reviewer");
     expect(label).not.toContain("atlas");
   });
 
@@ -238,7 +238,7 @@ describe("assistant bubble author label", () => {
       ),
     );
 
-    expect(label).toBe("reviewer $");
+    expect(label).toBe("reviewer");
     expect(label).not.toContain("atlas");
   });
 
@@ -256,7 +256,7 @@ describe("assistant bubble author label", () => {
       has_active_run: false,
     });
 
-    expect(label).toBe("larry $");
+    expect(label).toBe("larry");
   });
 });
 
@@ -312,7 +312,7 @@ describe("live run indicator author label", () => {
     activeSessionId.value = NAMED_SUBAGENT_SESSION;
 
     const label = thinkingLabel();
-    expect(label).toBe("reviewer $");
+    expect(label).toBe("reviewer");
     expect(label).not.toContain("atlas");
   });
 
@@ -329,7 +329,7 @@ describe("live run indicator author label", () => {
     activeSessionId.value = UNKNOWN_OWNER_SESSION;
 
     const label = thinkingLabel();
-    expect(label).toBe("Agent $");
+    expect(label).toBe("Agent");
     expect(label).not.toContain("atlas");
   });
 
@@ -339,7 +339,7 @@ describe("live run indicator author label", () => {
     activeSessionId.value = UNFETCHED_SUBAGENT_SESSION;
 
     const label = thinkingLabel();
-    expect(label).toBe("Agent $");
+    expect(label).toBe("Agent");
     expect(label).not.toContain("atlas");
   });
 
@@ -358,7 +358,7 @@ describe("live run indicator author label", () => {
     );
     activeSessionId.value = CHAT_SESSION;
 
-    expect(thinkingLabel()).toBe("atlas $");
+    expect(thinkingLabel()).toBe("atlas");
   });
 });
 
@@ -416,7 +416,7 @@ describe("image row author label", () => {
     activeSessionId.value = NAMED_SUBAGENT_SESSION;
 
     const label = imageLabel({ role: "assistant" });
-    expect(label).toBe("reviewer $");
+    expect(label).toBe("reviewer");
     expect(label).not.toContain("atlas");
   });
 
@@ -428,7 +428,7 @@ describe("image row author label", () => {
     activeSessionId.value = UNKNOWN_OWNER_SESSION;
 
     const label = imageLabel({ role: "assistant" });
-    expect(label).toBe("$");
+    expect(label).toBe("");
     expect(label).not.toContain("atlas");
   });
 
@@ -445,7 +445,7 @@ describe("image row author label", () => {
     );
     activeSessionId.value = CHAT_SESSION;
 
-    expect(imageLabel({ role: "assistant" })).toBe("atlas $");
+    expect(imageLabel({ role: "assistant" })).toBe("atlas");
   });
 
   it("keeps a user-uploaded image on the user side with no author name", () => {
@@ -455,7 +455,7 @@ describe("image row author label", () => {
 
     const row = renderImage({ role: "user" });
     expect(row.className).toContain("user");
-    expect(row.querySelector(".msg-label")?.textContent).toBe(">");
+    expect(row.querySelector(".msg-label")?.textContent).toBe("You");
   });
 
   it("names the sender of a DM image and renders it as an agent row", () => {
@@ -475,6 +475,6 @@ describe("image row author label", () => {
 
     const row = renderImage({ role: "user", fromAgent: "larry" });
     expect(row.className).toContain("agent");
-    expect(row.querySelector(".msg-label")?.textContent).toBe("larry $");
+    expect(row.querySelector(".msg-label")?.textContent).toBe("larry");
   });
 });
