@@ -735,7 +735,8 @@ Each item below changes behaviour for a deployment that has not set the knob exp
   line changes from "Connected" to "Reconnecting…". The console never gives up: it keeps
   retrying in the background (after 2, 4, 8 and 16 s, then every 30 s), and the banner and the
   amber status clear by themselves once every stream that was down has reconnected, for example
-  after a gateway restart. Switching agent during the outage does not stop the retrying. The banner's **Retry now** button, and the browser coming back online, retry
+  after a gateway restart. Switching agent during the outage does not stop the retrying. The
+  banner's **Retry now** button, and the browser coming back online, retry
   immediately instead of waiting out the backoff. The older "Live updates stopped" banner with
   its **Reconnect** button remains for the one case where the console is not retrying: a stream
   that delivered an event it could not recover from.
